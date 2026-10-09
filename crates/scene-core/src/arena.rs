@@ -72,13 +72,15 @@ impl NodeArena {
     }
 
     /// Insert a node with the given parent; returns its new id.
-    pub fn insert(&mut self, node: Node, parent: NodeId) -> NodeId {
+    pub fn insert(&mut self, mut node: Node, parent: NodeId) -> NodeId {
         let id = match self.free.pop() {
             Some(slot) => {
+                node.parent = Some(parent);
                 self.nodes[slot as usize] = Some(node);
                 slot
             }
             None => {
+                node.parent = Some(parent);
                 self.nodes.push(Some(node));
                 (self.nodes.len() - 1) as u32
             }

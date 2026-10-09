@@ -17,5 +17,5 @@ pub use error::SceneError;
 pub use mesh::MeshData;
 pub use part::PartInfo;
 pub use primitive::Primitive;
-pub use scene::{BomEntry, Scene};
+pub use scene::{BomEntry, Scene, TreeNode};
 pub use transform::Transform;

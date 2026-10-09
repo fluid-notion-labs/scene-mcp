@@ -647,6 +647,7 @@ name = "scene-gltf"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "glam",
  "gltf",
  "gltf-json",
  "scene-core",

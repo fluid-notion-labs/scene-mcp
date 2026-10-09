@@ -5,19 +5,17 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use rmcp::{
-    ErrorData as McpError, ServerHandler, ServiceRole,
+    ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
-        CallToolResult, Content, ErrorCode, GetResourceRequestParams, ListResourceResult,
-        ListResourcesRequestParams, PaginatedResult, ProtocolVersion, ReadResourceRequestParams,
-        ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig,
-        ServerInfo,
+        CallToolResult, ContentBlock, ErrorCode, ListResourcesResult, PaginatedRequestParams,
+        ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+        ResourceContents, ServerCapabilities, ServerConfig,
     },
     schemars, tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use scene_core::{BomEntry, PartInfo, Primitive, Scene, SceneError, Transform, TreeNode};
 
@@ -152,7 +150,11 @@ struct SessionState {
 }
 
 fn err(e: SceneError) -> McpError {
-    McpError::new(ErrorCode::INVALID_PARAMS, e.to_string())
+    McpError::new(ErrorCode::INVALID_PARAMS, e.to_string(), None)
+}
+
+fn tool_err(code: ErrorCode, msg: impl Into<String>) -> McpError {
+    McpError::new(code, msg.into(), None)
 }
 
 /// Compact, greppable summary of a subtree.
@@ -187,7 +189,7 @@ impl SceneServer {
         let mut st = self.state.lock().unwrap();
         st.scene = Scene::new();
         st.path = Some(PathBuf::from(&p.path));
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "New scene created. Save path: {}. Use add_primitive / create_group to build it.",
             p.path
         ))]))
@@ -197,22 +199,24 @@ impl SceneServer {
     fn scene_save(&self) -> Result<CallToolResult, McpError> {
         let st = self.state.lock().unwrap();
         let path = st.path.clone().ok_or_else(|| {
-            McpError::new(ErrorCode::INVALID_PARAMS, "no scene path set; call scene_new first")
+            tool_err(ErrorCode::INVALID_PARAMS, "no scene path set; call scene_new first")
         })?;
-        scene_gltf::export_glb(&st.scene, &path)
-            .map_err(|e| McpError::new(ErrorCode::INTERNAL_ERROR, format!("export failed: {e}")))?;
-        Ok(CallToolResult::success(vec![Content::text(format!("Saved {}", path.display()))]))
+        scene_gltf::export_glb(&st.scene, &path).map_err(|e| {
+            tool_err(ErrorCode::INTERNAL_ERROR, format!("export failed: {e}"))
+        })?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!("Saved {}", path.display()))]))
     }
 
     #[tool(description = "Open an existing GLB file as the current scene.")]
     fn scene_open(&self, Parameters(p): Parameters<PathParams>) -> Result<CallToolResult, McpError> {
-        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
-            .map_err(|e| McpError::new(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path)).map_err(|e| {
+            tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}"))
+        })?;
         let mut st = self.state.lock().unwrap();
         st.scene = scene;
         st.path = Some(PathBuf::from(&p.path));
         let tree = tree_summary(&st.scene.get_tree(None, None).unwrap());
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Opened {}:\n{}", p.path, tree
         ))]))
     }
@@ -244,7 +248,7 @@ impl SceneServer {
         } else {
             serde_json::to_string_pretty(&objs).unwrap()
         };
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(description = "Get the scene tree as text (name#id, indented) and as JSON.")]
@@ -252,8 +256,8 @@ impl SceneServer {
         let st = self.state.lock().unwrap();
         let tree = st.scene.get_tree(p.root, p.depth).map_err(err)?;
         Ok(CallToolResult::success(vec![
-            Content::text(tree_summary(&tree)),
-            Content::text(serde_json::to_string_pretty(&tree).unwrap()),
+            ContentBlock::text(tree_summary(&tree)),
+            ContentBlock::text(serde_json::to_string_pretty(&tree).unwrap()),
         ]))
     }
 
@@ -261,7 +265,7 @@ impl SceneServer {
     fn get_node(&self, Parameters(p): Parameters<IdParams>) -> Result<CallToolResult, McpError> {
         let st = self.state.lock().unwrap();
         let node = st.scene.get_node(p.id).map_err(err)?;
-        Ok(CallToolResult::success(vec![Content::text(
+        Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string_pretty(node).unwrap(),
         )]))
     }
@@ -273,7 +277,7 @@ impl SceneServer {
     ) -> Result<CallToolResult, McpError> {
         let mut st = self.state.lock().unwrap();
         let id = st.scene.add_group(&p.name, p.parent).map_err(err)?;
-        Ok(CallToolResult::success(vec![Content::text(format!("Created group '{}' id={}", p.name, id))]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!("Created group '{}' id={}", p.name, id))]))
     }
 
     #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]. Metres, Y-up.")]
@@ -296,12 +300,15 @@ impl SceneServer {
             other => return Err(err(SceneError::UnknownKind(other.into()))),
         };
         let mut st = self.state.lock().unwrap();
-        let transform = p.position.map(|v| Transform::at(glam::Vec3::from_slice(&v)));
+        let transform = p
+            .position
+            .clone()
+            .map(|v| Transform::at(glam::Vec3::from_slice(&v)));
         let id = st
             .scene
             .add_primitive(&p.name, primitive, p.parent, transform)
             .map_err(err)?;
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Added {} '{}' id={} ({})", p.kind, p.name, id,
             describe_position(&p.position),
         ))]))
@@ -324,21 +331,21 @@ impl SceneServer {
             t.scale = glam::Vec3::from_slice(v);
         }
         st.scene.set_transform(p.id, t.clone()).map_err(err)?;
-        Ok(CallToolResult::success(vec![Content::text(format!("Transform set on id={} (t={:?})", p.id, t.translation))]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!("Transform set on id={} (t={:?})", p.id, t.translation))]))
     }
 
     #[tool(description = "Rename a node.")]
     fn rename(&self, Parameters(p): Parameters<RenameParams>) -> Result<CallToolResult, McpError> {
         let mut st = self.state.lock().unwrap();
         st.scene.rename(p.id, &p.name).map_err(err)?;
-        Ok(CallToolResult::success(vec![Content::text(format!("Renamed id={} to '{}'", p.id, p.name))]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!("Renamed id={} to '{}'", p.id, p.name))]))
     }
 
     #[tool(description = "Move a node under a new parent. Refuses cycles (cannot move into own subtree).")]
     fn reparent(&self, Parameters(p): Parameters<ReparentParams>) -> Result<CallToolResult, McpError> {
         let mut st = self.state.lock().unwrap();
         st.scene.reparent(p.id, p.parent).map_err(err)?;
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Moved id={} under {}",
             p.id,
             p.parent.map(|i| i.to_string()).unwrap_or_else(|| "root".into())
@@ -349,7 +356,7 @@ impl SceneServer {
     fn delete(&self, Parameters(p): Parameters<IdParams>) -> Result<CallToolResult, McpError> {
         let mut st = self.state.lock().unwrap();
         st.scene.delete(p.id).map_err(err)?;
-        Ok(CallToolResult::success(vec![Content::text(format!("Deleted id={}", p.id))]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!("Deleted id={}", p.id))]))
     }
 
     #[tool(description = "Attach part metadata to a node (part_id, category, sku, supplier, nominal_dimensions [l,w,h] m, unit, quantity, notes).")]
@@ -376,7 +383,7 @@ impl SceneServer {
         };
         let mut st = self.state.lock().unwrap();
         st.scene.set_part_info(p.id, Some(part)).map_err(err)?;
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Part '{}' set on id={}", p.part_id, p.id
         ))]))
     }
@@ -404,7 +411,7 @@ impl SceneServer {
             out.push_str(&serde_json::to_string_pretty(&bom).unwrap());
             out
         };
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(description = "Export the current scene to a GLB file (defaults to the scene's save path).")]
@@ -417,10 +424,10 @@ impl SceneServer {
             .path
             .map(PathBuf::from)
             .or_else(|| st.path.clone())
-            .ok_or_else(|| McpError::new(ErrorCode::INVALID_PARAMS, "no path given and no scene path set"))?;
+            .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, "no path given and no scene path set"))?;
         scene_gltf::export_glb(&st.scene, &path)
-            .map_err(|e| McpError::new(ErrorCode::INTERNAL_ERROR, format!("export failed: {e}")))?;
-        Ok(CallToolResult::success(vec![Content::text(format!("Exported {}", path.display()))]))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("export failed: {e}")))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!("Exported {}", path.display()))]))
     }
 
     #[tool(description = "Import a GLB file into the scene under a parent. Imported meshes are opaque in v0 (no geometry editing).")]
@@ -429,7 +436,7 @@ impl SceneServer {
         Parameters(p): Parameters<ImportGlbParams>,
     ) -> Result<CallToolResult, McpError> {
         let imported = scene_gltf::import_glb(&PathBuf::from(&p.path))
-            .map_err(|e| McpError::new(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
         let mut st = self.state.lock().unwrap();
         // Merge: attach imported root's children under target parent.
         let target = p.parent.unwrap_or(scene_core::ROOT);
@@ -440,7 +447,7 @@ impl SceneServer {
         }
         st.scene = merged;
         let tree = tree_summary(&st.scene.get_tree(None, None).unwrap());
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Imported {}:\n{}", p.path, tree
         ))]))
     }
@@ -452,7 +459,7 @@ fn insert_subtree(
     dst: &mut Scene,
     dst_parent: u32,
 ) -> Result<(), McpError> {
-    let node = src.get(src_id).ok_or_else(|| McpError::new(ErrorCode::INTERNAL_ERROR, "bad import"))?;
+    let node = src.get(src_id).ok_or_else(|| tool_err(ErrorCode::INTERNAL_ERROR, "bad import"))?;
     let mut copy = node.clone();
     copy.parent = None;
     copy.children = Vec::new();
@@ -463,63 +470,58 @@ fn insert_subtree(
     Ok(())
 }
 
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for SceneServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerConfig {
-            server_info: rmcp::model::Implementation {
-                name: "scene-mcp".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                ..Default::default()
-            },
-            capabilities: ServerCapabilities::builder()
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
                 .build(),
-            instructions: Some(
-                "3D scene authoring server. Build scenes with create_group and \
-                 add_primitive, tag nodes with set_part_info, aggregate with \
-                 bill_of_materials, export with export_glb. Metres, Y-up."
-                    .into(),
-            ),
-            protocol_version: ProtocolVersion::default(),
-        }
-        .into()
+        )
+        .with_server_info(rmcp::model::Implementation::new(
+            "scene-mcp",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(
+            "3D scene authoring server. Build scenes with create_group and \
+             add_primitive, tag nodes with set_part_info, aggregate with \
+             bill_of_materials, export with export_glb. Metres, Y-up.",
+        )
     }
 
     async fn list_resources(
         &self,
-        _params: Option<ListResourcesRequestParams>,
-        _context: rmcp::service::RequestContext<ServiceRole>,
-    ) -> Result<PaginatedResult<Resource>, McpError> {
-        Ok(PaginatedResult::with_items(vec![Resource {
-            uri: "scene://tree".into(),
-            name: "Scene tree".into(),
-            description: Some("Current scene tree as JSON".into()),
-            mime_type: Some("application/json".into()),
-            ..Default::default()
-        }]))
+        _params: Option<PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        let mut res = Resource::new("scene://tree", "Scene tree");
+        res.description = Some("Current scene tree as JSON".into());
+        res.mime_type = Some("application/json".into());
+        Ok(ListResourcesResult::with_all_items(vec![res]))
     }
 
     async fn read_resource(
         &self,
-        params: GetResourceRequestParams,
-        _context: rmcp::service::RequestContext<ServiceRole>,
-    ) -> Result<ReadResourceResult, McpError> {
-        if params.uri.as_ref() != "scene://tree" {
-            return Err(McpError::new(ErrorCode::RESOURCE_NOT_FOUND, format!("unknown resource {}", params.uri)));
+        params: ReadResourceRequestParams,
+        _context: rmcp::service::RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        if params.uri != "scene://tree" {
+            return Err(tool_err(
+                ErrorCode::RESOURCE_NOT_FOUND,
+                format!("unknown resource {}", params.uri),
+            ));
         }
         let st = self.state.lock().unwrap();
         let tree = st.scene.get_tree(None, None).map_err(err)?;
         let json = serde_json::to_string_pretty(&tree).unwrap();
-        Ok(ReadResourceResult {
-            contents: vec![ResourceContents::TextResourceContents {
-                uri: "scene://tree".into(),
-                mime_type: Some("application/json".into()),
-                text: json,
-                meta: None,
-            }],
+        Ok(ReadResourceResult::new(vec![ResourceContents::TextResourceContents {
+            uri: "scene://tree".into(),
+            mime_type: Some("application/json".into()),
+            text: json,
             meta: None,
-        })
+        }])
+        .into())
     }
 }
 
@@ -527,7 +529,7 @@ fn dim3(v: &[f32], msg: &str) -> Result<[f32; 3], McpError> {
     if v.len() == 3 {
         Ok([v[0], v[1], v[2]])
     } else {
-        Err(McpError::new(ErrorCode::INVALID_PARAMS, msg))
+        Err(tool_err(ErrorCode::INVALID_PARAMS, msg))
     }
 }
 
@@ -535,7 +537,7 @@ fn dim2(v: &[f32], msg: &str) -> Result<(f32, f32), McpError> {
     if v.len() == 2 {
         Ok((v[0], v[1]))
     } else {
-        Err(McpError::new(ErrorCode::INVALID_PARAMS, msg))
+        Err(tool_err(ErrorCode::INVALID_PARAMS, msg))
     }
 }
 

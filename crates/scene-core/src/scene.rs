@@ -283,9 +283,6 @@ mod tests {
     #[test]
     fn reparent_into_own_subtree_is_cycle() {
         let (mut scene, wall) = wall_scene();
-        let stud = scene.arena.root().children[0];
-        let stud = if stud == wall { wall } else { stud };
-        // find the stud's actual id via the wall's children
         let stud = scene.get_node(wall).unwrap().children[0];
         // wall into its own child
         assert!(matches!(
@@ -298,7 +295,8 @@ mod tests {
             Err(SceneError::Cycle { .. })
         ));
         // scene state is unchanged
-        assert_eq!(scene.get_node(wall).unwrap().parent, None);
+        assert_eq!(scene.get_node(wall).unwrap().parent, Some(crate::arena::ROOT));
+        assert_eq!(scene.get_node(stud).unwrap().parent, Some(wall));
     }
 
     #[test]

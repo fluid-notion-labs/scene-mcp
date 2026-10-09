@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use gltf_json::validation::{Checked, USize64};
 use gltf_json::{Accessor, Buffer, Root as GltfRoot, Scene as GltfScene, Index};
 use serde_json::{Value as JsonValue, json};
 
@@ -19,8 +20,15 @@ const GLB_MAGIC: u32 = 0x46546C67; // "glTF"
 /// Export the scene as a single-file GLB. Returns the bytes written.
 pub fn export_glb(scene: &scene_core::Scene, path: &Path) -> anyhow::Result<Vec<u8>> {
     let (root, bin) = build_gltf_root(scene)?;
-    let json_bytes = gltf_json::serialize(&root)?;
+    let mut json_bytes = Vec::new();
+    root.to_writer(&mut json_bytes)?;
     let bytes = write_glb(&json_bytes, &bin)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+    }
     std::fs::write(path, &bytes).with_context(|| format!("writing {}", path.display()))?;
     Ok(bytes)
 }
@@ -45,8 +53,9 @@ pub fn import_glb_bytes(bytes: &[u8]) -> anyhow::Result<scene_core::Scene> {
         .context("GLB has no scene")?;
 
     let mut out = scene_core::Scene::new();
+    let blob = gltf.blob.as_deref();
     for node in scene.nodes() {
-        import_node(node, &gltf.blob.as_deref().unwrap(), &mut out, ROOT)?;
+        import_node(node, blob, &mut out, ROOT)?;
     }
     Ok(out)
 }
@@ -70,10 +79,10 @@ impl BufferState {
         let index = self.views.len();
         self.views.push(gltf_json::buffer::View {
             buffer: Index::new(0),
-            byte_length: bytes.len() as u64,
-            byte_offset: Some(gltf_json::buffer::ByteOffset(offset)),
+            byte_length: USize64(bytes.len() as u64),
+            byte_offset: Some(USize64(offset)),
             byte_stride: None,
-            target,
+            target: target.map(Checked::Valid),
             extensions: None,
             extras: None,
             name: None,
@@ -108,20 +117,20 @@ impl BufferState {
         };
         let index = self.accessors.len();
         self.accessors.push(Accessor {
-            buffer_view: Some(Index::new(view)),
+            buffer_view: Some(Index::new(view as u32)),
             byte_offset: None,
-            count,
-            component_type: gltf_json::validation::Checked::Valid(ctype),
+            count: USize64(count),
+            component_type: Checked::Valid(ctype),
             extensions: None,
             extras: None,
-            type_: gltf_json::validation::Checked::Valid(atype),
+            type_: Checked::Valid(atype),
             min: Some(JsonValue::Array(min.into_iter().map(|v| json!(v)).collect())),
             max: Some(JsonValue::Array(max.into_iter().map(|v| json!(v)).collect())),
             name: None,
             normalized: false,
             sparse: None,
         });
-        Index::new(index)
+        Index::new(index as u32)
     }
 
     fn push_u32_index_accessor(&mut self, indices: &[u32]) -> Index<Accessor> {
@@ -132,9 +141,9 @@ impl BufferState {
         let view = self.push_view(&bytes, Some(gltf_json::buffer::Target::ElementArrayBuffer));
         let index = self.accessors.len();
         self.accessors.push(Accessor {
-            buffer_view: Some(Index::new(view)),
+            buffer_view: Some(Index::new(view as u32)),
             byte_offset: None,
-            count: indices.len() as u64,
+            count: USize64(indices.len() as u64),
             component_type: gltf_json::validation::Checked::Valid(
                 gltf_json::accessor::GenericComponentType(
                     gltf_json::accessor::ComponentType::U32,
@@ -149,7 +158,7 @@ impl BufferState {
             normalized: false,
             sparse: None,
         });
-        Index::new(index)
+        Index::new(index as u32)
     }
 }
 
@@ -224,6 +233,23 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
         if let Some(part) = &node.part {
             extras["part"] = serde_json::to_value(part)?;
         }
+        // Parametric dimensions so our own exports round trip as
+        // parametric nodes, not opaque meshes.
+        match &node.mesh {
+            Some(Primitive::Box { size }) => {
+                extras["primitive"] = json!({ "kind": "box", "size": size })
+            }
+            Some(Primitive::Cylinder { radius, height, segments }) => {
+                extras["primitive"] = json!({
+                    "kind": "cylinder", "radius": radius,
+                    "height": height, "segments": segments
+                })
+            }
+            Some(Primitive::Plane { width, depth }) => {
+                extras["primitive"] = json!({ "kind": "plane", "width": width, "depth": depth })
+            }
+            Some(Primitive::Imported { .. }) | None => {}
+        }
 
         nodes.push(gltf_json::scene::Node {
             camera: None,
@@ -272,7 +298,7 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
     root.meshes = meshes;
     root.accessors = buffer_state.accessors;
     root.buffer_views = buffer_state.views;
-    root.buffers = vec![Buffer { byte_length: gltf_json::buffer::ByteOffset(buffer_state.data.len() as u64), name: None, uri: None, extensions: None, extras: None }];
+    root.buffers = vec![Buffer { byte_length: USize64(buffer_state.data.len() as u64), name: None, uri: None, extensions: None, extras: None }];
     Ok((root, buffer_state.data))
 }
 
@@ -288,13 +314,13 @@ fn write_glb(json_bytes: &[u8], bin: &[u8]) -> anyhow::Result<Vec<u8>> {
     out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
     out.extend_from_slice(&2u32.to_le_bytes());
     out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&json_len.to_le_bytes());
+    out.extend_from_slice(&(json_len as u32).to_le_bytes());
     out.extend_from_slice(&JSON_CHUNK.to_le_bytes());
     out.extend_from_slice(json_bytes);
     out.extend(std::iter::repeat(b' ').take(pad_json));
     // glTF 2.0 spec: BIN chunk may be omitted when empty.
     if bin_len > 0 {
-        out.extend_from_slice(&bin_len_padded.to_le_bytes());
+        out.extend_from_slice(&(bin_len_padded as u32).to_le_bytes());
         out.extend_from_slice(&BIN_CHUNK.to_le_bytes());
         out.extend_from_slice(bin);
         out.extend(std::iter::repeat(0u8).take(bin_pad));
@@ -306,26 +332,36 @@ fn write_glb(json_bytes: &[u8], bin: &[u8]) -> anyhow::Result<Vec<u8>> {
 
 fn import_node(
     node: gltf::scene::Node,
-    blob: &Option<&[u8]>,
+    blob: Option<&[u8]>,
     out: &mut scene_core::Scene,
     parent: u32,
 ) -> anyhow::Result<u32> {
-    let _ = blob;
     let mut new_node = scene_core::Node::group(node.name().unwrap_or("node"));
     new_node.transform = decompose(node.transform().matrix());
 
-    if let Some(extras) = node.extras() {
-        if let Some(id) = extras.get("scene_id").and_then(|v| v.as_u64()) {
+    let mut extras: Option<serde_json::Value> = None;
+    if let Some(raw) = node.extras() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw.get()).context("parsing node extras")?;
+        if let Some(id) = parsed.get("scene_id").and_then(|v| v.as_u64()) {
             new_node.scene_id = Some(id as u32);
         }
-        if let Some(part_value) = extras.get("part") {
+        if let Some(part_value) = parsed.get("part") {
             new_node.part = Some(serde_json::from_value::<PartInfo>(part_value.clone())?);
         }
+        extras = Some(parsed);
     }
 
     if let Some(mesh) = node.mesh() {
-        let md = read_mesh(&mesh)?;
-        new_node.mesh = Some(Primitive::Imported { mesh: md });
+        // Prefer parametric restoration when extras carry dimensions.
+        new_node.mesh = extras
+            .as_ref()
+            .and_then(|e| e.get("primitive"))
+            .and_then(primitive_from_extras);
+        if new_node.mesh.is_none() {
+            let md = read_mesh(&mesh, blob)?;
+            new_node.mesh = Some(Primitive::Imported { mesh: md });
+        }
     }
 
     let id = out.arena.insert(new_node, parent);
@@ -335,12 +371,34 @@ fn import_node(
     Ok(id)
 }
 
-fn read_mesh(mesh: &gltf::Mesh) -> anyhow::Result<MeshData> {
+/// Restore a parametric primitive from `extras.primitive` (written by our
+/// own exports). Returns None for foreign files — those come in as opaque.
+fn primitive_from_extras(value: &serde_json::Value) -> Option<Primitive> {
+    let map = value.as_object()?;
+    match map.get("kind").and_then(|v| v.as_str())? {
+        "box" => {
+            let size: [f32; 3] = serde_json::from_value(map.get("size")?.clone()).ok()?;
+            Some(Primitive::Box { size })
+        }
+        "cylinder" => Some(Primitive::Cylinder {
+            radius: map.get("radius")?.as_f64()? as f32,
+            height: map.get("height")?.as_f64()? as f32,
+            segments: map.get("segments").and_then(|v| v.as_u64()).unwrap_or(32) as u32,
+        }),
+        "plane" => Some(Primitive::Plane {
+            width: map.get("width")?.as_f64()? as f32,
+            depth: map.get("depth")?.as_f64()? as f32,
+        }),
+        _ => None,
+    }
+}
+
+fn read_mesh(mesh: &gltf::Mesh, blob: Option<&[u8]>) -> anyhow::Result<MeshData> {
     // Merge all primitives into one MeshData (materials are out of scope
     // for v0; a multi-primitive mesh is geometry only).
     let mut out = MeshData::default();
     for prim in mesh.primitives() {
-        let reader = prim.reader(|buffer| buffer.source_bytes());
+        let reader = prim.reader(|_| blob);
         if let Some(positions) = reader.read_positions() {
             let base = out.vertex_count() as u32;
             for p in positions {
@@ -351,7 +409,7 @@ fn read_mesh(mesh: &gltf::Mesh) -> anyhow::Result<MeshData> {
                     out.normals.extend_from_slice(&[n[0], n[1], n[2]]);
                 }
             } else {
-                out.normals.extend(std::iter::repeat(0.0f32).take(out.vertex_count() * 3 - out.normals.len() / 1 * 1));
+                out.normals.extend(std::iter::repeat(0.0f32).take(out.positions.len() - out.normals.len()));
             }
             if let Some(indices) = reader.read_indices() {
                 for i in indices.into_u32() {

@@ -17,8 +17,14 @@ as `research/scene-mcp/scene-mcp`).
 
 ## Status
 
-M0 (rmcp stdio ping) and M1 (core arena tree, transforms, reparent cycle
-check, BOM, wasm build check) done. M2 (GLB round trip) next.
+M0–M2 done:
+- 16 MCP tools live over stdio (rmcp 3.5), scene tree as a resource (`scene://tree`).
+- `scene-core`: arena tree, TRS transforms, box/cylinder/plane meshes, reparent cycle check, BOM aggregation, serde round trips. Builds for `wasm32-unknown-unknown`.
+- `scene-gltf`: GLB export (gltf-json + binary buffer) and import. Own exports round trip with names, hierarchy, part metadata, stable ids (`extras.scene_id`) and parametric dimensions; foreign GLBs import as opaque meshes.
+
+Verified end to end over a scripted MCP session: scene_new → create_group → add_primitive → set_part_info → bill_of_materials → export_glb → scene_open.
+
+Next: M3 (workflow-grade authoring — first workflow pack), M3.5 (validate_scene), M4 (parts catalogue).
 
 ## Dev
 

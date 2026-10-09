@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 scene-core.workspace = true
+glam = { workspace = true }
 gltf = { version = "1.4", features = ["names", "extras"] }
 gltf-json = { version = "1.4", features = ["names", "extras"] }
 serde_json.workspace = true
