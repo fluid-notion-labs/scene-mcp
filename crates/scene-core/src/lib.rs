@@ -1,0 +1,21 @@
+//! scene-core — arena-backed 3D scene tree, transforms, parametric
+//! primitives and part metadata. No I/O, no MCP types; everything
+//! serialises with serde so upper layers can persist or transport it.
+//!
+//! Belongs to the research doc `research/scene-mcp/README.md`.
+
+pub mod arena;
+pub mod error;
+pub mod mesh;
+pub mod part;
+pub mod primitive;
+pub mod scene;
+pub mod transform;
+
+pub use arena::{Node, NodeArena, NodeId, ROOT};
+pub use error::SceneError;
+pub use mesh::MeshData;
+pub use part::PartInfo;
+pub use primitive::Primitive;
+pub use scene::{BomEntry, Scene};
+pub use transform::Transform;

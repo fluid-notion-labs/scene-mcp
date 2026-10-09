@@ -1,0 +1,387 @@
+//! scene-gltf — GLB export/import for scene-core scenes.
+//!
+//! glTF is the single source of truth: nodes nest (groups are parent
+//! nodes), part metadata lives in node `extras.part`, and the stable
+//! node id lives in `extras.scene_id`. Units metres, Y-up.
+
+use std::path::Path;
+
+use anyhow::{Context, bail};
+use gltf_json::{Accessor, Buffer, Root as GltfRoot, Scene as GltfScene, Index};
+use serde_json::{Value as JsonValue, json};
+
+use scene_core::{MeshData, NodeArena, PartInfo, Primitive, ROOT};
+
+const JSON_CHUNK: u32 = 0x4E4F534A; // "JSON"
+const BIN_CHUNK: u32 = 0x004E4942; // "BIN\0"
+const GLB_MAGIC: u32 = 0x46546C67; // "glTF"
+
+/// Export the scene as a single-file GLB. Returns the bytes written.
+pub fn export_glb(scene: &scene_core::Scene, path: &Path) -> anyhow::Result<Vec<u8>> {
+    let (root, bin) = build_gltf_root(scene)?;
+    let json_bytes = gltf_json::serialize(&root)?;
+    let bytes = write_glb(&json_bytes, &bin)?;
+    std::fs::write(path, &bytes).with_context(|| format!("writing {}", path.display()))?;
+    Ok(bytes)
+}
+
+/// Import a GLB (or .gltf with external buffers unsupported in v0 — GLB
+/// only) into a fresh scene. The imported root's children hang off the
+/// new scene root.
+pub fn import_glb(path: &Path) -> anyhow::Result<scene_core::Scene> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    import_glb_bytes(&bytes)
+}
+
+pub fn import_glb_bytes(bytes: &[u8]) -> anyhow::Result<scene_core::Scene> {
+    let gltf = gltf::Gltf::from_slice(bytes).context("parsing GLB")?;
+    if gltf.blob.is_none() {
+        bail!("GLB has no binary chunk; external-buffer .gltf files are not supported in v0");
+    }
+    let document = &gltf.document;
+    let scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+        .context("GLB has no scene")?;
+
+    let mut out = scene_core::Scene::new();
+    for node in scene.nodes() {
+        import_node(node, &gltf.blob.as_deref().unwrap(), &mut out, ROOT)?;
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- export
+
+struct BufferState {
+    data: Vec<u8>,
+    views: Vec<gltf_json::buffer::View>,
+    accessors: Vec<Accessor>,
+}
+
+impl BufferState {
+    /// Align to 4 bytes, push a buffer view, return its index.
+    fn push_view(&mut self, bytes: &[u8], target: Option<gltf_json::buffer::Target>) -> usize {
+        while self.data.len() % 4 != 0 {
+            self.data.push(0);
+        }
+        let offset = self.data.len() as u64;
+        self.data.extend_from_slice(bytes);
+        let index = self.views.len();
+        self.views.push(gltf_json::buffer::View {
+            buffer: Index::new(0),
+            byte_length: bytes.len() as u64,
+            byte_offset: Some(gltf_json::buffer::ByteOffset(offset)),
+            byte_stride: None,
+            target,
+            extensions: None,
+            extras: None,
+            name: None,
+        });
+        index
+    }
+
+    fn push_f32_accessor(&mut self, values: &[f32], components: u32) -> Index<Accessor> {
+        let mut bytes = Vec::with_capacity(values.len() * 4);
+        for v in values {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let view = self.push_view(&bytes, Some(gltf_json::buffer::Target::ArrayBuffer));
+        let count = (values.len() / components as usize) as u64;
+        // min/max over components for POSITION only; safe to include always.
+        let mut min = vec![f32::INFINITY; components as usize];
+        let mut max = vec![f32::NEG_INFINITY; components as usize];
+        for chunk in values.chunks(components as usize) {
+            for (i, v) in chunk.iter().enumerate() {
+                min[i] = min[i].min(*v);
+                max[i] = max[i].max(*v);
+            }
+        }
+        let (ctype, atype) = match components {
+            3 => (
+                gltf_json::accessor::GenericComponentType(
+                    gltf_json::accessor::ComponentType::F32,
+                ),
+                gltf_json::accessor::Type::Vec3,
+            ),
+            _ => bail_unreachable(),
+        };
+        let index = self.accessors.len();
+        self.accessors.push(Accessor {
+            buffer_view: Some(Index::new(view)),
+            byte_offset: None,
+            count,
+            component_type: gltf_json::validation::Checked::Valid(ctype),
+            extensions: None,
+            extras: None,
+            type_: gltf_json::validation::Checked::Valid(atype),
+            min: Some(JsonValue::Array(min.into_iter().map(|v| json!(v)).collect())),
+            max: Some(JsonValue::Array(max.into_iter().map(|v| json!(v)).collect())),
+            name: None,
+            normalized: false,
+            sparse: None,
+        });
+        Index::new(index)
+    }
+
+    fn push_u32_index_accessor(&mut self, indices: &[u32]) -> Index<Accessor> {
+        let mut bytes = Vec::with_capacity(indices.len() * 4);
+        for i in indices {
+            bytes.extend_from_slice(&i.to_le_bytes());
+        }
+        let view = self.push_view(&bytes, Some(gltf_json::buffer::Target::ElementArrayBuffer));
+        let index = self.accessors.len();
+        self.accessors.push(Accessor {
+            buffer_view: Some(Index::new(view)),
+            byte_offset: None,
+            count: indices.len() as u64,
+            component_type: gltf_json::validation::Checked::Valid(
+                gltf_json::accessor::GenericComponentType(
+                    gltf_json::accessor::ComponentType::U32,
+                ),
+            ),
+            extensions: None,
+            extras: None,
+            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Scalar),
+            min: None,
+            max: None,
+            name: None,
+            normalized: false,
+            sparse: None,
+        });
+        Index::new(index)
+    }
+}
+
+fn bail_unreachable() -> ! {
+    unreachable!("only VEC3 accessors are pushed")
+}
+
+fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u8>)> {
+    let arena = &scene.arena;
+    // Depth-first order over live non-root nodes.
+    let mut order: Vec<u32> = Vec::new();
+    let mut stack: Vec<u32> = arena.root().children.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        order.push(id);
+        if let Some(node) = arena.get(id) {
+            for &c in node.children.iter().rev() {
+                stack.push(c);
+            }
+        }
+    }
+    let id_to_index: std::collections::HashMap<u32, u32> =
+        order.iter().enumerate().map(|(i, &id)| (id, i as u32)).collect();
+
+    let mut buffer_state = BufferState { data: Vec::new(), views: Vec::new(), accessors: Vec::new() };
+    let mut meshes: Vec<gltf_json::Mesh> = Vec::new();
+    let mut nodes: Vec<gltf_json::scene::Node> = Vec::with_capacity(order.len());
+
+    for &id in &order {
+        let node = arena.get(id).expect("live node");
+        let mesh_index = node.mesh.as_ref().map(|primitive| {
+            let md: MeshData = primitive.mesh();
+            let pos_acc = buffer_state.push_f32_accessor(&md.positions, 3);
+            let nrm_acc = buffer_state.push_f32_accessor(&md.normals, 3);
+            let idx_acc = buffer_state.push_u32_index_accessor(&md.indices);
+            let mut attributes = std::collections::BTreeMap::new();
+            attributes.insert(
+                gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Positions),
+                pos_acc,
+            );
+            attributes.insert(
+                gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Normals),
+                nrm_acc,
+            );
+            let mesh_index = meshes.len() as u32;
+            meshes.push(gltf_json::Mesh {
+                extensions: None,
+                extras: None,
+                name: Some(node.name.clone()),
+                primitives: vec![gltf_json::mesh::Primitive {
+                    attributes,
+                    extensions: None,
+                    extras: None,
+                    indices: Some(idx_acc),
+                    material: None,
+                    mode: gltf_json::validation::Checked::Valid(gltf_json::mesh::Mode::Triangles),
+                    targets: None,
+                }],
+                weights: None,
+            });
+            mesh_index
+        });
+
+        let children: Vec<Index<gltf_json::scene::Node>> = node
+            .children
+            .iter()
+            .filter_map(|c| id_to_index.get(c).map(|&i| Index::new(i)))
+            .collect();
+
+        // Stable id: prefer a scene_id restored by import; else arena id.
+        let stable_id = node.scene_id.unwrap_or(id);
+        let mut extras = json!({ "scene_id": stable_id });
+        if let Some(part) = &node.part {
+            extras["part"] = serde_json::to_value(part)?;
+        }
+
+        nodes.push(gltf_json::scene::Node {
+            camera: None,
+            children: if children.is_empty() { None } else { Some(children) },
+            extensions: None,
+            extras: Some(serde_json::value::RawValue::from_string(
+                serde_json::to_string(&extras)?,
+            )?),
+            matrix: None,
+            mesh: mesh_index.map(Index::new),
+            name: Some(node.name.clone()),
+            rotation: Some(gltf_json::scene::UnitQuaternion(
+                node.transform.rotation.to_array(),
+            )),
+            scale: Some(node.transform.scale.to_array()),
+            translation: Some(node.transform.translation.to_array()),
+            skin: None,
+            weights: None,
+        });
+    }
+
+    let root_nodes: Vec<Index<gltf_json::scene::Node>> = arena
+        .root()
+        .children
+        .iter()
+        .filter_map(|c| id_to_index.get(c).map(|&i| Index::new(i)))
+        .collect();
+
+    let mut root = GltfRoot::default();
+    root.asset = gltf_json::Asset {
+        version: "2.0".into(),
+        generator: Some(concat!("scene-mcp ", env!("CARGO_PKG_VERSION")).into()),
+        copyright: None,
+        min_version: None,
+        extensions: None,
+        extras: None,
+    };
+    root.scene = Some(Index::new(0));
+    root.scenes = vec![GltfScene {
+        extensions: None,
+        extras: None,
+        name: Some("Scene".into()),
+        nodes: root_nodes,
+    }];
+    root.nodes = nodes;
+    root.meshes = meshes;
+    root.accessors = buffer_state.accessors;
+    root.buffer_views = buffer_state.views;
+    root.buffers = vec![Buffer { byte_length: gltf_json::buffer::ByteOffset(buffer_state.data.len() as u64), name: None, uri: None, extensions: None, extras: None }];
+    Ok((root, buffer_state.data))
+}
+
+fn write_glb(json_bytes: &[u8], bin: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let pad_json = (4 - json_bytes.len() % 4) % 4;
+    let json_len = json_bytes.len() + pad_json;
+    let bin_len = bin.len(); // GLB requires BIN chunk padded to 4 too
+    let bin_pad = (4 - bin_len % 4) % 4;
+    let bin_len_padded = bin_len + bin_pad;
+    let total = 12 + 8 + json_len + 8 + bin_len_padded;
+
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&json_len.to_le_bytes());
+    out.extend_from_slice(&JSON_CHUNK.to_le_bytes());
+    out.extend_from_slice(json_bytes);
+    out.extend(std::iter::repeat(b' ').take(pad_json));
+    // glTF 2.0 spec: BIN chunk may be omitted when empty.
+    if bin_len > 0 {
+        out.extend_from_slice(&bin_len_padded.to_le_bytes());
+        out.extend_from_slice(&BIN_CHUNK.to_le_bytes());
+        out.extend_from_slice(bin);
+        out.extend(std::iter::repeat(0u8).take(bin_pad));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- import
+
+fn import_node(
+    node: gltf::scene::Node,
+    blob: &Option<&[u8]>,
+    out: &mut scene_core::Scene,
+    parent: u32,
+) -> anyhow::Result<u32> {
+    let _ = blob;
+    let mut new_node = scene_core::Node::group(node.name().unwrap_or("node"));
+    new_node.transform = decompose(node.transform().matrix());
+
+    if let Some(extras) = node.extras() {
+        if let Some(id) = extras.get("scene_id").and_then(|v| v.as_u64()) {
+            new_node.scene_id = Some(id as u32);
+        }
+        if let Some(part_value) = extras.get("part") {
+            new_node.part = Some(serde_json::from_value::<PartInfo>(part_value.clone())?);
+        }
+    }
+
+    if let Some(mesh) = node.mesh() {
+        let md = read_mesh(&mesh)?;
+        new_node.mesh = Some(Primitive::Imported { mesh: md });
+    }
+
+    let id = out.arena.insert(new_node, parent);
+    for child in node.children() {
+        import_node(child, blob, out, id)?;
+    }
+    Ok(id)
+}
+
+fn read_mesh(mesh: &gltf::Mesh) -> anyhow::Result<MeshData> {
+    // Merge all primitives into one MeshData (materials are out of scope
+    // for v0; a multi-primitive mesh is geometry only).
+    let mut out = MeshData::default();
+    for prim in mesh.primitives() {
+        let reader = prim.reader(|buffer| buffer.source_bytes());
+        if let Some(positions) = reader.read_positions() {
+            let base = out.vertex_count() as u32;
+            for p in positions {
+                out.positions.extend_from_slice(&[p[0], p[1], p[2]]);
+            }
+            if let Some(normals) = reader.read_normals() {
+                for n in normals {
+                    out.normals.extend_from_slice(&[n[0], n[1], n[2]]);
+                }
+            } else {
+                out.normals.extend(std::iter::repeat(0.0f32).take(out.vertex_count() * 3 - out.normals.len() / 1 * 1));
+            }
+            if let Some(indices) = reader.read_indices() {
+                for i in indices.into_u32() {
+                    out.indices.push(base + i);
+                }
+            } else {
+                // No indices: emit sequential index buffer.
+                out.indices.extend(base..base + out.vertex_count() as u32);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// glTF column-major 4x4 -> TRS via glam.
+fn decompose(m: [[f32; 4]; 4]) -> scene_core::Transform {
+    let mat = glam::Mat4::from_cols_array_2d(&m);
+    let translation = mat.w_axis.truncate();
+    let sx = mat.x_axis.length();
+    let sy = mat.y_axis.length();
+    let sz = mat.z_axis.length();
+    let scale = glam::Vec3::new(sx, sy, sz);
+    let rot_mat = glam::Mat3::from_cols(
+        mat.x_axis.truncate() / sx,
+        mat.y_axis.truncate() / sy,
+        mat.z_axis.truncate() / sz,
+    );
+    let rotation = glam::Quat::from_mat3(&rot_mat);
+    scene_core::Transform { translation, rotation, scale }
+}
+
+#[allow(dead_code)]
+fn unused(_: &NodeArena) {}

@@ -1,0 +1,332 @@
+use serde::{Deserialize, Serialize};
+
+use crate::arena::{Node, NodeArena, NodeId, ROOT};
+use crate::part::PartInfo;
+use crate::primitive::Primitive;
+use crate::transform::Transform;
+use crate::{SceneError, mesh};
+
+/// The whole scene: an arena with an implicit root ("Scene").
+/// Serialisable; the glTF layer turns this into GLB on save.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Scene {
+    pub arena: NodeArena,
+}
+
+/// Summary of a node for `get_tree`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TreeNode {
+    pub id: NodeId,
+    pub name: String,
+    /// "group" | "box" | "cylinder" | "plane" | "imported"
+    pub kind: String,
+    pub part_id: Option<String>,
+    pub children: Vec<TreeNode>,
+}
+
+/// One aggregated line of a bill of materials.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BomEntry {
+    pub part_id: String,
+    pub category: Option<String>,
+    pub unit: Option<String>,
+    /// Sum of per-node quantities.
+    pub quantity: f64,
+    /// How many nodes carry this part id.
+    pub node_count: u32,
+}
+
+impl Scene {
+    pub fn new() -> Self {
+        Scene { arena: NodeArena::new() }
+    }
+
+    pub fn add_group(&mut self, name: &str, parent: Option<NodeId>) -> Result<NodeId, SceneError> {
+        let parent = parent.unwrap_or(ROOT);
+        self.check_parent(parent)?;
+        Ok(self.arena.insert(Node::group(name), parent))
+    }
+
+    pub fn add_primitive(
+        &mut self,
+        name: &str,
+        primitive: Primitive,
+        parent: Option<NodeId>,
+        transform: Option<Transform>,
+    ) -> Result<NodeId, SceneError> {
+        let parent = parent.unwrap_or(ROOT);
+        self.check_parent(parent)?;
+        let mut node = Node::primitive(name, primitive);
+        node.transform = transform.unwrap_or(Transform::IDENTITY);
+        Ok(self.arena.insert(node, parent))
+    }
+
+    pub fn get_node(&self, id: NodeId) -> Result<&Node, SceneError> {
+        self.arena.get(id).ok_or(SceneError::NotFound(id))
+    }
+
+    pub fn rename(&mut self, id: NodeId, name: &str) -> Result<(), SceneError> {
+        self.arena.get_mut(id).ok_or(SceneError::NotFound(id))?.name = name.into();
+        Ok(())
+    }
+
+    pub fn set_transform(&mut self, id: NodeId, transform: Transform) -> Result<(), SceneError> {
+        self.arena.get_mut(id).ok_or(SceneError::NotFound(id))?.transform = transform;
+        Ok(())
+    }
+
+    pub fn set_part_info(&mut self, id: NodeId, part: Option<PartInfo>) -> Result<(), SceneError> {
+        self.arena.get_mut(id).ok_or(SceneError::NotFound(id))?.part = part;
+        Ok(())
+    }
+
+    /// Move `id` under `new_parent` (None = root), refusing cycles.
+    pub fn reparent(
+        &mut self,
+        id: NodeId,
+        new_parent: Option<NodeId>,
+    ) -> Result<(), SceneError> {
+        let target = new_parent.unwrap_or(ROOT);
+        if id == ROOT {
+            return Err(SceneError::Cycle { moved: id, target });
+        }
+        if !self.arena.contains(id) {
+            return Err(SceneError::NotFound(id));
+        }
+        if !self.arena.contains(target) {
+            return Err(SceneError::NotFound(target));
+        }
+        // The target may not be the node itself or one of its descendants.
+        if self.arena.subtree_ids(id).contains(&target) {
+            return Err(SceneError::Cycle { moved: id, target });
+        }
+        self.arena.detach(id);
+        self.arena.attach(id, target);
+        Ok(())
+    }
+
+    /// Delete a node and its subtree.
+    pub fn delete(&mut self, id: NodeId) -> Result<(), SceneError> {
+        self.arena.remove_subtree(id)
+    }
+
+    /// Aggregated parts over the subtree rooted at `root` (None = whole scene).
+    pub fn bill_of_materials(&self, root: Option<NodeId>) -> Result<Vec<BomEntry>, SceneError> {
+        let start = root.unwrap_or(ROOT);
+        if !self.arena.contains(start) {
+            return Err(SceneError::NotFound(start));
+        }
+        let mut order: Vec<BomEntry> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for id in self.arena.subtree_ids(start) {
+            let Some(node) = self.arena.get(id) else { continue };
+            let Some(part) = &node.part else { continue };
+            if part.part_id.is_empty() {
+                continue;
+            }
+            let entry = match index.get(&part.part_id) {
+                Some(&i) => &mut order[i],
+                None => {
+                    order.push(BomEntry {
+                        part_id: part.part_id.clone(),
+                        category: part.category.clone(),
+                        unit: part.unit.clone(),
+                        quantity: 0.0,
+                        node_count: 0,
+                    });
+                    index.insert(part.part_id.clone(), order.len() - 1);
+                    order.last_mut().unwrap()
+                }
+            };
+            entry.quantity += part.quantity;
+            entry.node_count += 1;
+        }
+        order.sort_by(|a, b| a.part_id.cmp(&b.part_id));
+        Ok(order)
+    }
+
+    /// Tree summary, optionally pruned at `max_depth` (1 = immediate children).
+    pub fn get_tree(&self, root: Option<NodeId>, max_depth: Option<u32>) -> Result<TreeNode, SceneError> {
+        let start = root.unwrap_or(ROOT);
+        fn walk(
+            arena: &NodeArena,
+            id: NodeId,
+            depth: u32,
+            max_depth: Option<u32>,
+        ) -> Result<TreeNode, SceneError> {
+            let node = arena.get(id).ok_or(SceneError::NotFound(id))?;
+            let kind = match &node.mesh {
+                Some(p) => p.kind_name().to_string(),
+                None => "group".to_string(),
+            };
+            let children = if max_depth.map_or(false, |md| depth + 1 >= md) {
+                Vec::new()
+            } else {
+                node.children
+                    .iter()
+                    .filter_map(|&c| walk(arena, c, depth + 1, max_depth).ok())
+                    .collect()
+            };
+            Ok(TreeNode {
+                id,
+                name: node.name.clone(),
+                kind,
+                part_id: node.part.as_ref().map(|p| p.part_id.clone()),
+                children,
+            })
+        }
+        walk(&self.arena, start, 0, max_depth)
+    }
+
+    /// Generate the mesh for a parametric node (None for groups/imported).
+    pub fn node_mesh(&self, id: NodeId) -> Result<Option<mesh::MeshData>, SceneError> {
+        let node = self.get_node(id)?;
+        Ok(node.mesh.as_ref().map(|p| p.mesh()))
+    }
+
+    fn check_parent(&self, parent: NodeId) -> Result<(), SceneError> {
+        if self.arena.contains(parent) {
+            Ok(())
+        } else {
+            Err(SceneError::NotFound(parent))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wall_scene() -> (Scene, NodeId) {
+        let mut scene = Scene::new();
+        let wall = scene.add_group("Wall", None).unwrap();
+        let stud = scene
+            .add_primitive(
+                "Stud 1",
+                Primitive::Box { size: [0.045, 0.09, 2.4] },
+                Some(wall),
+                Some(Transform::at(glam::Vec3::new(0.0, 1.2, 0.0))),
+            )
+            .unwrap();
+        scene
+            .set_part_info(
+                stud,
+                Some(PartInfo {
+                    part_id: "stud-90x45-mgp10".into(),
+                    quantity: 1.0,
+                    unit: Some("each".into()),
+                    category: Some("stud walls".into()),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        (scene, wall)
+    }
+
+    #[test]
+    fn add_and_tree() {
+        let (scene, wall) = wall_scene();
+        let tree = scene.get_tree(None, None).unwrap();
+        assert_eq!(tree.children.len(), 1);
+        assert_eq!(tree.children[0].name, "Wall");
+        assert_eq!(tree.children[0].children.len(), 1);
+        assert_eq!(tree.children[0].children[0].kind, "box");
+        assert!(scene.node_mesh(wall).unwrap().is_none());
+    }
+
+    #[test]
+    fn tree_max_depth_prunes() {
+        let (scene, wall) = wall_scene();
+        let tree = scene.get_tree(Some(wall), Some(1)).unwrap();
+        assert!(tree.children.is_empty());
+    }
+
+    #[test]
+    fn bom_aggregates() {
+        let (mut scene, wall) = wall_scene();
+        // add a second stud with the same part id, quantity 2
+        let s2 = scene
+            .add_primitive("Stud 2", Primitive::Box { size: [0.045, 0.09, 2.4] }, Some(wall), None)
+            .unwrap();
+        scene
+            .set_part_info(
+                s2,
+                Some(PartInfo { part_id: "stud-90x45-mgp10".into(), quantity: 2.0, ..Default::default() }),
+            )
+            .unwrap();
+        let bom = scene.bill_of_materials(None).unwrap();
+        assert_eq!(bom.len(), 1);
+        assert_eq!(bom[0].part_id, "stud-90x45-mgp10");
+        assert_eq!(bom[0].quantity, 3.0);
+        assert_eq!(bom[0].node_count, 2);
+    }
+
+    #[test]
+    fn bom_scoped_to_subtree() {
+        let (mut scene, wall) = wall_scene();
+        let other = scene.add_group("Other", None).unwrap();
+        let _ = other;
+        let bom = scene.bill_of_materials(Some(wall)).unwrap();
+        assert_eq!(bom.len(), 1);
+    }
+
+    #[test]
+    fn reparent_moves_node() {
+        let (mut scene, wall) = wall_scene();
+        let other = scene.add_group("Other", None).unwrap();
+        scene.reparent(wall, Some(other)).unwrap();
+        assert_eq!(scene.get_node(wall).unwrap().parent, Some(other));
+        // root now has only "Other"
+        assert_eq!(scene.arena.root().children, vec![other]);
+    }
+
+    #[test]
+    fn reparent_into_own_subtree_is_cycle() {
+        let (mut scene, wall) = wall_scene();
+        let stud = scene.arena.root().children[0];
+        let stud = if stud == wall { wall } else { stud };
+        // find the stud's actual id via the wall's children
+        let stud = scene.get_node(wall).unwrap().children[0];
+        // wall into its own child
+        assert!(matches!(
+            scene.reparent(wall, Some(stud)),
+            Err(SceneError::Cycle { .. })
+        ));
+        // and into itself
+        assert!(matches!(
+            scene.reparent(wall, Some(wall)),
+            Err(SceneError::Cycle { .. })
+        ));
+        // scene state is unchanged
+        assert_eq!(scene.get_node(wall).unwrap().parent, None);
+    }
+
+    #[test]
+    fn delete_removes_subtree() {
+        let (mut scene, wall) = wall_scene();
+        scene.delete(wall).unwrap();
+        assert!(scene.get_node(wall).is_err());
+        assert_eq!(scene.arena.len(), 1);
+        let bom = scene.bill_of_materials(None).unwrap();
+        assert!(bom.is_empty());
+    }
+
+    #[test]
+    fn scene_round_trips_through_serde() {
+        let (scene, _) = wall_scene();
+        let json = serde_json::to_string(&scene).unwrap();
+        let back: Scene = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.bill_of_materials(None).unwrap(), scene.bill_of_materials(None).unwrap());
+        assert_eq!(back.get_tree(None, None).unwrap(), scene.get_tree(None, None).unwrap());
+    }
+
+    #[test]
+    fn missing_ids_are_not_found() {
+        let mut scene = Scene::new();
+        assert!(matches!(
+            scene.add_group("x", Some(42)),
+            Err(SceneError::NotFound(_))
+        ));
+        assert!(matches!(scene.rename(42, "x"), Err(SceneError::NotFound(_))));
+    }
+}

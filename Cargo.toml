@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+scene-core = { path = "crates/scene-core" }
+scene-gltf = { path = "crates/scene-gltf" }
+glam = { version = "0.30", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+gltf = "1.4"
+gltf-json = "1.4"
+
+[profile.dev]
+# wasm target for M1 checks

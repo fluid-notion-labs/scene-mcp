@@ -1,0 +1,57 @@
+use serde::{Deserialize, Serialize};
+
+use crate::mesh::MeshData;
+
+/// Parametric primitive, regenerated from its dimensions. These cover the
+/// v0 building blocks: studs, sheets, plasterboard and slabs are boxes with
+/// real dimensions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Primitive {
+    /// Axis-aligned box, full extents in metres.
+    Box { size: [f32; 3] },
+    /// Cylinder standing on the XZ plane, centred at origin, height along Y.
+    Cylinder { radius: f32, height: f32, segments: u32 },
+    /// Flat rectangle on the XZ plane (normal +Y), centred at origin.
+    Plane { width: f32, depth: f32 },
+    /// Opaque imported geometry (e.g. from a Blender GLB). Not editable in
+    /// v0, but preserved verbatim on round trips.
+    Imported { mesh: MeshData },
+}
+
+pub const DEFAULT_CYLINDER_SEGMENTS: u32 = 32;
+
+impl Primitive {
+    /// Mesh for the primitive at local scale 1 (dimensions are baked in,
+    /// so node scale should stay identity for parametric nodes).
+    pub fn mesh(&self) -> MeshData {
+        match self {
+            Primitive::Box { size } => MeshData::box_mesh(size),
+            Primitive::Cylinder { radius, height, segments } => {
+                MeshData::cylinder_mesh(*radius, *height, *segments)
+            }
+            Primitive::Plane { width, depth } => MeshData::plane_mesh(*width, *depth),
+            Primitive::Imported { mesh } => mesh.clone(),
+        }
+    }
+
+    /// Accepts "box" | "cylinder" | "plane" for the MCP tool surface.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Primitive::Box { .. } => "box",
+            Primitive::Cylinder { .. } => "cylinder",
+            Primitive::Plane { .. } => "plane",
+            Primitive::Imported { .. } => "imported",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kind_names_round_trip() {
+        assert_eq!(Primitive::Box { size: [1.0; 3] }.kind_name(), "box");
+        assert_eq!(Primitive::Imported { mesh: MeshData::default() }.kind_name(), "imported");
+    }
+}

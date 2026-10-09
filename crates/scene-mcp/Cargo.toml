@@ -1,0 +1,20 @@
+[package]
+name = "scene-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "scene-mcp"
+path = "src/main.rs"
+
+[dependencies]
+scene-core.workspace = true
+scene-gltf.workspace = true
+rmcp = { version = "3.5", features = ["server"] }
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+glam.workspace = true
+anyhow.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal"] }

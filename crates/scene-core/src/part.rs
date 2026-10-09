@@ -1,0 +1,48 @@
+use serde::{Deserialize, Serialize};
+
+/// Part metadata for a node, exported into glTF node `extras` under the
+/// key `part`. Catalogue data (prices, suppliers) stays outside the glTF
+/// and links by `part_id`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartInfo {
+    /// Stable identity, survives export/import round trips.
+    pub part_id: String,
+    pub category: Option<String>,
+    pub sku: Option<String>,
+    pub supplier: Option<String>,
+    pub nominal_dimensions: Option<NominalDimensions>,
+    /// Unit of sale, e.g. "each", "lm", "m2", "sheet".
+    pub unit: Option<String>,
+    /// Count for this node in a bill of materials.
+    pub quantity: f64,
+    pub notes: Option<String>,
+}
+
+/// Nominal size in metres (l, w, h), matching how the item is sold.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NominalDimensions {
+    pub l: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_info_round_trips() {
+        let p = PartInfo {
+            part_id: "timber-stud-90x45".into(),
+            category: Some("stud walls".into()),
+            sku: Some("BUN-123".into()),
+            supplier: Some("Bunnings".into()),
+            nominal_dimensions: Some(NominalDimensions { l: 2.4, w: 0.09, h: 0.045 }),
+            unit: Some("each".into()),
+            quantity: 12.0,
+            notes: None,
+        };
+        let back: PartInfo = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(p, back);
+    }
+}
