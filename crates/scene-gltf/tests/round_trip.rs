@@ -110,3 +110,37 @@ fn second_round_trip_keeps_stable_ids() {
         .collect();
     assert_eq!(ids1, ids2, "stable ids must survive a second round trip");
 }
+
+#[test]
+fn cylinder_glb_has_matching_position_and_normal_counts() {
+    // Regression test: the cap-normal bug (8 normals per 4 cap vertices)
+    // produced GLBs whose NORMAL accessor count didn't match POSITION.
+    // Those files are invalid glTF and load wrong or not at all.
+    let mut scene = Scene::new();
+    scene
+        .add_primitive(
+            "Post",
+            Primitive::Cylinder { radius: 0.05, height: 2.4, segments: 32 },
+            None,
+            None,
+        )
+        .unwrap();
+
+    let dir = std::env::temp_dir().join("scene-gltf-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cylinder.glb");
+    export_glb(&scene, &path).unwrap();
+
+    let (document, buffers, _images) = gltf::import(&path).unwrap();
+    for mesh in document.meshes() {
+        for primitive in mesh.primitives() {
+            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+            let positions = reader.read_positions().unwrap().count();
+            let normals = reader.read_normals().unwrap().count();
+            assert_eq!(
+                positions, normals,
+                "NORMAL count must match POSITION count"
+            );
+        }
+    }
+}

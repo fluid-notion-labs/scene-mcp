@@ -28,15 +28,15 @@ impl MeshData {
         let hy = sy / 2.0;
         let hz = sz / 2.0;
 
-        // Faces: (+x, -x, +y, -y, +z, -z), CCW viewed from outside.
+        // Faces: (+x, -x, +y, -y, +z, -z), CCW viewed from outside (quad
+        // a-b-c-d; geometric normal of a,b,c must match the face normal).
         let faces: [([f32; 3], [f32; 3], [f32; 3], [f32; 3]); 6] = [
-            // normal, corner a, b, c (quad a-b-c-d CCW)
-            ([1.0, 0.0, 0.0], [hx, -hy, -hz], [hx, -hy, hz], [hx, hy, hz]),
-            ([-1.0, 0.0, 0.0], [-hx, -hy, hz], [-hx, -hy, -hz], [-hx, hy, -hz]),
+            ([1.0, 0.0, 0.0], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]),
+            ([-1.0, 0.0, 0.0], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]),
             ([0.0, 1.0, 0.0], [-hx, hy, -hz], [-hx, hy, hz], [hx, hy, hz]),
             ([0.0, -1.0, 0.0], [-hx, -hy, hz], [-hx, -hy, -hz], [hx, -hy, -hz]),
-            ([0.0, 0.0, 1.0], [hx, -hy, hz], [-hx, -hy, hz], [-hx, hy, hz]),
-            ([0.0, 0.0, -1.0], [-hx, -hy, -hz], [hx, -hy, -hz], [hx, hy, -hz]),
+            ([0.0, 0.0, 1.0], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]),
+            ([0.0, 0.0, -1.0], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]),
         ];
 
         let mut this = MeshData::default();
@@ -77,9 +77,11 @@ impl MeshData {
         let top = segments;
         for i in 0..segments {
             let j = (i + 1) % segments;
-            // CCW seen from outside: quad bot_i, top_j? see winding note below.
-            this.indices.extend([top + i, top + j, bot + j]);
-            this.indices.extend([top + i, bot + j, bot + i]);
+            // Quad bot_i, bot_j, top_j, top_i — CCW seen from outside, so
+            // each triangle's geometric normal points radially out, matching
+            // the stated vertex normals.
+            this.indices.extend([bot + i, bot + j, top + j]);
+            this.indices.extend([bot + i, top + j, top + i]);
         }
 
         // Caps: centre vertex + fan. Top normal +Y, bottom -Y.
@@ -99,12 +101,13 @@ impl MeshData {
             let bot_b = [radius * j.sin(), -hy, radius * j.cos()];
 
             let base = this.vertex_count() as u32;
+            // Vertices: top_a, top_b, bot_a, bot_b.
             for v in [top_a, top_b, bot_a, bot_b] {
                 this.positions.extend_from_slice(&v);
             }
-            for _ in 0..4 {
-                this.normals.extend_from_slice(&[0.0, 1.0, 0.0]);
-                this.normals.extend_from_slice(&[0.0, -1.0, 0.0]);
+            // Matching normals: top pair up, bottom pair down.
+            for n in [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, -1.0, 0.0]] {
+                this.normals.extend_from_slice(&n);
             }
             this.indices.extend([base, base + 1, top_c]);
             this.indices.extend([base + 3, base + 2, bot_c]);
@@ -163,6 +166,62 @@ mod tests {
         assert_eq!(md.vertex_count(), 4);
         assert_eq!(md.triangle_count(), 2);
         assert!(!degenerate(&md));
+    }
+
+    /// One normal triple per position triple, for every primitive. A
+    /// previous version of the cylinder pushed 8 cap normals per 4 cap
+    /// vertices, which produced invalid GLBs (normal accessor count !=
+    /// position accessor count).
+    #[test]
+    fn normals_match_positions_for_all_primitives() {
+        let meshes = [
+            MeshData::box_mesh(&[1.0, 2.0, 3.0]),
+            MeshData::cylinder_mesh(0.5, 2.4, 32),
+            MeshData::cylinder_mesh(0.5, 2.4, 3),
+            MeshData::plane_mesh(1.2, 2.4),
+        ];
+        for md in &meshes {
+            assert_eq!(md.normals.len(), md.positions.len());
+        }
+    }
+
+    /// For every triangle, the geometric normal from the winding (right-hand
+    /// rule) must agree with the stated vertex normal — i.e. faces are wound
+    /// CCW as seen from outside. Catches inverted side quads.
+    #[test]
+    fn winding_agrees_with_normals_for_all_primitives() {
+        let meshes = [
+            MeshData::box_mesh(&[1.0, 2.0, 3.0]),
+            MeshData::cylinder_mesh(0.5, 2.4, 32),
+            MeshData::cylinder_mesh(0.5, 2.4, 3),
+            MeshData::plane_mesh(1.2, 2.4),
+        ];
+        for md in &meshes {
+            for tri in md.indices.chunks(3) {
+                let p = |i: u32| {
+                    let o = 3 * i as usize;
+                    [md.positions[o], md.positions[o + 1], md.positions[o + 2]]
+                };
+                let (a, b, c) = (p(tri[0]), p(tri[1]), p(tri[2]));
+                let sub = |u: [f32; 3], v: [f32; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+                let cross = |u: [f32; 3], v: [f32; 3]| {
+                    [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+                };
+                let n = cross(sub(b, a), sub(c, a));
+                let dot = |u: [f32; 3], v: [f32; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+                // The geometric normal must have positive dot product with
+                // each of the triangle's stated vertex normals.
+                for &i in tri {
+                    let o = 3 * i as usize;
+                    let vn = [md.normals[o], md.normals[o + 1], md.normals[o + 2]];
+                    assert!(
+                        dot(n, vn) > 0.0,
+                        "triangle {:?} wound against its normals",
+                        tri
+                    );
+                }
+            }
+        }
     }
 
     #[test]

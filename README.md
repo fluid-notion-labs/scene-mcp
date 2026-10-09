@@ -4,8 +4,15 @@ Lightweight, Blender-like 3D scene server exposed over MCP: an AI authoring
 models and structure via typed tools. Models are glTF/GLB trees with group
 nodes, parametric primitives, and per-node part metadata.
 
-Belongs to the research doc at `research/scene-mcp/README.md` (symlinked there
-as `research/scene-mcp/scene-mcp`).
+Belongs to the research doc at `research/scene-mcp/README.md` in the parent
+explorations repo (which symlinks this directory as `research/scene-mcp/scene-mcp`).
+
+## Docs
+
+- `features.md` — feature queue; the cursor marks current position.
+- `docs/architecture.md` — what is actually built: data model, id/extras
+  scheme, GLB serialization flow, tool surface.
+- `research/2026-10-09-review.md` — design review with known issues.
 
 ## Layout
 
@@ -13,7 +20,8 @@ as `research/scene-mcp/scene-mcp`).
 - `crates/scene-gltf/` — GLB import/export, `extras` mapping. (stub, M2)
 - `crates/scene-mcp/` — `rmcp` stdio MCP server with the authoring tool surface.
 - `workflows/` — workflow packs (M3.5).
-- `fixtures/` — sample GLBs.
+- `fixtures/`, `tests/` — sample GLBs and integration tests.
+- `docs/` — architecture documentation.
 
 ## Status
 
