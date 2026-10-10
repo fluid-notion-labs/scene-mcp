@@ -170,13 +170,15 @@ user-approved scope discussion)
   and bulk export of the selected set as JPG frames for SfM. Local
   tool, no GPU. Acceptance: get_frame(i) serves sequential steps from
   cache and random-access steps correctly; the selected set exports.
-- [ ] 23. **SfM run over the frame set.** Drive vendored `visloc-rs`
-  (`vendor/visloc-rs`, pure Rust, GPU via wgpu) on the exported frames —
-  `gsplat_photos` (poses + splat/mesh) or `unordered_sfm_demo` (poses +
-  sparse cloud only). Runs locally on any wgpu GPU or a rented one
-  (Lambda A10 etc.); output is COLMAP-format models. Acceptance: a
-  script/pack takes a frame directory and produces camera poses +
-  sparse point cloud.
+- [ ] 23. **SfM provider API (`crates/scene-sfm`) + backends.** A
+  backend-neutral `SfmProvider` trait (`reconstruct`, `localize`,
+  `probe`; see `docs/sfm-providers.md`) with one backend per option:
+  `visloc` (primary, in-process/own CLI), `glomap` (speed, via a colmap
+  front-end), `colmap` (hard-scene fallback + dense), `hloc` (robust
+  fallback + photo localization); Meshroom/ODM deferred. COLMAP model
+  format is the interchange; default order visloc → glomap → colmap →
+  hloc. Acceptance: `reconstruct` on a frame set produces camera poses
+  + sparse point cloud from at least the visloc backend.
 - [ ] 24. **Pose import into the scene.** Parse the COLMAP-format SfM
   output (images.bin/cameras.bin/points3D.bin) and register each
   registered frame as a photo camera with its *real* recovered pose,
