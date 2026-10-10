@@ -26,10 +26,13 @@ use those for scene authoring instead of hand-rolled JSON-RPC scripts.
 
 ## Commands
 
-- If a message starts with `ac:` ("add command", shorthand for
-  `agents:`), it is a command to add the instruction that follows to this
-  AGENTS.md, then commit the change.
-  E.g. `ac: always commit after finishing a logical unit of work`.
+- `agents:` — add the instruction that follows to this AGENTS.md, then
+  commit the change.
+  E.g. `agents: always commit after finishing a logical unit of work`.
+- `ac:` — "add command": register a new command in this section, then
+  commit the change. Form: `ac: <word>: <what it does>`; afterwards the
+  command is invoked as `<word>:` in messages.
+  E.g. `ac: log: append a dated line to docs/log.md`.
 - Always commit after finishing a logical unit of work (coding,
   documentation, etc).
 
