@@ -8,6 +8,11 @@ What is actually built: `docs/architecture.md`. Known issues:
 
 Dev:
 
+Scratch work (generated test data, experiments, downloads) goes in
+`./tmp/` at the repo root — gitignored, never committed.
+
+
+
 `scene-api` serves the static files itself: with it running, the viewer is
 at http://127.0.0.1:8787/viewer/ and `/fixtures/` is reachable — no extra
 static server needed. Only if scene-api is not running, serve the repo
