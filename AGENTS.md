@@ -44,6 +44,9 @@ use those for scene authoring instead of hand-rolled JSON-RPC scripts.
 - `sv:` — shallow clone (`git clone --depth 1`) the given repo(s) into
   `./vendor/`, then commit the change.
   E.g. `sv: https://github.com/gastownhall/beads.git`.
+- `s:` — status: check the status of this repository (git state, cursors
+  in `features.md`, recent commits) and get up to speed on where things
+  stand. Read-only; no commit.
 - Always commit after finishing a logical unit of work (coding,
   documentation, etc).
 
