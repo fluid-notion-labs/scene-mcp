@@ -311,6 +311,36 @@ selected set of sharp, overlapping frames for SfM.
 - Tests (`tests/pipeline.rs`) run against a real ffmpeg-generated video
   and are skipped when ffmpeg is not on PATH.
 
+## SfM providers (`scene-sfm`)
+
+Backend-neutral trait over SfM backends (feature #23; survey and
+provider roles in `docs/sfm-providers.md`). One backend shipped so far:
+
+- `SfmProvider` trait: `name`, `probe` (runtime availability),
+  `reconstruct(&FrameSet, &SfmOptions) -> SfmResult`, `localize`
+  (not yet implemented by any backend — COLMAP plans vocab-tree +
+  `image_registrator`, hloc is the planned localization backend).
+- Types: `FrameSet` (JPG directory scan, from `scene-frames export`),
+  `Camera { image, intrinsic, pose }` with camera-to-world `Pose`
+  (COLMAP's world-to-camera quaternions are converted on parse),
+  `Intrinsic` (raw COLMAP params, 19 camera models), `Point3dRgb`,
+  `SfmResult` with `ModelScaleInfo` (arbitrary units; scale anchoring
+  is downstream).
+- COLMAP model parser (`model::parse_model_dir`): reads
+  `cameras.bin`/`images.bin`/`points3D.bin`, auto-detecting pre/post
+  rigs-refactor header widths (uint32 vs uint64) by accepting the
+  interpretation that consumes the file exactly.
+- `colmap::ColmapProvider`: drives the `colmap` CLI (`feature_extractor`
+  → `exhaustive_matcher`/`sequential_matcher` → `mapper`) in a temp
+  dir, picks the sub-model with the most registered images from
+  `sparse/<N>`, parses it. Binary from PATH (`--colmap` to override);
+  vendored source is reference only.
+- CLI: `scene-sfm probe|reconstruct <frames-dir>|show <model-dir>`
+  (`--matcher`, `--max-features`, `--gpu`, `--out` JSON, `--colmap`).
+- visloc (primary, in-process), glomap and hloc backends are planned;
+  they slot into `default_providers()`'s escalation order
+  (visloc → glomap → colmap → hloc).
+
 ## Repository layout
 
 ```
@@ -322,6 +352,8 @@ crates/scene-api/     local HTTP API (axum) for GUI clients; sample scene;
                       and photo/video uploads
 crates/scene-frames/  video → frames: LRU frame grabber, blur ranking,
                       JPG export (ffmpeg subprocess, CLI-first)
+crates/scene-sfm/     SfM provider trait + COLMAP backend, binary model
+                      parser (CLI-first)
 viewer/               minimal three.js browser viewer (no build step)
 workflows/            workflow packs (M3.5)
 fixtures/             sample GLBs incl. Blender-authored (M2 acceptance)

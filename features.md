@@ -174,7 +174,14 @@ user-approved scope discussion)
   in presentation-frame space (`round(pts × fps)`, B-frame safe),
   Laplacian-variance blur ranking, `FrameSelection`, JPG export, CLI
   (`info|blur|export`), 6 integration tests over a real generated video.
-- [ ] 23. **SfM provider API (`crates/scene-sfm`) + backends.** A ◀ HERE
+- [ ] 23. **SfM provider API (`crates/scene-sfm`) + backends.** A
+  Shipped: `SfmProvider` trait + types (`FrameSet`, `Camera`,
+  `Intrinsic`, `Point3dRgb`, `SfmResult`), COLMAP binary model parser
+  (auto-detects pre/post rigs-refactor header widths),
+  `ColmapProvider` (CLI subprocess: feature_extractor → matcher →
+  mapper, picks the largest sub-model), CLI `scene-sfm
+  probe|reconstruct|show`. Pending: visloc backend (acceptance target),
+  glomap, hloc, `localize` on any backend. ◀ HERE
   backend-neutral `SfmProvider` trait (`reconstruct`, `localize`,
   `probe`; see `docs/sfm-providers.md`) with one backend per option:
   `visloc` (primary, in-process/own CLI), `glomap` (speed, via a colmap
