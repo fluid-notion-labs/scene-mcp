@@ -55,6 +55,8 @@ The viewer also **relays its console logs to `scene-api`** (`POST /api/log`, bat
 
 **Reference photos.** The viewer's 📷 Picture button uploads an image to `POST /api/photos`; the Pictures button shows a popup list of what's uploaded (thumbnails, click to open full size). The agent reads them via MCP: `get_viewer_photos` lists them, `get_viewer_photo {id}` returns the actual image as image content — so the agent can see what the user photographed and build the scene to match. Photos are in-memory, capped at 12 / 8 MiB each.
 
+**Photo camera poses.** The agent can then *guess where each photo was taken from*: `set_photo_camera {id, position, target, fov?}` (MCP) stores the pose at `PUT /api/photos/{id}/camera`, and the viewer renders each posed photo as a camera frustum (blue wireframe, real fov and image aspect) with the photo itself attached at the frame — so you can see in the scene which patch of the world each picture covers. Toggle with the viewer's 📐 Cameras button (state persists in `localStorage`). `clear_photo_camera {id}` removes a pose. The viewer learns about pose changes via a `photos` SSE event from `GET /api/events`.
+
 ## Debugging the live sync
 
 Server logs use standard `RUST_LOG` semantics (tracing `EnvFilter`): unset
@@ -92,7 +94,7 @@ pi mcp add scene-mcp \
   --cwd /path/to/scene-mcp \
   --env SCENE_API_URL=http://127.0.0.1:8787/api/scene \
   -- cargo run -q -p scene-mcp
-pi mcp list   # should show: connected, 19 tools
+pi mcp list   # should show: connected, 21 tools
 ```
 
 This writes a user-level entry to `~/.pi/agent/mcp.json` (available in every

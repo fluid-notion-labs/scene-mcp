@@ -34,6 +34,20 @@ pub fn http_get_text(url: &str) -> Result<String, String> {
 
 /// GET, raw bytes (image endpoints).
 pub fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    request_bytes("GET", url, None)
+}
+
+/// PUT with a JSON body.
+pub fn http_put_json(url: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    request_bytes("PUT", url, Some(("application/json", body)))
+}
+
+/// DELETE with no body.
+pub fn http_delete(url: &str) -> Result<Vec<u8>, String> {
+    request_bytes("DELETE", url, None)
+}
+
+fn request_bytes(method: &str, url: &str, body: Option<(&str, &[u8])>) -> Result<Vec<u8>, String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| "only http:// urls supported".to_string())?;
@@ -49,11 +63,16 @@ pub fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
         TcpStream::connect((host, port)).map_err(|e| format!("connect: {e}"))?;
     stream.set_read_timeout(Some(TIMEOUT)).ok();
     stream.set_write_timeout(Some(TIMEOUT)).ok();
+    let (content_type, payload) = body
+        .map(|(ct, b)| (format!("Content-Type: {ct}\r\n"), b))
+        .unwrap_or((String::new(), &[][..]));
     let head = format!(
-        "GET {path} HTTP/1.1\r\nHost: {hostport}\r\nAccept: */*\r\n\
-         Connection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nAccept: */*\r\n\
+         {content_type}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
     );
     stream.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
+    stream.write_all(payload).map_err(|e| e.to_string())?;
     let mut resp = Vec::new();
     stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
     parse_response(&resp)

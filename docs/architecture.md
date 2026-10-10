@@ -164,9 +164,14 @@ viewer uploads photos (`POST /api/photos`), and the `get_viewer_photos`
 (list) and `get_viewer_photo {id}` (raw bytes → base64 image content)
 tools fetch from `GET /api/photos` / `GET /api/photos/{id}` at call time,
 so the agent sees the user's reference images directly (MCP image
-content). Shared std-only HTTP helpers live in `http.rs` (`api_base`,
-GET text/bytes); `push.rs` (PUT), `logs.rs` (poll) and `photos.rs` (on
-demand) all sit on top. On the viewer side the API base resolves as: the
+content). The agent can also set an estimated camera pose per photo
+(`set_photo_camera` / `clear_photo_camera` → `PUT`/`DELETE
+/api/photos/{id}/camera`); the viewer renders posed photos as camera
+frusta with the photo as a textured plane at the frame, toggleable via
+the 📐 Cameras button. Shared std-only HTTP helpers live in `http.rs`
+(`api_base`, GET/PUT/POST/DELETE bytes); `push.rs` (PUT), `logs.rs`
+(poll) and `photos.rs` (on demand) all sit on top. On the viewer side
+the API base resolves as:
 API-base field if non-empty, else the origin the page was served from —
 so any device on the LAN just opens `http://<host>:8787/viewer/` and
 everything works unconfigured. All responses carry `Cache-Control:
@@ -204,10 +209,15 @@ unchanged.
 - `POST /api/photos` — upload a reference photo (`{name, data_url}`);
   in-memory store, capped 12 photos / 8 MiB each, ids from 1, oldest
   dropped first.
-- `GET /api/photos` — photo metadata (id, name, mime, bytes, ts).
+- `GET /api/photos` — photo metadata (id, name, mime, bytes, ts, camera).
 - `GET /api/photos/{id}` — raw image bytes with stored mime; the viewer's
   popup thumbnails and `get_viewer_photo` both use it.
 - `DELETE /api/photos/{id}` — remove one photo.
+- `PUT /api/photos/{id}/camera` — set the agent's estimated camera pose
+  for a photo (`{position, target, fov?}`; metres, look-at target, vertical
+  fov degrees defaulting to 50). `DELETE` on the same path clears it.
+  Photo uploads/deletes/camera changes bump a `photo_rev` watch, which the
+  events stream relays as a `photos` SSE event.
 - Static: `/viewer/` and `/fixtures/` served from the repo directories
   (relative paths with a source-tree fallback, so `cargo run` works from
   anywhere); `/` redirects to `/viewer/`. The viewer is therefore normally
@@ -241,6 +251,15 @@ opens full size) — these are the images the agent reads via
 scene-core logic in the browser; GLB is the only contract. A Bevy client
 is expected to replace it for serious interaction, hitting the same
 scene-api endpoints.
+
+The agent can also set an estimated camera pose per photo
+(`set_photo_camera` / `clear_photo_camera` MCP tools → `PUT`/`DELETE
+/api/photos/{id}/camera`); the viewer renders posed photos as camera
+frusta (fov + image aspect from the real image) with the photo as a
+textured plane at the frame, toggled by the 📐 Cameras button (state in
+`localStorage`). The frustum geometry lives in `viewer/main.js`
+(`buildPhotoCam`, `addFrustumGeometry`); the pose is stored in
+scene-api's photo store.
 
 ## Repository layout
 

@@ -65,6 +65,7 @@
     border-radius: 4px; cursor: zoom-in; }
   #pics .pname { font-size: 11px; color: #999; margin-top: 2px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pics .pname .cam { color: #7db8ff; }
   #pics .empty { color: #888; font-size: 12px; }
   #pics .progress { color: #aaa; font-size: 12px; }
   #toast {
@@ -85,6 +86,7 @@
   <button id="btn-refresh" title="Re-fetch from API server" style="display:none">↻</button>
   <label class="file" title="Upload reference photos (multi-select, drag-drop, paste)">📷 Picture <input id="photo" type="file" accept="image/*" multiple hidden></label>
   <button id="btn-pics" title="Uploaded reference photos">Pictures</button>
+  <button id="btn-cams" title="Show/hide the camera poses the agent guessed for each photo (frustum + image)">📐 Cameras</button>
   <input id="api-url" value="" placeholder="api base (blank = this server)" title="scene-api base URL — blank when served by scene-api itself">
   <span style="color:#666">drag &amp; drop a .glb anywhere</span>
 </div>

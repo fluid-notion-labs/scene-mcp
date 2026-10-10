@@ -26,12 +26,17 @@ use tower_http::services::ServeDir;
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8787";
 
 /// Shared scene state (clonable handle; handlers share one scene).
+/// `photo_rev` increments on every photo-list or photo-camera change, so
+/// SSE clients can refresh their photo overlays (e.g. camera gizmos).
+
 /// `version` increments on every scene replacement; SSE clients watch it
 /// to know when to re-fetch.
 #[derive(Clone)]
 pub struct AppState {
     scene: Arc<RwLock<Scene>>,
     version: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Bumped when photos or photo cameras change.
+    photo_rev: Arc<tokio::sync::watch::Sender<u64>>,
     logs: Arc<Mutex<LogBuffer>>,
     photos: Arc<Mutex<PhotoStore>>,
 }
@@ -65,6 +70,18 @@ struct PhotoStore {
 
 const PHOTO_CAP: usize = 12;
 
+/// Estimated camera pose for a reference photo, set by the agent
+/// (`set_photo_camera`). Position and look-at target in scene metres,
+/// fov in degrees (vertical). Rendered by the viewer as a camera
+/// frustum + image plane.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhotoCamera {
+    pub position: [f32; 3],
+    pub target: [f32; 3],
+    /// Vertical field of view, degrees. Defaults to 50.
+    pub fov: f32,
+}
+
 #[derive(Clone)]
 struct Photo {
     id: u32,
@@ -72,6 +89,7 @@ struct Photo {
     mime: String,
     ts_ms: u64,
     data: Vec<u8>,
+    camera: Option<PhotoCamera>,
 }
 
 #[derive(Deserialize)]
@@ -101,8 +119,27 @@ impl PhotoStore {
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0),
             data,
+            camera: None,
         });
         Ok(id)
+    }
+
+    fn set_camera(&mut self, id: u32, camera: PhotoCamera) -> bool {
+        self.photos
+            .iter_mut()
+            .find(|p| p.id == id)
+            .map(|p| {
+                p.camera = Some(camera);
+            })
+            .is_some()
+    }
+
+    fn clear_camera(&mut self, id: u32) -> bool {
+        self.photos
+            .iter_mut()
+            .find(|p| p.id == id)
+            .map(|p| p.camera = None)
+            .is_some()
     }
 
     fn get(&self, id: u32) -> Option<&Photo> {
@@ -186,9 +223,11 @@ impl Default for AppState {
         let (version, _) = tokio::sync::watch::channel(0);
         let logs: Arc<Mutex<LogBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
+        let (photo_rev, _) = tokio::sync::watch::channel(0);
         AppState {
             scene: Default::default(),
             version: Arc::new(version),
+            photo_rev: Arc::new(photo_rev),
             logs,
             photos: Default::default(),
         }
@@ -199,12 +238,12 @@ impl AppState {
     pub fn new(scene: Scene) -> Self {
         let logs: Arc<Mutex<LogBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
+        let (version_tx, _) = tokio::sync::watch::channel(0);
+        let (photo_tx, _) = tokio::sync::watch::channel(0);
         AppState {
             scene: Arc::new(RwLock::new(scene)),
-            version: Arc::new({
-                let (tx, _) = tokio::sync::watch::channel(0);
-                tx
-            }),
+            version: Arc::new(version_tx),
+            photo_rev: Arc::new(photo_tx),
             logs,
             photos: Default::default(),
         }
@@ -243,6 +282,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/photos/{id}",
             get(get_photo).delete(delete_photo).options(cors_ok),
+        )
+        .route(
+            "/api/photos/{id}/camera",
+            put(set_photo_camera).delete(clear_photo_camera).options(cors_ok),
         )
         .route("/api/log", options(cors_ok))
         .route("/api/photos", options(cors_ok))
@@ -369,6 +412,7 @@ async fn post_photo(State(state): State<AppState>, req: Request) -> Response {
     match state.photos.lock().expect("photo lock").add(post) {
         Ok(id) => {
             tracing::info!(photo_id = id, %name, "photo uploaded");
+            bump_photo_rev(&state);
             StatusCode::CREATED.into_response()
         }
         Err(e) => bad_request(e),
@@ -382,6 +426,7 @@ struct PhotoMeta {
     mime: String,
     bytes: usize,
     ts_ms: u64,
+    camera: Option<PhotoCamera>,
 }
 
 async fn list_photos(State(state): State<AppState>) -> Response {
@@ -397,6 +442,7 @@ async fn list_photos(State(state): State<AppState>) -> Response {
             mime: p.mime.clone(),
             bytes: p.data.len(),
             ts_ms: p.ts_ms,
+            camera: p.camera.clone(),
         })
         .collect();
     axum::Json(serde_json::json!({ "photos": metas })).into_response()
@@ -420,6 +466,7 @@ async fn get_photo(State(state): State<AppState>, Path(id): Path<u32>) -> Respon
 async fn delete_photo(State(state): State<AppState>, Path(id): Path<u32>) -> Response {
     if state.photos.lock().expect("photo lock").delete(id) {
         tracing::info!(photo_id = id, "photo deleted");
+        bump_photo_rev(&state);
         StatusCode::NO_CONTENT.into_response()
     } else {
         (StatusCode::NOT_FOUND, format!("no photo id={id}")).into_response()
@@ -429,21 +476,72 @@ async fn delete_photo(State(state): State<AppState>, Path(id): Path<u32>) -> Res
 async fn clear_photos(State(state): State<AppState>) -> Response {
     let n = state.photos.lock().expect("photo lock").clear();
     tracing::info!(count = n, "photos cleared");
+    bump_photo_rev(&state);
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// Server-sent events: one message per scene change (`data: <version>`).
-/// The initial value is sent on subscribe, so a client that connects gets
-/// one sync event immediately.
+#[derive(Deserialize)]
+struct CameraPost {
+    position: [f32; 3],
+    target: [f32; 3],
+    /// Vertical fov in degrees; omitted means 50.
+    fov: Option<f32>,
+}
+
+async fn set_photo_camera(
+    State(state): State<AppState>,
+    Path(id): Path<u32>,
+    axum::Json(body): axum::Json<CameraPost>,
+) -> Response {
+    if !body.position.iter().all(|v| v.is_finite()) || !body.target.iter().all(|v| v.is_finite()) {
+        return (StatusCode::BAD_REQUEST, "position/target must be finite").into_response();
+    }
+    let fov = body.fov.unwrap_or(50.0);
+    if !(1.0..=179.0).contains(&fov) {
+        return (StatusCode::BAD_REQUEST, "fov out of range (1–179 deg)").into_response();
+    }
+    let camera = PhotoCamera {
+        position: body.position,
+        target: body.target,
+        fov,
+    };
+    let ok = state.photos.lock().expect("photo lock").set_camera(id, camera);
+    if !ok {
+        return (StatusCode::NOT_FOUND, format!("no photo id={id}")).into_response();
+    }
+    tracing::info!(photo_id = id, "photo camera set");
+    bump_photo_rev(&state);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn clear_photo_camera(State(state): State<AppState>, Path(id): Path<u32>) -> Response {
+    let ok = state.photos.lock().expect("photo lock").clear_camera(id);
+    if !ok {
+        return (StatusCode::NOT_FOUND, format!("no photo id={id}")).into_response();
+    }
+    tracing::info!(photo_id = id, "photo camera cleared");
+    bump_photo_rev(&state);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn bump_photo_rev(state: &AppState) {
+    let rev = *state.photo_rev.borrow() + 1;
+    let _ = state.photo_rev.send(rev);
+}
+
+/// Server-sent events. Two event types: `changed` (data: scene version,
+/// one per scene replacement) and `photos` (data: photo revision, bumped
+/// when photos or their camera poses change). Initial values are sent on
+/// subscribe, so a connecting client gets one sync event immediately.
 async fn events(State(state): State<AppState>) -> Response {
     let initial = *state.version.borrow();
     tracing::debug!(initial, "SSE subscriber connected");
-    let stream = tokio_stream::wrappers::WatchStream::new(state.version.subscribe());
-    let body = Body::from_stream(stream.map(|v| {
-        Ok::<_, Infallible>(
-            bytes::Bytes::from(format!("event: changed\ndata: {v}\n\n")),
-        )
-    }));
+    let changed = tokio_stream::wrappers::WatchStream::new(state.version.subscribe())
+        .map(|v| format!("event: changed\ndata: {v}\n\n"));
+    let photos = tokio_stream::wrappers::WatchStream::new(state.photo_rev.subscribe())
+        .map(|p| format!("event: photos\ndata: {p}\n\n"));
+    let stream = tokio_stream::StreamExt::merge(changed, photos);
+    let body = Body::from_stream(stream.map(|s| Ok::<_, Infallible>(bytes::Bytes::from(s))));
     (
         [
             (header::CONTENT_TYPE, "text/event-stream"),

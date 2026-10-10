@@ -36,6 +36,19 @@ pub struct PhotoParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetPhotoCameraParams {
+    /// Photo id, as listed by get_viewer_photos.
+    pub id: u32,
+    /// Where the camera was when the photo was taken: [x, y, z] in scene metres.
+    pub position: [f32; 3],
+    /// Point in the scene the camera was looking at: [x, y, z] in metres.
+    pub target: [f32; 3],
+    /// Vertical field of view in degrees (default 50). Wider (e.g. 70+) for
+    /// phone wide-angle shots, narrower (e.g. 30) for zoomed-in shots.
+    pub fov: Option<f32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SceneNewParams {
     /// Where the scene will be saved (GLB path).
     pub path: String,
@@ -500,6 +513,32 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::Image(
             rmcp::model::ImageContent::new(data, mime),
         )]))
+    }
+
+    #[tool(description = "Set your estimated camera pose for a reference photo (where you judge the camera was when the photo was taken: position [x,y,z] metres, target [x,y,z] it looked at, optional vertical fov degrees, default 50). Study the photo first with get_viewer_photo. The viewer renders each posed photo as a camera frustum with the image attached; the user can toggle them with the viewer's \u{1f4d0} Cameras button.")]
+    fn set_photo_camera(
+        &self,
+        Parameters(p): Parameters<SetPhotoCameraParams>,
+    ) -> Result<CallToolResult, McpError> {
+        photos::set_camera(p.id, p.position, p.target, p.fov)
+            .map_err(|e| tool_err(ErrorCode::INVALID_PARAMS, e))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Camera pose set for photo #{} (position {:?} → target {:?}, fov {:.0})",
+            p.id, p.position, p.target, p.fov.unwrap_or(50.0),
+        ))]))
+    }
+
+    #[tool(description = "Remove the camera pose from a reference photo (the photo itself is kept).")]
+    fn clear_photo_camera(
+        &self,
+        Parameters(p): Parameters<PhotoParams>,
+    ) -> Result<CallToolResult, McpError> {
+        photos::clear_camera(p.id)
+            .map_err(|e| tool_err(ErrorCode::INVALID_PARAMS, e))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Camera pose cleared for photo #{}",
+            p.id,
+        ))]))
     }
 }
 

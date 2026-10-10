@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VERSION = "0.10-photo-mgmt"; // bump when main.js changes so stale tabs are obvious
+const VERSION = "0.11-photo-cams"; // bump when main.js changes so stale tabs are obvious
 
 // Log levels: error < warn < info < debug < trace, mirroring RUST_LOG.
 // Select with ?log=debug (per load) or localStorage.viewer_log (sticky);
@@ -116,6 +116,7 @@ async function uploadPhotos(files) {
   log("info", `photos: ${ok}/${imgs.length} uploaded`);
   toast(`${ok} photo${ok === 1 ? "" : "s"} uploaded`);
   refreshPhotoBadge();
+  refreshPhotoCams();
   if (picsPopup.style.display === "block") showPics();
 }
 
@@ -158,6 +159,7 @@ async function showPics() {
           log("info", `photo deleted: #${p.id} ${p.name}`);
           toast("photo deleted");
           refreshPhotoBadge();
+          refreshPhotoCams();
           showPics();
         } catch (err) {
           log("error", `photo delete failed: ${err.message}`);
@@ -165,7 +167,8 @@ async function showPics() {
       };
       const cap = document.createElement("div");
       cap.className = "pname";
-      cap.textContent = `#${p.id} ${p.name} (${Math.round(p.bytes / 1024)} KB)`;
+      cap.innerHTML = `#${p.id} ${p.name} (${Math.round(p.bytes / 1024)} KB)` +
+        (p.camera ? ` <span class="cam">📐 camera set</span>` : "");
       div.append(del, img, cap);
       picsList.append(div);
     }
@@ -182,6 +185,7 @@ document.getElementById("btn-clear-pics").onclick = async () => {
     log("info", "all photos cleared");
     toast("photos cleared");
     refreshPhotoBadge();
+    refreshPhotoCams();
     showPics();
   } catch (err) {
     log("error", `clear photos failed: ${err.message}`);
@@ -222,6 +226,109 @@ scene.add(dir);
 
 const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2c3138);
 scene.add(grid);
+
+// --- photo camera poses ---------------------------------------------------
+// The agent guesses each reference photo's camera pose (set_photo_camera
+// MCP tool) and the viewer renders it as a camera frustum with the photo
+// itself attached at the frustum end — so you can see where each picture
+// was taken from and what it covers. Toggle: 📐 Cameras button.
+const photoCamRoot = new THREE.Group();
+scene.add(photoCamRoot);
+const photoCamObjects = new Map(); // photo id -> { cam, sig }
+let showPhotoCams = localStorage.getItem("viewer_photo_cams") !== "0";
+
+const btnCams = document.getElementById("btn-cams");
+function updateCamsButton() {
+  btnCams.textContent = showPhotoCams ? "📐 Cameras ✓" : "📐 Cameras";
+  btnCams.style.background = showPhotoCams ? "#2b4a37" : "";
+}
+btnCams.onclick = () => {
+  showPhotoCams = !showPhotoCams;
+  localStorage.setItem("viewer_photo_cams", showPhotoCams ? "1" : "0");
+  photoCamRoot.visible = showPhotoCams;
+  updateCamsButton();
+  log("info", `photo cameras ${showPhotoCams ? "shown" : "hidden"}`);
+};
+photoCamRoot.visible = showPhotoCams;
+updateCamsButton();
+
+async function refreshPhotoCams() {
+  let j;
+  try {
+    j = await (await fetch(photosUrl("/api/photos"))).json();
+  } catch (e) {
+    log("debug", `photo cams refresh failed: ${e.message}`);
+    return;
+  }
+  for (const p of j.photos) {
+    if (p.camera) buildPhotoCam(p);
+  }
+  // drop gizmos for photos that were deleted or lost their pose
+  for (const [id, entry] of [...photoCamObjects]) {
+    const p = j.photos.find((q) => q.id === id);
+    if (!p || !p.camera) {
+      photoCamRoot.remove(entry.cam);
+      photoCamObjects.delete(id);
+      log("debug", `photo cam #${id} removed`);
+    }
+  }
+}
+
+function buildPhotoCam(p) {
+  const sig = JSON.stringify(p.camera);
+  const existing = photoCamObjects.get(p.id);
+  if (existing && existing.sig === sig) return;
+  if (existing) photoCamRoot.remove(existing.cam);
+  const { position, target, fov } = p.camera;
+  // A real PerspectiveCamera as container: lookAt orients -Z at the
+  // target, so the frustum lines and image plane just live in its space.
+  const cam = new THREE.PerspectiveCamera(fov, 4 / 3, 0.05, 1.0);
+  cam.position.set(...position);
+  cam.lookAt(...target);
+  cam.updateMatrixWorld(true);
+  photoCamObjects.set(p.id, { cam, sig });
+  photoCamRoot.add(cam);
+  // aspect from the actual image; geometry is built once it loads
+  const url = photosUrl(`/api/photos/${p.id}`);
+  new THREE.TextureLoader().load(url, (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const img = tex.image;
+    addFrustumGeometry(cam, img.width / img.height, tex, p.id);
+    log("debug", `photo cam #${p.id} rendered (aspect ${(img.width / img.height).toFixed(2)})`);
+  }, undefined, () => log("warn", `photo cam #${p.id}: image failed to load`));
+}
+
+function addFrustumGeometry(cam, aspect, tex, id) {
+  const d = 0.9; // frustum depth and image plane distance
+  const h = 2 * d * Math.tan((cam.fov * Math.PI) / 360);
+  const w = h * aspect;
+  // rays to the frame corners + frame edges, in camera space (-Z forward)
+  const corners = [[-w / 2, -h / 2], [-w / 2, h / 2], [w / 2, h / 2], [w / 2, -h / 2]];
+  const pts = [];
+  for (const [x, y] of corners) pts.push(0, 0, 0, x, y, -d);
+  for (let i = 0; i < 4; i++) {
+    const [x1, y1] = corners[i];
+    const [x2, y2] = corners[(i + 1) % 4];
+    pts.push(x1, y1, -d, x2, y2, -d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+  cam.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+    color: 0x4da6ff, transparent: true, opacity: 0.9,
+  })));
+  // the photo itself at the frame; default plane normal +Z faces back
+  // toward the camera origin, so the image reads correctly from behind
+  // the camera; DoubleSide keeps it visible from the scene side too
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, h),
+    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
+  );
+  plane.position.set(0, 0, -d);
+  plane.userData.photoId = id;
+  cam.add(plane);
+}
+
+refreshPhotoCams();
 
 let root = null; // current loaded model
 let liveEvents = null; // EventSource to scene-api /api/events (null = not live)
@@ -304,6 +411,12 @@ document.getElementById("btn-live").onclick = () => {
     log("info", `SSE changed (version ${ev.data}) → refetching GLB`);
     fetchGlb(liveUrl(), "live scene");
   });
+  liveEvents.addEventListener("photos", (ev) => {
+    log("info", `SSE photos (rev ${ev.data}) → refreshing photo overlays`);
+    refreshPhotoBadge();
+    refreshPhotoCams();
+  });
+  refreshPhotoCams();
   liveEvents.onerror = (ev) => {
     // EventSource reconnects by itself; only report if the connection
     // actually closed (readyState CLOSED), not during auto-reconnect.

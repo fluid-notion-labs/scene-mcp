@@ -40,7 +40,14 @@ updated as features land; this file is not.
   (`SceneError::ScaleOnParametric`, review issue #4); groups/imported are
   unaffected.
 
+- [x] 19. **Photo camera poses in the viewer.** Agent-guessed poses via
+  `set_photo_camera`/`clear_photo_camera` → `PUT /api/photos/{id}/camera`;
+  viewer renders frusta + image planes with a 📐 Cameras toggle; SSE
+  `photos` event drives updates.
+
 - [ ] 6. **M3 — authoring polish + first workflow pack.** ◀ HERE Workflow pack format
+
+- [ ] 6. **M3 — authoring polish + first workflow pack.** Workflow pack format
   (markdown + parameters + example tool calls, SKILL.md-style), expose packs as
   MCP prompts plus `list_workflows`/`get_workflow`, first pack "frame a stud
   wall", and a Blender-authored fixture in `fixtures/` proving the M2 importer
