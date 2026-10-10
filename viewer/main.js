@@ -1,0 +1,162 @@
+// scene-mcp viewer — minimal three.js GLB viewer.
+// Sources: file picker / drag-drop, the sample fixture, or the local
+// scene-api server. Click a mesh to see its node name and extras
+// (scene_id, part) from the glTF metadata.
+
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const VERSION = "0.3-sse"; // bump when main.js changes so stale tabs are obvious
+const statusEl = document.getElementById("status");
+const infoEl = document.getElementById("info");
+const apiUrl = document.getElementById("api-url");
+const btnRefresh = document.getElementById("btn-refresh");
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(devicePixelRatio);
+renderer.shadowMap.enabled = false;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1d21);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 200);
+camera.position.set(2.5, 2, 3.5);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404850, 2.0));
+const dir = new THREE.DirectionalLight(0xffffff, 1.6);
+dir.position.set(4, 8, 5);
+scene.add(dir);
+
+const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2c3138);
+scene.add(grid);
+
+let root = null; // current loaded model
+let liveEvents = null; // EventSource to scene-api /api/events (null = not live)
+setStatus(`viewer ${VERSION} — open a GLB, or press Live to watch the MCP session`);
+
+function setStatus(msg, isError = false) {
+  statusEl.textContent = msg;
+  statusEl.style.color = isError ? "#ff6b6b" : "#888";
+}
+
+function clearModel() {
+  if (root) scene.remove(root);
+  root = null;
+  infoEl.style.display = "none";
+}
+
+function loadGlb(buffer, label) {
+  new GLTFLoader().parse(buffer, "", (gltf) => {
+    clearModel();
+    root = gltf.scene;
+    scene.add(root);
+    frame(root);
+    setStatus(`${label} — ${gltf.scene.children.length} root node(s)`);
+  }, (err) => setStatus(`parse error: ${err}`, true));
+}
+
+function frame(obj) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const radius = Math.max(size.length() / 2, 0.5);
+  const dist = radius / Math.sin((camera.fov * Math.PI / 180) / 2);
+  camera.near = dist / 100;
+  camera.far = dist * 100;
+  camera.updateProjectionMatrix();
+  controls.target.copy(center);
+  camera.position.copy(center).add(new THREE.Vector3(0.6, 0.7, 1.0).normalize().multiplyScalar(dist));
+  controls.update();
+}
+
+async function fetchGlb(url, label) {
+  setStatus(`loading ${label}…`);
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    loadGlb(await res.arrayBuffer(), label);
+  } catch (e) {
+    setStatus(`${label} failed: ${e.message}`, true);
+  }
+}
+
+// --- inputs ---------------------------------------------------------------
+
+document.getElementById("file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  loadGlb(await file.arrayBuffer(), file.name);
+});
+
+document.getElementById("btn-sample").onclick = () =>
+  fetchGlb(new URL("../fixtures/sample.glb", location).href, "sample");
+
+const liveUrl = () => new URL("/api/scene.glb", apiUrl.value).href;
+
+document.getElementById("btn-live").onclick = () => {
+  btnRefresh.style.display = "";
+  if (liveEvents) liveEvents.close();
+  // SSE: scene-api sends a named "changed" event on every scene change;
+  // each event re-fetches the GLB. Initial value arrives on subscribe.
+  // NOTE: onmessage only fires for *unnamed* events, so we must
+  // addEventListener for the named type.
+  liveEvents = new EventSource(new URL("/api/events", apiUrl.value).href);
+  liveEvents.addEventListener("changed", () => fetchGlb(liveUrl(), "live scene"));
+  liveEvents.onerror = () => setStatus("live connection lost — press Live to reconnect", true);
+  fetchGlb(liveUrl(), "live scene");
+};
+
+btnRefresh.onclick = () => fetchGlb(liveUrl(), "live scene");
+
+const dropEl = document.getElementById("drop");
+addEventListener("dragover", (e) => { e.preventDefault(); dropEl.style.display = "flex"; });
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) dropEl.style.display = "none"; });
+addEventListener("drop", async (e) => {
+  e.preventDefault();
+  dropEl.style.display = "none";
+  const file = [...e.dataTransfer.files].find((f) => f.name.endsWith(".glb"));
+  if (file) loadGlb(await file.arrayBuffer(), file.name);
+});
+
+// click → show node name + extras (scene_id, part)
+const ray = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(pointer, camera);
+  const hit = ray.intersectObjects(root ? [root] : [], true)[0];
+  if (!hit) { infoEl.style.display = "none"; return; }
+  const obj = hit.object;
+  // walk up to the first node carrying extras (GLTFLoader puts glTF
+  // node extras into userData)
+  for (let n = obj; n; n = n.parent) {
+    const u = n.userData || {};
+    if (u.scene_id !== undefined || u.part) {
+      infoEl.innerHTML =
+        `<b>${n.name || "(unnamed)"}</b>` +
+        (u.scene_id !== undefined ? `<br>scene_id: ${u.scene_id}` : "") +
+        (u.part ? `<br>part: ${u.part.part_id}` +
+          (u.part.notes ? `<br><span style="color:#999">${u.part.notes}</span>` : "") : "");
+      infoEl.style.display = "block";
+      return;
+    }
+  }
+  infoEl.innerHTML = `<b>${obj.name || "(unnamed)"}</b><br><span style="color:#999">no extras</span>`;
+  infoEl.style.display = "block";
+});
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+renderer.setAnimationLoop(() => {
+  controls.update();
+  renderer.render(scene, camera);
+});
