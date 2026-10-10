@@ -323,9 +323,27 @@ fn probe(path: &Path) -> Result<VideoInfo> {
         .as_str()
         .and_then(|s| s.parse().ok())
         .or_else(|| stream["nb_frames"].as_u64());
+    // Coded dimensions are pre-rotation; the ffmpeg CLI auto-rotates
+    // output frames using the display matrix, so a ±90° phone video
+    // emits rawvideo frames with swapped dimensions. Use the *rotated*
+    // size or every decoded buffer is misaligned (horizontal smear).
+    let mut width = stream["width"].as_u64().ok_or_else(|| Error::Probe("no width".into()))? as u32;
+    let mut height = stream["height"].as_u64().ok_or_else(|| Error::Probe("no height".into()))? as u32;
+    let rotated = stream["side_data_list"]
+        .as_array()
+        .map(|list| {
+            list.iter().any(|sd| {
+                let r = sd["rotation"].as_f64().unwrap_or(0.0);
+                ((r + 360.0) % 180.0 - 90.0).abs() < 1.0
+            })
+        })
+        .unwrap_or(false);
+    if rotated {
+        std::mem::swap(&mut width, &mut height);
+    }
     Ok(VideoInfo {
-        width: stream["width"].as_u64().ok_or_else(|| Error::Probe("no width".into()))? as u32,
-        height: stream["height"].as_u64().ok_or_else(|| Error::Probe("no height".into()))? as u32,
+        width,
+        height,
         fps: if den != 0.0 { num / den } else { 0.0 },
         duration_s,
         nb_frames,
