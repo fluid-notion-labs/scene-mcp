@@ -26,9 +26,10 @@ use those for scene authoring instead of hand-rolled JSON-RPC scripts.
 
 ## Commands
 
-- If a message starts with the codeword `agents:`, it is a command to add
-  the instruction that follows to this AGENTS.md, then commit the change.
-  E.g. `agents: always commit after finishing a logical unit of work`.
+- If a message starts with `ac:` ("add command", shorthand for
+  `agents:`), it is a command to add the instruction that follows to this
+  AGENTS.md, then commit the change.
+  E.g. `ac: always commit after finishing a logical unit of work`.
 - Always commit after finishing a logical unit of work (coding,
   documentation, etc).
 
