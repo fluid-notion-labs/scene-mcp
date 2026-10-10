@@ -8,10 +8,29 @@ What is actually built: `docs/architecture.md`. Known issues:
 
 Dev:
 
+For static file serving (e.g. the `viewer/` directory), use
+`serve-directory` (Rust, already in `~/.cargo/bin`) — not
+`python3 -m http.server`. Serve from the repo root so `/viewer/` and
+`/fixtures/` are both reachable.
+
 ```
 cargo test --workspace
 cargo run -p scene-mcp        # stdio MCP server
+cargo run -p scene-api        # HTTP API on 127.0.0.1:8787 (sample scene seeded)
+serve-directory -l -p 8000 .  # static server for viewer/ + fixtures/
 ```
+
+The server is installed in pi as a user-level MCP server (see README
+"MCP setup"): tools appear as `mcp__scene-mcp__<tool>` in new sessions —
+use those for scene authoring instead of hand-rolled JSON-RPC scripts.
+
+## Commands
+
+- If a message starts with the codeword `agents:`, it is a command to add
+  the instruction that follows to this AGENTS.md, then commit the change.
+  E.g. `agents: always commit after finishing a logical unit of work`.
+- Always commit after finishing a logical unit of work (coding,
+  documentation, etc).
 
 ## Doc workflow
 
