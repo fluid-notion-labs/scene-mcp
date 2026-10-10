@@ -33,6 +33,10 @@ use those for scene authoring instead of hand-rolled JSON-RPC scripts.
   commit the change. Form: `ac: <word>: <what it does>`; afterwards the
   command is invoked as `<word>:` in messages.
   E.g. `ac: log: append a dated line to docs/log.md`.
+- `vendor:` — clone the given repos (one or more URLs or local paths,
+  space-separated) into `./vendor/`, then commit the change. Use for
+  third-party sources kept as research references.
+  E.g. `vendor: https://github.com/KhronosGroup/glTF ../other/repo`.
 - Always commit after finishing a logical unit of work (coding,
   documentation, etc).
 
