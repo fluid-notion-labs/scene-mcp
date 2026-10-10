@@ -37,8 +37,11 @@ pub struct AppState {
     version: Arc<tokio::sync::watch::Sender<u64>>,
     /// Bumped when photos or photo cameras change.
     photo_rev: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Bumped when videos are uploaded or removed.
+    video_rev: Arc<tokio::sync::watch::Sender<u64>>,
     logs: Arc<Mutex<LogBuffer>>,
     photos: Arc<Mutex<PhotoStore>>,
+    videos: Arc<Mutex<VideoStore>>,
 }
 
 /// Ring buffer of browser-viewer log entries. The viewer POSTs its
@@ -159,6 +162,148 @@ impl PhotoStore {
     }
 }
 
+// --- videos -----------------------------------------------------------------
+
+/// Timelapse / walk-around videos uploaded from the viewer ("🎬 Video"
+/// button) — the input for the frame-grabber → SfM pipeline (#22–#24).
+/// In-memory, capped; the oldest is dropped when full.
+#[derive(Default)]
+struct VideoStore {
+    videos: Vec<Video>,
+    next_id: u32,
+}
+
+const VIDEO_CAP: usize = 3;
+const VIDEO_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+/// ffprobe metadata captured at upload time, so the agent can reason
+/// about the video without re-running ffprobe.
+#[derive(Clone, Debug, Serialize)]
+struct VideoMeta {
+    duration_s: f64,
+    width: u32,
+    height: u32,
+    fps: f64,
+    /// Frame count, when the container reports one.
+    nb_frames: Option<u64>,
+}
+
+#[derive(Clone)]
+struct Video {
+    id: u32,
+    name: String,
+    mime: String,
+    ts_ms: u64,
+    data: Vec<u8>,
+    meta: Option<VideoMeta>,
+}
+
+impl VideoStore {
+    fn add(
+        &mut self,
+        name: String,
+        mime: String,
+        data: Vec<u8>,
+        meta: Option<VideoMeta>,
+    ) -> u32 {
+        if self.videos.len() >= VIDEO_CAP {
+            self.videos.remove(0); // drop the oldest
+        }
+        self.next_id += 1; // ids start at 1 (poll cursor convention)
+        let id = self.next_id;
+        self.videos.push(Video {
+            id,
+            name,
+            mime,
+            ts_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            data,
+            meta,
+        });
+        id
+    }
+
+    fn get(&self, id: u32) -> Option<&Video> {
+        self.videos.iter().find(|v| v.id == id)
+    }
+
+    fn delete(&mut self, id: u32) -> bool {
+        let before = self.videos.len();
+        self.videos.retain(|v| v.id != id);
+        self.videos.len() != before
+    }
+
+    fn clear(&mut self) -> usize {
+        let n = self.videos.len();
+        self.videos.clear();
+        n
+    }
+}
+
+/// Container-extension → MIME. Browsers send generic octet-stream for
+/// many containers, so uploads are identified by filename.
+fn video_mime(name: &str) -> &'static str {
+    match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("mov") => "video/quicktime",
+        Some("webm") => "video/webm",
+        Some("mkv") => "video/x-matroska",
+        Some("avi") => "video/x-msvideo",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Write the bytes to a temp file and run ffprobe over it (ffmpeg
+/// cannot parse non-seekable input for most containers). Returns None
+/// if ffprobe is missing, fails, or the file is not a video.
+async fn probe_video(data: &[u8]) -> Option<VideoMeta> {
+    let data = data.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let path = std::env::temp_dir().join(format!(
+            "scene-api-probe-{}-{:x}.mp4",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let meta = (|| {
+            std::fs::write(&path, &data).ok()?;
+            let out = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+                .arg(&path)
+                .output()
+                .ok()?;
+            let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+            let stream = json["streams"]
+                .as_array()?
+                .iter()
+                .find(|s| s["codec_type"] == "video")?;
+            let duration_s: f64 = json["format"]["duration"].as_str()?.parse().ok()?;
+            let rate = stream["avg_frame_rate"]
+                .as_str()
+                .filter(|r| *r != "0/0")
+                .or_else(|| stream["r_frame_rate"].as_str())?;
+            let (num, den) = rate.split_once('/')?;
+            let (num, den): (f64, f64) = (num.parse().ok()?, den.parse().ok()?);
+            Some(VideoMeta {
+                duration_s,
+                width: u32::try_from(stream["width"].as_i64()?).ok()?,
+                height: u32::try_from(stream["height"].as_i64()?).ok()?,
+                fps: if den != 0.0 { num / den } else { 0.0 },
+                nb_frames: stream["nb_frames"].as_str().and_then(|s| s.parse().ok()),
+            })
+        })();
+        let _ = std::fs::remove_file(&path);
+        meta
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// `data:image/png;base64,AAAA` → ("image/png", decoded bytes).
 fn parse_data_url(url: &str) -> Result<(String, Vec<u8>), String> {
     let rest = url
@@ -224,12 +369,15 @@ impl Default for AppState {
         let logs: Arc<Mutex<LogBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         let (photo_rev, _) = tokio::sync::watch::channel(0);
+        let (video_rev, _) = tokio::sync::watch::channel(0);
         AppState {
             scene: Default::default(),
             version: Arc::new(version),
             photo_rev: Arc::new(photo_rev),
+            video_rev: Arc::new(video_rev),
             logs,
             photos: Default::default(),
+            videos: Default::default(),
         }
     }
 }
@@ -240,12 +388,15 @@ impl AppState {
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         let (version_tx, _) = tokio::sync::watch::channel(0);
         let (photo_tx, _) = tokio::sync::watch::channel(0);
+        let (video_tx, _) = tokio::sync::watch::channel(0);
         AppState {
             scene: Arc::new(RwLock::new(scene)),
             version: Arc::new(version_tx),
             photo_rev: Arc::new(photo_tx),
+            video_rev: Arc::new(video_tx),
             logs,
             photos: Default::default(),
+            videos: Default::default(),
         }
     }
 }
@@ -287,8 +438,17 @@ pub fn router(state: AppState) -> Router {
             "/api/photos/{id}/camera",
             put(set_photo_camera).delete(clear_photo_camera).options(cors_ok),
         )
+        .route(
+            "/api/videos",
+            get(list_videos).post(post_video).delete(clear_videos),
+        )
+        .route(
+            "/api/videos/{id}",
+            get(get_video).delete(delete_video).options(cors_ok),
+        )
         .route("/api/log", options(cors_ok))
         .route("/api/photos", options(cors_ok))
+        .route("/api/videos", options(cors_ok))
         .route("/api/scene", options(cors_ok))
         .nest_service("/viewer", static_dir("viewer"))
         .nest_service("/fixtures", static_dir("fixtures"))
@@ -480,6 +640,102 @@ async fn clear_photos(State(state): State<AppState>) -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
+// --- videos -----------------------------------------------------------------
+
+/// Video upload from the viewer: raw bytes in the body, filename in the
+/// `name` query parameter (large files don't fit the photos' JSON
+/// data-URL shape). Rejected if ffprobe can't read it as a video.
+#[derive(Deserialize)]
+struct VideoNameQuery {
+    name: Option<String>,
+}
+
+async fn post_video(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<VideoNameQuery>,
+    req: Request,
+) -> Response {
+    let name = q.name.unwrap_or_else(|| "video.mp4".to_string());
+    let body = match axum::body::to_bytes(req.into_body(), VIDEO_MAX_BYTES).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let meta = probe_video(&body).await;
+    if meta.is_none() {
+        return bad_request("not a recognizable video (ffprobe failed)");
+    }
+    let bytes = body.len();
+    let id = state
+        .videos
+        .lock()
+        .expect("video lock")
+        .add(name.clone(), video_mime(&name).to_string(), body.to_vec(), meta);
+    tracing::info!(video_id = id, %name, bytes, "video uploaded");
+    bump_video_rev(&state);
+    StatusCode::CREATED.into_response()
+}
+
+#[derive(Serialize)]
+struct VideoMetaOut {
+    id: u32,
+    name: String,
+    mime: String,
+    bytes: usize,
+    ts_ms: u64,
+    meta: Option<VideoMeta>,
+}
+
+async fn list_videos(State(state): State<AppState>) -> Response {
+    let metas: Vec<VideoMetaOut> = state
+        .videos
+        .lock()
+        .expect("video lock")
+        .videos
+        .iter()
+        .map(|v| VideoMetaOut {
+            id: v.id,
+            name: v.name.clone(),
+            mime: v.mime.clone(),
+            bytes: v.data.len(),
+            ts_ms: v.ts_ms,
+            meta: v.meta.clone(),
+        })
+        .collect();
+    axum::Json(serde_json::json!({ "videos": metas })).into_response()
+}
+
+async fn get_video(State(state): State<AppState>, Path(id): Path<u32>) -> Response {
+    let video = state.videos.lock().expect("video lock").get(id).cloned();
+    match video {
+        Some(v) => (
+            [
+                (header::CONTENT_TYPE, v.mime),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            v.data,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, format!("no video id={id}")).into_response(),
+    }
+}
+
+async fn delete_video(State(state): State<AppState>, Path(id): Path<u32>) -> Response {
+    if state.videos.lock().expect("video lock").delete(id) {
+        tracing::info!(video_id = id, "video deleted");
+        bump_video_rev(&state);
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (StatusCode::NOT_FOUND, format!("no video id={id}")).into_response()
+    }
+}
+
+async fn clear_videos(State(state): State<AppState>) -> Response {
+    let n = state.videos.lock().expect("video lock").clear();
+    tracing::info!(count = n, "videos cleared");
+    bump_video_rev(&state);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 #[derive(Deserialize)]
 struct CameraPost {
     position: [f32; 3],
@@ -529,6 +785,11 @@ fn bump_photo_rev(state: &AppState) {
     let _ = state.photo_rev.send(rev);
 }
 
+fn bump_video_rev(state: &AppState) {
+    let rev = *state.video_rev.borrow() + 1;
+    let _ = state.video_rev.send(rev);
+}
+
 /// Server-sent events. Two event types: `changed` (data: scene version,
 /// one per scene replacement) and `photos` (data: photo revision, bumped
 /// when photos or their camera poses change). Initial values are sent on
@@ -540,7 +801,9 @@ async fn events(State(state): State<AppState>) -> Response {
         .map(|v| format!("event: changed\ndata: {v}\n\n"));
     let photos = tokio_stream::wrappers::WatchStream::new(state.photo_rev.subscribe())
         .map(|p| format!("event: photos\ndata: {p}\n\n"));
-    let stream = tokio_stream::StreamExt::merge(changed, photos);
+    let videos = tokio_stream::wrappers::WatchStream::new(state.video_rev.subscribe())
+        .map(|v| format!("event: videos\ndata: {v}\n\n"));
+    let stream = tokio_stream::StreamExt::merge(changed, photos).merge(videos);
     let body = Body::from_stream(stream.map(|s| Ok::<_, Infallible>(bytes::Bytes::from(s))));
     (
         [

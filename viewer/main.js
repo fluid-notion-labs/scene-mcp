@@ -120,6 +120,126 @@ async function uploadPhotos(files) {
   if (picsPopup.style.display === "block") showPics();
 }
 
+// --- reference videos ------------------------------------------------------
+// "🎬 Video" uploads a timelapse/walk-around video to scene-api
+// (/api/videos, raw bytes, filename as ?name=). The Videos popup lists
+// them with inline playback; the SfM pipeline (#22–#24) consumes them.
+const vidsPopup = document.getElementById("vids");
+const vidsList = document.getElementById("vids-list");
+
+const videosUrl = (path) => `${baseUrl()}${path}`;
+
+function refreshVideoBadge() {
+  fetch(videosUrl("/api/videos"))
+    .then((r) => r.json())
+    .then((j) => {
+      const n = j.videos.length;
+      document.getElementById("btn-vids").textContent =
+        n ? `Videos (${n})` : "Videos";
+    })
+    .catch(() => {});
+}
+
+document.getElementById("video").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  uploadVideos(files);
+});
+
+// Upload videos one by one (sequential, so failures are per-file).
+// Body is the raw file; the filename goes in the ?name= query because
+// browsers send generic octet-stream for many containers.
+async function uploadVideos(files) {
+  const vids = files.filter(
+    (f) => f.type.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(f.name));
+  if (!vids.length) return;
+  let ok = 0;
+  for (const file of vids) {
+    try {
+      const r = await fetch(
+        videosUrl(`/api/videos?name=${encodeURIComponent(file.name)}`),
+        { method: "POST", body: file });
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`);
+      log("info", `video uploaded: ${file.name} (${Math.round(file.size / 1024)} KB)`);
+      ok++;
+    } catch (err) {
+      log("error", `video upload failed (${file.name}): ${err.message}`);
+    }
+  }
+  log("info", `videos: ${ok}/${vids.length} uploaded`);
+  toast(`${ok} video${ok === 1 ? "" : "s"} uploaded`);
+  refreshVideoBadge();
+  if (vidsPopup.style.display === "block") showVids();
+}
+
+async function showVids() {
+  vidsList.className = "empty";
+  vidsList.textContent = "loading…";
+  vidsPopup.style.display = "block";
+  try {
+    const j = await (await fetch(videosUrl("/api/videos"))).json();
+    if (!j.videos.length) {
+      vidsList.textContent = "no videos uploaded yet";
+      return;
+    }
+    vidsList.className = "";
+    vidsList.innerHTML = "";
+    for (const v of j.videos) {
+      const div = document.createElement("div");
+      div.className = "photo";
+      const vid = document.createElement("video");
+      vid.src = videosUrl(`/api/videos/${v.id}`);
+      vid.controls = true;
+      vid.preload = "metadata";
+      vid.title = v.name;
+      const del = document.createElement("button");
+      del.className = "del";
+      del.textContent = "✕";
+      del.title = `Delete ${v.name}`;
+      del.onclick = async () => {
+        try {
+          const r = await fetch(videosUrl(`/api/videos/${v.id}`), { method: "DELETE" });
+          if (!r.ok) throw new Error(`${r.status}`);
+          log("info", `video deleted: #${v.id} ${v.name}`);
+          toast("video deleted");
+          refreshVideoBadge();
+          showVids();
+        } catch (err) {
+          log("error", `video delete failed: ${err.message}`);
+        }
+      };
+      const cap = document.createElement("div");
+      cap.className = "pname";
+      const meta = v.meta
+        ? ` — ${v.meta.width}×${v.meta.height}, ${v.meta.duration_s.toFixed(1)}s` +
+          (v.meta.nb_frames ? `, ${v.meta.nb_frames} frames` : "")
+        : "";
+      cap.textContent = `#${v.id} ${v.name} (${Math.round(v.bytes / 1024)} KB)${meta}`;
+      div.append(del, vid, cap);
+      vidsList.append(div);
+    }
+  } catch (e) {
+    vidsList.textContent = `failed to load: ${e.message}`;
+  }
+}
+
+document.getElementById("btn-vids").onclick = () => {
+  if (vidsPopup.style.display === "block") vidsPopup.style.display = "none";
+  else showVids();
+};
+
+document.getElementById("btn-clear-vids").onclick = async () => {
+  try {
+    await fetch(videosUrl("/api/videos"), { method: "DELETE" });
+    log("info", "cleared all videos");
+    toast("videos cleared");
+    refreshVideoBadge();
+    showVids();
+  } catch (err) {
+    log("error", `clear videos failed: ${err.message}`);
+  }
+};
+
 // drag-drop: .glb loads the model, images upload as reference photos
 // clipboard paste of screenshots/photos
 addEventListener("paste", (e) => {
@@ -329,6 +449,7 @@ function addFrustumGeometry(cam, aspect, tex, id) {
 }
 
 refreshPhotoCams();
+refreshVideoBadge();
 
 let root = null; // current loaded model
 let liveEvents = null; // EventSource to scene-api /api/events (null = not live)
@@ -416,6 +537,11 @@ document.getElementById("btn-live").onclick = () => {
     refreshPhotoBadge();
     refreshPhotoCams();
   });
+  liveEvents.addEventListener("videos", (ev) => {
+    log("info", `SSE videos (rev ${ev.data}) → refreshing video list`);
+    refreshVideoBadge();
+    if (vidsPopup.style.display === "block") showVids();
+  });
   refreshPhotoCams();
   liveEvents.onerror = (ev) => {
     // EventSource reconnects by itself; only report if the connection
@@ -443,6 +569,8 @@ addEventListener("drop", async (e) => {
   if (file) loadGlb(await file.arrayBuffer(), file.name);
   const images = files.filter((f) => f.type.startsWith("image/"));
   if (images.length) uploadPhotos(images);
+  const videos = files.filter((f) => f.type.startsWith("video/"));
+  if (videos.length) uploadVideos(videos);
 });
 
 // click → show node name + extras (scene_id, part)

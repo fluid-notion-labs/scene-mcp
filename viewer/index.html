@@ -68,6 +68,29 @@
   #pics .pname .cam { color: #7db8ff; }
   #pics .empty { color: #888; font-size: 12px; }
   #pics .progress { color: #aaa; font-size: 12px; }
+  #vids {
+    position: fixed; top: 44px; left: 8px; z-index: 15;
+    background: rgba(20, 23, 26, .95); border: 1px solid #333;
+    border-radius: 6px; padding: 8px; max-width: 340px; max-height: 70vh;
+    overflow-y: auto; display: none;
+  }
+  #vids h3 { font-size: 12px; font-weight: normal; color: #888; margin: 0 0 6px;
+    display: flex; align-items: center; justify-content: space-between; }
+  #vids .del {
+    position: absolute; top: 2px; left: 2px; z-index: 2;
+    background: rgba(20,23,26,.75); border: none; color: #ccc; cursor: pointer;
+    font-size: 13px; padding: 2px 6px; border-radius: 4px;
+  }
+  #vids .del:hover { background: #3a2020; color: #ff6b6b; }
+  #vids .clear { background: #2b3037; border: 1px solid #444; color: #aaa;
+    font-size: 11px; padding: 2px 8px; border-radius: 4px; cursor: pointer; }
+  #vids .clear:hover { background: #3a2020; color: #ff6b6b; border-color: #553333; }
+  #vids .photo { position: relative; margin-bottom: 8px; }
+  #vids video { display: block; width: 300px; max-height: 220px; border-radius: 4px;
+    background: #000; }
+  #vids .pname { font-size: 11px; color: #999; margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #vids .empty { color: #888; font-size: 12px; }
   #toast {
     position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
     z-index: 30; background: rgba(40, 44, 50, .95); color: #eee;
@@ -86,6 +109,8 @@
   <button id="btn-refresh" title="Re-fetch from API server" style="display:none">↻</button>
   <label class="file" title="Upload reference photos (multi-select, drag-drop, paste)">📷 Picture <input id="photo" type="file" accept="image/*" multiple hidden></label>
   <button id="btn-pics" title="Uploaded reference photos">Pictures</button>
+  <label class="file" title="Upload a timelapse / walk-around video for the SfM pipeline">🎬 Video <input id="video" type="file" accept="video/*" hidden></label>
+  <button id="btn-vids" title="Uploaded videos">Videos</button>
   <button id="btn-cams" title="Show/hide the camera poses the agent guessed for each photo (frustum + image)">📐 Cameras</button>
   <input id="api-url" value="" placeholder="api base (blank = this server)" title="scene-api base URL — blank when served by scene-api itself">
   <span style="color:#666">drag &amp; drop a .glb anywhere</span>
@@ -94,6 +119,7 @@
 <div id="info"></div>
 <div id="toast"></div>
 <div id="pics"><h3>Reference photos <button class="clear" id="btn-clear-pics">Clear all</button></h3><div id="pics-list" class="empty">loading…</div></div>
+<div id="vids"><h3>Videos <button class="clear" id="btn-clear-vids">Clear all</button></h3><div id="vids-list" class="empty">no videos</div></div>
 <div id="drop">drop GLB to load</div>
 <canvas id="c"></canvas>
 <script type="importmap">
