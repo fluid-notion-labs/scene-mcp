@@ -37,6 +37,13 @@ use those for scene authoring instead of hand-rolled JSON-RPC scripts.
   space-separated) into `./vendor/`, then commit the change. Use for
   third-party sources kept as research references.
   E.g. `vendor: https://github.com/KhronosGroup/glTF ../other/repo`.
+- `fv:` — fork the given repo(s) with `gh` and clone the fork into
+  `./vendor/`, then commit the change. If `gh` is not installed, ask the
+  user before installing it.
+  E.g. `fv: https://github.com/Dicklesworthstone/beads_rust.git`.
+- `sv:` — shallow clone (`git clone --depth 1`) the given repo(s) into
+  `./vendor/`, then commit the change.
+  E.g. `sv: https://github.com/gastownhall/beads.git`.
 - Always commit after finishing a logical unit of work (coding,
   documentation, etc).
 
