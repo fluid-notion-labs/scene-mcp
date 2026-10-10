@@ -43,6 +43,13 @@ Primary tool: the `unordered_sfm_demo` example (SIFT → matching →
 COLMAP-style verification → incremental mapper → COLMAP text model).
 Already built at `vendor/visloc-rs/target/release/examples/`.
 
+**All runs here are CPU-only.** The `gpu` feature was not in the build
+(`--gpu-match` errors: "needs a build with --features gpu"), and this
+machine has no usable GPU anyway: the only card is a Radeon HD 5770 on
+the legacy `radeon` driver, which RADV rejects, so wgpu would see only
+lavapipe (a CPU Vulkan implementation). The wgpu paths (`--gpu-match`,
+`--gpu-sift`, `--gpu-ba`) are a separate experiment for a real GPU box.
+
 ### Progression
 
 | Attempt | Setup | Result |
