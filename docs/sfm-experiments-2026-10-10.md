@@ -197,3 +197,6 @@ on-prem GPU would be the alternative).
 If the GPU path fails to build or run, fall back to CPU on the pod
 (server CPUs have AVX2 and many cores — still far faster than this
 box).
+
+Infrastructure design and lessons (R2 data plane, lifecycle guarantee,
+Pulumi choice) live in `docs/gpu-runner.md`.
