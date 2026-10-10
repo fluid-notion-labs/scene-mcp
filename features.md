@@ -124,3 +124,12 @@ guard and M3; the cursor above still points at #5):
   agent can see the user's reference photos for camera-angle guesstimation
   and scene matching. Shared std-only HTTP helpers moved to `http.rs`
   (api_base, GET text/bytes); `tests/demo_photos.py` verifies the chain.
+- [x] 18. **Server log relay + network-ready viewer.** scene-api's tracing
+  events are mirrored into the log buffer by an `ApiLogLayer` (prefixed
+  `[api]`, visible in `get_viewer_logs` alongside viewer entries);
+  `GET /api/log` reports `next_id` and the poller re-syncs from zero when
+  a scene-api restart resets the id sequence (cursor-stranding bug).
+  Viewer: API base defaults to the serving origin (blank field), so any
+  LAN device — the user's Android — opens `http://<host>:8787/viewer/`
+  and uploads/relays work with no configuration; all responses get
+  `Cache-Control: no-cache` to kill stale-JS issues.

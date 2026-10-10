@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VERSION = "0.7-multi-photos"; // bump when main.js changes so stale tabs are obvious
+const VERSION = "0.8-base-url"; // bump when main.js changes so stale tabs are obvious
 
 // Log levels: error < warn < info < debug < trace, mirroring RUST_LOG.
 // Select with ?log=debug (per load) or localStorage.viewer_log (sticky);
@@ -25,6 +25,10 @@ const logLevel = (() => {
 // log() to avoid a feedback loop).
 const apiBase = () =>
   document.getElementById("api-url").value.trim().replace(/\/+$/, "");
+// Everything talks to scene-api: the API-base field if set, else the
+// origin this page was served from (scene-api serves the viewer itself,
+// so blank means "this server").
+const baseUrl = () => apiBase() || location.origin;
 const logQueue = [];
 let logTimer = null;
 function log(level, msg, ...rest) {
@@ -43,9 +47,7 @@ function flushLogs() {
   logTimer = null;
   if (!logQueue.length) return;
   const batch = logQueue.splice(0);
-  const base = apiBase();
-  if (!base) return;
-  fetch(`${base}/api/log`, {
+  fetch(`${baseUrl()}/api/log`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ entries: batch }),
@@ -58,7 +60,7 @@ function flushLogs() {
 const picsPopup = document.getElementById("pics");
 const picsList = document.getElementById("pics-list");
 
-const photosUrl = (path) => `${apiBase() || location.origin}${path}`;
+const photosUrl = (path) => `${baseUrl()}${path}`;
 
 function refreshPhotoBadge() {
   fetch(photosUrl("/api/photos"))
@@ -246,7 +248,7 @@ document.getElementById("file").addEventListener("change", async (e) => {
 document.getElementById("btn-sample").onclick = () =>
   fetchGlb(new URL("../fixtures/sample.glb", location).href, "sample");
 
-const liveUrl = () => new URL("/api/scene.glb", apiUrl.value).href;
+const liveUrl = () => new URL("/api/scene.glb", baseUrl()).href;
 
 document.getElementById("btn-live").onclick = () => {
   btnRefresh.style.display = "";
@@ -255,7 +257,7 @@ document.getElementById("btn-live").onclick = () => {
   // each event re-fetches the GLB. Initial value arrives on subscribe.
   // NOTE: onmessage only fires for *unnamed* events, so we must
   // addEventListener for the named type.
-  const sseUrl = new URL("/api/events", apiUrl.value).href;
+  const sseUrl = new URL("/api/events", baseUrl()).href;
   log("debug", `SSE connect ${sseUrl} (log level: ${logLevel})`);
   liveEvents = new EventSource(sseUrl);
   liveEvents.onopen = () => log("debug", "SSE open");

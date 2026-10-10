@@ -11,12 +11,18 @@ use scene_core::Scene;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .without_time()
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .without_time(),
+        )
+        // Mirror server events into the log buffer the MCP tools read.
+        .with(scene_api::ApiLogLayer)
         .init();
 
     let addr = std::env::var("SCENE_API_ADDR").unwrap_or_else(|_| scene_api::DEFAULT_ADDR.into());

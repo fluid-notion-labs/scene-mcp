@@ -178,10 +178,12 @@ impl LogBuffer {
 impl Default for AppState {
     fn default() -> Self {
         let (version, _) = tokio::sync::watch::channel(0);
+        let logs: Arc<Mutex<LogBuffer>> = Default::default();
+        let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         AppState {
             scene: Default::default(),
             version: Arc::new(version),
-            logs: Default::default(),
+            logs,
             photos: Default::default(),
         }
     }
@@ -189,13 +191,15 @@ impl Default for AppState {
 
 impl AppState {
     pub fn new(scene: Scene) -> Self {
+        let logs: Arc<Mutex<LogBuffer>> = Default::default();
+        let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         AppState {
             scene: Arc::new(RwLock::new(scene)),
             version: Arc::new({
                 let (tx, _) = tokio::sync::watch::channel(0);
                 tx
             }),
-            logs: Default::default(),
+            logs,
             photos: Default::default(),
         }
     }
@@ -332,9 +336,14 @@ struct LogsQuery {
 }
 
 async fn get_logs(State(state): State<AppState>, axum::extract::Query(q): axum::extract::Query<LogsQuery>) -> Response {
-    let entries = state.logs.lock().expect("log lock").after(q.after.unwrap_or(0));
+    let (entries, next_id) = {
+        let buf = state.logs.lock().expect("log lock");
+        (buf.after(q.after.unwrap_or(0)), buf.next_id)
+    };
     tracing::trace!(count = entries.len(), "serving viewer logs");
-    axum::Json(serde_json::json!({ "entries": entries })).into_response()
+    // `next_id` lets pollers detect a server restart (ids reset to 1) and
+    // re-sync from zero instead of waiting forever past their cursor.
+    axum::Json(serde_json::json!({ "entries": entries, "next_id": next_id })).into_response()
 }
 
 /// Photos uploaded from the viewer.
@@ -350,7 +359,7 @@ async fn post_photo(State(state): State<AppState>, req: Request) -> Response {
     let name = post.name.clone();
     match state.photos.lock().expect("photo lock").add(post) {
         Ok(id) => {
-            tracing::debug!(photo_id = id, %name, "photo uploaded");
+            tracing::info!(photo_id = id, %name, "photo uploaded");
             StatusCode::CREATED.into_response()
         }
         Err(e) => bad_request(e),
@@ -431,6 +440,79 @@ async fn events(State(state): State<AppState>) -> Response {
 
 // --- helpers ---------------------------------------------------------------
 
+// --- server log relay ------------------------------------------------------
+
+/// The first AppState's log buffer, shared with the tracing layer so
+/// server-side events (photo uploads, scene replacements, SSE connects)
+/// are visible through scene-mcp's get_viewer_logs alongside viewer
+/// entries. Lazily claimed by whichever AppState is created first.
+static SHARED_LOGS: std::sync::OnceLock<Arc<Mutex<LogBuffer>>> = std::sync::OnceLock::new();
+
+fn shared_logs() -> Option<&'static Arc<Mutex<LogBuffer>>> {
+    SHARED_LOGS.get()
+}
+
+/// Tracing layer that appends formatted events to the shared log buffer,
+/// tagged `[api]`, so the agent sees server activity over MCP.
+pub struct ApiLogLayer;
+
+struct EventFormatter(String);
+
+impl tracing::field::Visit for EventFormatter {
+    fn record_debug(
+        &mut self,
+        field: &tracing::field::Field,
+        value: &dyn std::fmt::Debug,
+    ) {
+        if field.name() == "message" && self.0.is_empty() {
+            std::fmt::write(&mut self.0, format_args!("{value:?}")).ok();
+        } else if self.0.is_empty() {
+            self.0 = format!("{}={value:?}", field.name());
+        } else {
+            self.0 += &format!(" {}={value:?}", field.name());
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.record_debug(field, &value);
+    }
+}
+
+impl<S> tracing_subscriber::Layer<S> for ApiLogLayer
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut formatter = EventFormatter(String::new());
+        event.record(&mut formatter);
+        if formatter.0.is_empty() {
+            return;
+        }
+        if let Some(buffer) = shared_logs() {
+            let mut buf = buffer.lock().expect("log lock");
+            let entry = Entry {
+                id: buf.next_id,
+                ts_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+                level: event.metadata().level().to_string().to_lowercase(),
+                message: format!("[api] {}", formatter.0),
+            };
+            buf.next_id += 1;
+            buf.entries.push(entry);
+            if buf.entries.len() > LOG_BUFFER_CAP {
+                let drop = buf.entries.len() - LOG_BUFFER_CAP;
+                buf.entries.drain(..drop);
+            }
+        }
+    }
+}
+
 /// Content-type headers are unreliable across clients, so sniff: a
 /// serialised `Scene` is JSON (starts with `{`); a GLB starts with the
 /// binary "glTF" magic.
@@ -452,6 +534,14 @@ async fn cors(req: Request, next: Next) -> Response {
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         HeaderValue::from_static("*"),
     );
+    // Dev server: never let browsers cache (stale viewer JS was a real
+    // problem). Handlers that set their own cache header keep it.
+    if !res.headers().contains_key(header::CACHE_CONTROL) {
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        );
+    }
     res.headers_mut().insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
         HeaderValue::from_static("GET, PUT, POST, OPTIONS"),

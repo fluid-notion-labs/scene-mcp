@@ -73,9 +73,10 @@ Look for `SSE connect`, `SSE changed (version N) → refetching GLB`.
 
 The same entries are relayed to scene-api and readable from the MCP
 session via **`get_viewer_logs`** — so the agent debugging a live session
-can see the browser side without your help. The scene-mcp poller takes
-its base URL from `SCENE_API_BASE`, or derives it from `SCENE_API_URL` by
-stripping the `/api/scene` suffix.
+can see the browser side without your help. scene-api's own events (photo
+uploads, scene replacements) appear in the same stream prefixed `[api]`.
+The scene-mcp poller takes its base URL from `SCENE_API_BASE`, or derives
+it from `SCENE_API_URL` by stripping the `/api/scene` suffix.
 
 The chain to check, in order: MCP push attempt (scene-mcp log) →
 `scene replaced` (scene-api log) → `SSE changed` (viewer console) →

@@ -27,6 +27,10 @@ struct Entry {
 #[derive(Deserialize)]
 struct LogsResponse {
     entries: Vec<Entry>,
+    /// The server's next id. If it is not ahead of our cursor, the server
+    /// restarted (or the buffer was recreated): reset our cursor to 0 and
+    /// re-sync from the start.
+    next_id: u64,
 }
 
 fn buffer() -> &'static Mutex<Vec<Entry>> {
@@ -56,14 +60,11 @@ fn poll_loop() {
     loop {
         std::thread::sleep(POLL_INTERVAL);
         let Some(base) = api_base() else { return };
-        match fetch_after(&base, last_id) {
+        match fetch_after(&base, &mut last_id) {
             Ok(entries) => {
                 if !connected {
                     tracing::debug!("viewer log feed connected");
                     connected = true;
-                }
-                if let Some(e) = entries.last() {
-                    last_id = e.id;
                 }
                 let mut buf = buffer().lock().expect("log buffer");
                 buf.extend(entries);
@@ -82,10 +83,24 @@ fn poll_loop() {
     }
 }
 
-fn fetch_after(base: &str, after: u64) -> Result<Vec<Entry>, String> {
-    let body = http_get_text(&format!("{base}/api/log?after={after}"))?;
+fn fetch_after(base: &str, last_id: &mut u64) -> Result<Vec<Entry>, String> {
+    let body = http_get_text(&format!("{base}/api/log?after={last_id}"))?;
     let resp: LogsResponse =
         serde_json::from_str(&body).map_err(|e| format!("parse: {e}"))?;
+    if resp.next_id <= *last_id && *last_id != 0 {
+        // Server restart: its id sequence restarted below our cursor, so
+        // nothing new would ever match. Re-sync from zero.
+        tracing::debug!(
+            stale_cursor = *last_id,
+            server_next_id = resp.next_id,
+            "log feed cursor ahead of server — re-syncing from 0"
+        );
+        *last_id = 0;
+        return fetch_after(base, last_id);
+    }
+    if let Some(e) = resp.entries.last() {
+        *last_id = e.id;
+    }
     Ok(resp.entries)
 }
 

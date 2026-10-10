@@ -146,6 +146,28 @@ and the `get_viewer_logs` tool renders it. The base URL comes from
 `SCENE_API_BASE`, or is derived from `SCENE_API_URL` by stripping the
 `/api/scene` suffix. Without either variable the poller never starts.
 
+**Server log relay.** scene-api's own tracing events are mirrored into
+the same log buffer by the `ApiLogLayer` (a tracing Layer installed in
+`main.rs`'s registry): entries are prefixed `[api]` and show up in
+`get_viewer_logs` next to the viewer entries — photo uploads, scene
+replacements, SSE connects. Only events the RUST_LOG filter admits reach
+the layer. `GET /api/log` also returns `next_id`; the poller re-syncs
+from zero when the server's id sequence is behind its cursor (a
+scene-api restart resets ids to 1).
+
+**Reference photos.** Same relay, on demand rather than polled: the
+viewer uploads photos (`POST /api/photos`), and the `get_viewer_photos`
+(list) and `get_viewer_photo {id}` (raw bytes → base64 image content)
+tools fetch from `GET /api/photos` / `GET /api/photos/{id}` at call time,
+so the agent sees the user's reference images directly (MCP image
+content). Shared std-only HTTP helpers live in `http.rs` (`api_base`,
+GET text/bytes); `push.rs` (PUT), `logs.rs` (poll) and `photos.rs` (on
+demand) all sit on top. On the viewer side the API base resolves as: the
+API-base field if non-empty, else the origin the page was served from —
+so any device on the LAN just opens `http://<host>:8787/viewer/` and
+everything works unconfigured. All responses carry `Cache-Control:
+no-cache` so stale viewer JS doesn't haunt anyone.
+
 Tool handlers hold the `Scene` behind a `Mutex`; tools return both compact
 text (name#id, indented tree — greppable and cheap in LLM context) and JSON.
 
@@ -172,8 +194,9 @@ unchanged.
 - `POST /api/log` — accept viewer log entries (`{entries: [{ts_ms, level,
   message}]}`); server assigns monotonic ids into a 1000-entry ring
   buffer.
-- `GET /api/log?after=N` — buffered entries with id > N; the poll cursor
-  scene-mcp uses.
+- `GET /api/log?after=N` — buffered entries with id > N (viewer entries
+  plus scene-api's own `[api]` events), and `next_id` for restart
+  detection; the poll cursor scene-mcp uses.
 - `POST /api/photos` — upload a reference photo (`{name, data_url}`);
   in-memory store, capped 12 photos / 8 MiB each, ids from 1, oldest
   dropped first.
