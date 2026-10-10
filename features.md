@@ -84,6 +84,21 @@ updated as features land; this file is not.
   imported meshes render with per-face shading; deterministic output for a
   fixed scene + camera (golden test in `tests/`).
 
+- [ ] 20. **Materials on parts.** `Material` (kind + spec + treatment) as an
+  optional `PartInfo` field, serialised inside the `part` extras blob; seed
+  catalogue from `docs/materials.md` §3 (only ✅ primitive-buildable rows).
+  Acceptance: material survives GLB round trip; BOM groups/aggregates by
+  material where set.
+
+- [ ] 21. **Spatial features (semantic planes on parts).**
+  `SpatialFeature { id, role, plane rect in local space, meta }` on
+  `PartInfo` (`features` field, same extras blob); role vocabulary:
+  fix/attach/bear/support/seal/align/service (docs/materials.md §1); framing
+  working set per docs/materials.md §2. Tools: `set_part_features` /
+  `get_part_features` (or folded into `set_part_info`); viewer renders
+  features as translucent role-coloured plane overlays with a toggle.
+  Acceptance: features survive GLB round trip; visible in viewer.
+
 - [ ] 11. **M5 — Cloudflare.** TypeScript Worker exposing remote MCP
   (Agents SDK / streamable HTTP), GLBs in R2, catalogue/node index in D1,
   core logic as wasm or a TS port (decide then), auth before anything is
