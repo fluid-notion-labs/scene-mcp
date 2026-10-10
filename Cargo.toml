@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp"]
+members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp", "crates/scene-api"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,8 @@ thiserror = "2"
 anyhow = "1"
 gltf = "1.4"
 gltf-json = "1.4"
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 
 [profile.dev]
 # wasm target for M1 checks
