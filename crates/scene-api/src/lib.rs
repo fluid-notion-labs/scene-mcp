@@ -12,13 +12,15 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, options, put};
 use axum::Router;
 use scene_core::Scene;
+use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio_stream::StreamExt;
+use tower_http::services::ServeDir;
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8787";
 
@@ -29,12 +31,79 @@ pub const DEFAULT_ADDR: &str = "127.0.0.1:8787";
 pub struct AppState {
     scene: Arc<RwLock<Scene>>,
     version: Arc<tokio::sync::watch::Sender<u64>>,
+    logs: Arc<Mutex<LogBuffer>>,
+}
+
+/// Ring buffer of browser-viewer log entries. The viewer POSTs its
+/// console logs here; scene-mcp polls them (GET /api/log?after=N) so
+/// agents can debug the viewer through the MCP server. Monotonic `id`
+/// per entry is the poll cursor. Ids start at 1: the initial poll
+/// cursor is 0 and the filter is `id > cursor`.
+struct LogBuffer {
+    entries: Vec<Entry>,
+    next_id: u64,
+}
+
+impl Default for LogBuffer {
+    fn default() -> Self {
+        LogBuffer { entries: Vec::new(), next_id: 1 }
+    }
+}
+
+const LOG_BUFFER_CAP: usize = 1000;
+
+#[derive(Serialize, Clone)]
+struct Entry {
+    id: u64,
+    ts_ms: u64,
+    level: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct LogPost {
+    entries: Vec<LogIn>,
+}
+
+#[derive(Deserialize)]
+struct LogIn {
+    ts_ms: u64,
+    level: String,
+    message: String,
+}
+
+impl LogBuffer {
+    fn push(&mut self, post: LogPost) -> usize {
+        for e in post.entries {
+            let entry = Entry {
+                id: self.next_id,
+                ts_ms: e.ts_ms,
+                level: e.level,
+                message: e.message,
+            };
+            self.next_id += 1;
+            self.entries.push(entry);
+        }
+        if self.entries.len() > LOG_BUFFER_CAP {
+            let drop = self.entries.len() - LOG_BUFFER_CAP;
+            self.entries.drain(..drop);
+        }
+        self.entries.len()
+    }
+
+    fn after(&self, cursor: u64) -> Vec<Entry> {
+        self.entries.iter().filter(|e| e.id > cursor).cloned().collect()
+    }
 }
 
 impl Default for AppState {
     fn default() -> Self {
         let (version, _) = tokio::sync::watch::channel(0);
-        AppState { scene: Default::default(), version: Arc::new(version) }
+        AppState {
+            scene: Default::default(),
+            version: Arc::new(version),
+            logs: Default::default(),
+        }
     }
 }
 
@@ -46,19 +115,39 @@ impl AppState {
                 let (tx, _) = tokio::sync::watch::channel(0);
                 tx
             }),
+            logs: Default::default(),
         }
     }
 }
 
+/// Static dirs (viewer/, fixtures/). Relative paths assume the process
+/// runs from the repo root; fall back to the workspace source tree so
+/// `cargo run` works from anywhere.
+fn static_dir(name: &str) -> ServeDir {
+    let rel = std::path::Path::new(name);
+    let path = if rel.is_dir() {
+        rel.to_path_buf()
+    } else {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../")
+            .join(name)
+    };
+    ServeDir::new(path)
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/", get(|| async { Redirect::temporary("/viewer/") }))
         .route("/health", get(health))
         .route("/api/tree", get(tree))
         .route("/api/bom", get(bom))
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
         .route("/api/events", get(events))
+        .route("/api/log", get(get_logs).post(post_logs))
         .route("/api/scene", options(cors_ok))
+        .nest_service("/viewer", static_dir("viewer"))
+        .nest_service("/fixtures", static_dir("fixtures"))
         .layer(middleware::from_fn(cors))
         .with_state(state)
 }
@@ -93,6 +182,7 @@ async fn scene_glb(State(state): State<AppState>) -> Response {
             Err(e) => return internal(e),
         }
     };
+    tracing::debug!(bytes = bytes.len(), "scene.glb served");
     (
         [
             (header::CONTENT_TYPE, "model/gltf-binary"),
@@ -110,27 +200,61 @@ async fn put_scene(State(state): State<AppState>, req: Request) -> Response {
         Ok(body) => body,
         Err(e) => return bad_request(e),
     };
-    let scene = if body_is_json(&body) {
+    let (scene, source) = if body_is_json(&body) {
         match serde_json::from_slice::<Scene>(&body) {
-            Ok(scene) => scene,
+            Ok(scene) => (scene, "json"),
             Err(e) => return bad_request(e),
         }
     } else {
         match scene_gltf::import_glb_bytes(&body) {
-            Ok(scene) => scene,
+            Ok(scene) => (scene, "glb"),
             Err(e) => return bad_request(e),
         }
     };
     *state.scene.write().expect("scene lock") = scene;
     let version = *state.version.borrow() + 1;
     let _ = state.version.send(version);
+    tracing::debug!(version, bytes = body.len(), source, "scene replaced");
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Accept viewer log entries (batched POSTs from the viewer's console
+/// logger). Fire-and-forget from the client; entries get server-assigned
+/// monotonic ids used as poll cursors.
+async fn post_logs(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 1024 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let post: LogPost = match serde_json::from_slice(&body) {
+        Ok(post) => post,
+        Err(e) => return bad_request(e),
+    };
+    let n = post.entries.len();
+    let total = state.logs.lock().expect("log lock").push(post);
+    tracing::debug!(received = n, buffered = total, "viewer logs received");
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Entries with id > `after` (default: all buffered). scene-mcp polls
+/// this once per second with its last seen id.
+#[derive(Deserialize)]
+struct LogsQuery {
+    after: Option<u64>,
+}
+
+async fn get_logs(State(state): State<AppState>, axum::extract::Query(q): axum::extract::Query<LogsQuery>) -> Response {
+    let entries = state.logs.lock().expect("log lock").after(q.after.unwrap_or(0));
+    tracing::trace!(count = entries.len(), "serving viewer logs");
+    axum::Json(serde_json::json!({ "entries": entries })).into_response()
 }
 
 /// Server-sent events: one message per scene change (`data: <version>`).
 /// The initial value is sent on subscribe, so a client that connects gets
 /// one sync event immediately.
 async fn events(State(state): State<AppState>) -> Response {
+    let initial = *state.version.borrow();
+    tracing::debug!(initial, "SSE subscriber connected");
     let stream = tokio_stream::wrappers::WatchStream::new(state.version.subscribe());
     let body = Body::from_stream(stream.map(|v| {
         Ok::<_, Infallible>(

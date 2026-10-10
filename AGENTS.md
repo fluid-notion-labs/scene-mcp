@@ -8,16 +8,17 @@ What is actually built: `docs/architecture.md`. Known issues:
 
 Dev:
 
-For static file serving (e.g. the `viewer/` directory), use
-`serve-directory` (Rust, already in `~/.cargo/bin`) — not
-`python3 -m http.server`. Serve from the repo root so `/viewer/` and
-`/fixtures/` are both reachable.
+`scene-api` serves the static files itself: with it running, the viewer is
+at http://127.0.0.1:8787/viewer/ and `/fixtures/` is reachable — no extra
+static server needed. Only if scene-api is not running, serve the repo
+root with `serve-directory` (Rust, already in `~/.cargo/bin`) — not
+`python3 -m http.server`.
 
 ```
 cargo test --workspace
 cargo run -p scene-mcp        # stdio MCP server
-cargo run -p scene-api        # HTTP API on 127.0.0.1:8787 (sample scene seeded)
-serve-directory -l -p 8000 .  # static server for viewer/ + fixtures/
+cargo run -p scene-api        # HTTP API + static viewer/ and fixtures/ on 127.0.0.1:8787
+serve-directory -l -p 8000 .  # fallback static server (scene-api down)
 ```
 
 The server is installed in pi as a user-level MCP server (see README
@@ -46,7 +47,9 @@ use those for scene authoring instead of hand-rolled JSON-RPC scripts.
   E.g. `sv: https://github.com/gastownhall/beads.git`.
 - `s:` — status: check the status of this repository (git state, cursors
   in `features.md`, recent commits) and get up to speed on where things
-  stand. Read-only; no commit.
+  stand. Read-only; no commit. When the scene-mcp MCP tools are
+  available in the session, also call `get_viewer_logs` to check what
+  the browser viewer has been reporting.
 - Always commit after finishing a logical unit of work (coding,
   documentation, etc).
 

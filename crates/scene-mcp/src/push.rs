@@ -18,13 +18,22 @@ pub fn scene(scene: &Scene) {
         Ok(u) if !u.trim().is_empty() => u.trim().to_string(),
         _ => return,
     };
-    if let Err(e) = try_push(scene, &url) {
-        eprintln!("scene-mcp: pushing scene to {url} failed: {e}");
+    let span = tracing::debug_span!("push", %url);
+    let _enter = span.enter();
+    let body = match serde_json::to_vec(scene) {
+        Ok(body) => body,
+        Err(e) => {
+            tracing::warn!(error = %e, "serialising scene for push failed");
+            return;
+        }
+    };
+    match try_push(&body, &url) {
+        Ok(()) => tracing::debug!(bytes = body.len(), "scene pushed"),
+        Err(e) => tracing::warn!(bytes = body.len(), error = %e, "push failed"),
     }
 }
 
-fn try_push(scene: &Scene, url: &str) -> Result<(), String> {
-    let body = serde_json::to_vec(scene).map_err(|e| e.to_string())?;
+fn try_push(body: &[u8], url: &str) -> Result<(), String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| "only http:// urls supported".to_string())?;

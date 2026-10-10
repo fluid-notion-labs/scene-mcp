@@ -44,12 +44,41 @@ cargo run -p scene-mcp   # stdio MCP server
 cargo run -p scene-api   # HTTP API on 127.0.0.1:8787 (sample scene seeded)
 cargo run -p scene-api --example write_fixture   # regenerate fixtures/sample.glb
 
-# viewer (serve the repo root so it can reach fixtures/ and the API):
-serve-directory -l -p 8000 .
-# then open http://localhost:8000/viewer/
+# then open http://127.0.0.1:8787/viewer/
+# (scene-api serves viewer/ and fixtures/ itself; alternatively any static
+# server from the repo root works, e.g. serve-directory -l -p 8000 .)
 ```
 
 The viewer's "Live" button connects to `scene-api`: it fetches `http://127.0.0.1:8787/api/scene.glb` and then subscribes to `GET /api/events` (SSE), refetching automatically on every scene change. So MCP-driven authoring shows up in the browser as it happens: run `scene-api` and the viewer, then run an MCP session with `SCENE_API_URL=http://127.0.0.1:8787/api/scene` (see `tests/demo_birdhouse.py` for a scripted example). `PUT /api/scene` replaces the server's scene with a GLB or serialised scene JSON; `scene-api` sends CORS headers so the cross-origin fetches work.
+
+The viewer also **relays its console logs to `scene-api`** (`POST /api/log`, batched): `scene-mcp` polls them once per second and a `get_viewer_logs` MCP tool returns them, so the agent can debug the viewer through the MCP server without a browser. Call `get_viewer_logs` in an MCP session to read the viewer's console (SSE status, GLB loads, errors).
+
+## Debugging the live sync
+
+Server logs use standard `RUST_LOG` semantics (tracing `EnvFilter`): unset
+means `info`; per-crate/module directives work, e.g.
+`RUST_LOG=scene_mcp::push=debug,scene_api=debug`. Logs go to stderr.
+
+```bash
+RUST_LOG=debug cargo run -p scene-api   # PUTs, SSE connects, GLB fetches
+RUST_LOG=debug cargo run -p scene-mcp   # push attempts, successes, failures
+```
+
+Viewer logs are in the browser console, mirrored on the same level ladder:
+open `http://127.0.0.1:8787/viewer/?log=debug` (or set
+`localStorage.viewer_log = "debug"`; default `info`, `?log=off` disables).
+Look for `SSE connect`, `SSE changed (version N) → refetching GLB`.
+
+The same entries are relayed to scene-api and readable from the MCP
+session via **`get_viewer_logs`** — so the agent debugging a live session
+can see the browser side without your help. The scene-mcp poller takes
+its base URL from `SCENE_API_BASE`, or derives it from `SCENE_API_URL` by
+stripping the `/api/scene` suffix.
+
+The chain to check, in order: MCP push attempt (scene-mcp log) →
+`scene replaced` (scene-api log) → `SSE changed` (viewer console) →
+`scene.glb served` (scene-api log) → parse (viewer console). Any link can
+be observed from the agent's side via `get_viewer_logs` or RUST_LOG logs.
 
 ## MCP setup
 
@@ -60,7 +89,7 @@ pi mcp add scene-mcp \
   --cwd /path/to/scene-mcp \
   --env SCENE_API_URL=http://127.0.0.1:8787/api/scene \
   -- cargo run -q -p scene-mcp
-pi mcp list   # should show: connected, 16 tools
+pi mcp list   # should show: connected, 17 tools
 ```
 
 This writes a user-level entry to `~/.pi/agent/mcp.json` (available in every

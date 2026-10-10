@@ -7,7 +7,52 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VERSION = "0.3-sse"; // bump when main.js changes so stale tabs are obvious
+const VERSION = "0.5-logs"; // bump when main.js changes so stale tabs are obvious
+
+// Log levels: error < warn < info < debug < trace, mirroring RUST_LOG.
+// Select with ?log=debug (per load) or localStorage.viewer_log (sticky);
+// default "info". ?log=off disables.
+const LEVELS = { off: -1, error: 0, warn: 1, info: 2, debug: 3, trace: 4 };
+const logLevel = (() => {
+  const fromUrl = new URLSearchParams(location.search).get("log");
+  const name = (fromUrl || localStorage.getItem("viewer_log") || "info").toLowerCase();
+  return name in LEVELS ? LEVELS[name] : LEVELS.info;
+})();
+// Remote log relay: entries that pass the local filter are batched and
+// POSTed to scene-api (/api/log) every 500ms. scene-mcp polls them, so
+// the agent can read the viewer's console through the get_viewer_logs
+// MCP tool. Failures are silent (console.debug only — never re-enter
+// log() to avoid a feedback loop).
+const apiBase = () =>
+  document.getElementById("api-url").value.trim().replace(/\/+$/, "");
+const logQueue = [];
+let logTimer = null;
+function log(level, msg, ...rest) {
+  const lvl = LEVELS[level] ?? LEVELS.info;
+  if (lvl > logLevel) return;
+  const line = `[viewer ${level}] ${msg}`;
+  (lvl <= LEVELS.warn ? console.warn : lvl === LEVELS.info ? console.info : console.debug)(line, ...rest);
+  logQueue.push({
+    ts_ms: Date.now(),
+    level,
+    message: [msg, ...rest.map((r) => String(r))].join(" "),
+  });
+  if (!logTimer) logTimer = setTimeout(flushLogs, 500);
+}
+function flushLogs() {
+  logTimer = null;
+  if (!logQueue.length) return;
+  const batch = logQueue.splice(0);
+  const base = apiBase();
+  if (!base) return;
+  fetch(`${base}/api/log`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entries: batch }),
+  }).catch((e) => console.debug(`[viewer] log relay failed: ${e.message}`));
+}
+log("info", `viewer ${VERSION} started (log level ${logLevel})`);
+
 const statusEl = document.getElementById("status");
 const infoEl = document.getElementById("info");
 const apiUrl = document.getElementById("api-url");
@@ -42,6 +87,7 @@ setStatus(`viewer ${VERSION} — open a GLB, or press Live to watch the MCP sess
 function setStatus(msg, isError = false) {
   statusEl.textContent = msg;
   statusEl.style.color = isError ? "#ff6b6b" : "#888";
+  log(isError ? "error" : "info", msg);
 }
 
 function clearModel() {
@@ -51,6 +97,7 @@ function clearModel() {
 }
 
 function loadGlb(buffer, label) {
+  log("debug", `${label}: parsing ${buffer.byteLength} bytes`);
   new GLTFLoader().parse(buffer, "", (gltf) => {
     clearModel();
     root = gltf.scene;
@@ -75,6 +122,7 @@ function frame(obj) {
 }
 
 async function fetchGlb(url, label) {
+  log("debug", `GET ${url}`);
   setStatus(`loading ${label}…`);
   try {
     const res = await fetch(url);
@@ -105,9 +153,24 @@ document.getElementById("btn-live").onclick = () => {
   // each event re-fetches the GLB. Initial value arrives on subscribe.
   // NOTE: onmessage only fires for *unnamed* events, so we must
   // addEventListener for the named type.
-  liveEvents = new EventSource(new URL("/api/events", apiUrl.value).href);
-  liveEvents.addEventListener("changed", () => fetchGlb(liveUrl(), "live scene"));
-  liveEvents.onerror = () => setStatus("live connection lost — press Live to reconnect", true);
+  const sseUrl = new URL("/api/events", apiUrl.value).href;
+  log("debug", `SSE connect ${sseUrl} (log level: ${logLevel})`);
+  liveEvents = new EventSource(sseUrl);
+  liveEvents.onopen = () => log("debug", "SSE open");
+  liveEvents.addEventListener("changed", (ev) => {
+    log("info", `SSE changed (version ${ev.data}) → refetching GLB`);
+    fetchGlb(liveUrl(), "live scene");
+  });
+  liveEvents.onerror = (ev) => {
+    // EventSource reconnects by itself; only report if the connection
+    // actually closed (readyState CLOSED), not during auto-reconnect.
+    if (liveEvents.readyState === EventSource.CLOSED) {
+      log("error", "SSE closed — press Live to reconnect");
+      setStatus("live connection lost — press Live to reconnect", true);
+    } else {
+      log("debug", `SSE error (readyState ${liveEvents.readyState}), auto-reconnect pending`);
+    }
+  };
   fetchGlb(liveUrl(), "live scene");
 };
 

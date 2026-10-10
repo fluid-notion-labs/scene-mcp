@@ -17,11 +17,17 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::push;
+use crate::{logs, push};
 use scene_core::{BomEntry, PartInfo, Primitive, Scene, SceneError, Transform, TreeNode};
 
 /// Params types — serde Deserialize + JsonSchema, so rmcp generates the
 /// input schemas for us.
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ViewerLogsParams {
+    /// Return at most this many of the most recent entries (default: all).
+    pub limit: Option<u32>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SceneNewParams {
@@ -176,6 +182,7 @@ fn tree_summary(node: &TreeNode) -> String {
 #[tool_router(router = tool_router)]
 impl SceneServer {
     pub fn new() -> Self {
+        logs::start_poller();
         Self {
             tool_router: Self::tool_router(),
             state: std::sync::Arc::new(Mutex::new(SessionState {
@@ -461,6 +468,15 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Imported {}:\n{}", p.path, tree
         ))]))
+    }
+
+    #[tool(description = "Get recent log messages from the browser viewer's console. The viewer posts its logs to scene-api; this tool relays them, so you can debug the viewer (load errors, SSE status, GLB parses) without a browser. Empty result means no viewer is connected or nothing has been logged.")]
+    fn get_viewer_logs(
+        &self,
+        Parameters(p): Parameters<ViewerLogsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let text = logs::render(p.limit.map(|n| n as usize));
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 }
 

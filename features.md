@@ -104,3 +104,14 @@ guard and M3; the cursor above still points at #5):
   notifies SSE subscribers on `GET /api/events`; the viewer's Live mode
   refetches the GLB per event. `tests/demo_birdhouse.py` scripts the full
   loop: MCP authoring appears in the browser as it happens.
+- [x] 16. **Viewer log relay (`get_viewer_logs`).** The viewer batches its
+  console log entries to scene-api `POST /api/log` (level-filtered, 500ms
+  batches); scene-api stores them in a 1000-entry ring buffer with
+  monotonic ids, `GET /api/log?after=N` is the poll endpoint; a
+  background thread in scene-mcp polls once per second (`SCENE_API_BASE`
+  or derived from `SCENE_API_URL`) into a 500-entry buffer, and the new
+  `get_viewer_logs` MCP tool renders it — the agent can now see the
+  browser's console via MCP for live-sync debugging. scene-api also
+  serves `viewer/` and `fixtures/` itself (tower-http ServeDir, source-
+  tree fallback), so the usual loop needs no separate static server
+  (`serve-directory` becomes the fallback).

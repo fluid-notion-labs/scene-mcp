@@ -139,6 +139,13 @@ changes. Implemented std-only (hand-rolled HTTP/1.1 PUT, no client crate);
 fire-and-forget — push failures are logged to stderr and never fail the
 tool call. Read-only tools and the resource do not push.
 
+**Viewer log relay.** The reverse direction: a background thread
+(`logs.rs`, started once in `SceneServer::new`) polls `GET /api/log` on
+scene-api every second (std-only HTTP GET) into a 500-entry ring buffer,
+and the `get_viewer_logs` tool renders it. The base URL comes from
+`SCENE_API_BASE`, or is derived from `SCENE_API_URL` by stripping the
+`/api/scene` suffix. Without either variable the poller never starts.
+
 Tool handlers hold the `Scene` behind a `Mutex`; tools return both compact
 text (name#id, indented tree — greppable and cheap in LLM context) and JSON.
 
@@ -162,25 +169,40 @@ unchanged.
 - `GET /api/events` — server-sent events; one `changed` message per scene
   replacement (`data: <version>`, initial value on connect). Clients
   re-fetch `/api/scene.glb` on each event.
+- `POST /api/log` — accept viewer log entries (`{entries: [{ts_ms, level,
+  message}]}`); server assigns monotonic ids into a 1000-entry ring
+  buffer.
+- `GET /api/log?after=N` — buffered entries with id > N; the poll cursor
+  scene-mcp uses.
+- Static: `/viewer/` and `/fixtures/` served from the repo directories
+  (relative paths with a source-tree fallback, so `cargo run` works from
+  anywhere); `/` redirects to `/viewer/`. The viewer is therefore normally
+  served by scene-api itself (same origin, no CORS needed); any other
+  static server over the repo root also works.
 
-CORS headers (`*`) on all responses so the viewer can be served from a
-different origin/port. No auth — same caveat as the MCP filesystem tools,
-resolved at M5.
+CORS headers (`*`) on all responses so a viewer served from a different
+origin/port still works. No auth — same caveat as the MCP filesystem
+tools, resolved at M5.
 
 ## Viewer (`viewer/`)
 
 Static three.js 0.170 page, ES module importmap from CDN, no build step or
-bundler. Loads a GLB three ways: file picker/drag-drop, the sample fixture
-(`fixtures/sample.glb`, regenerated with `cargo run -p scene-api --example
-write_fixture`), or live from scene-api: "Live" fetches `/api/scene.glb`
-and subscribes to `/api/events` (SSE), refetching the GLB on every scene
-change — so MCP-driven authoring appears in the browser as it happens.
+bundler, normally served by scene-api at `/viewer/`. Loads a GLB three
+ways: file picker/drag-drop, the sample fixture (`fixtures/sample.glb`,
+regenerated with `cargo run -p scene-api --example write_fixture`), or
+live from scene-api: "Live" fetches `/api/scene.glb` and subscribes to
+`/api/events` (SSE), refetching the GLB on every scene change — so
+MCP-driven authoring appears in the browser as it happens.
 OrbitControls, hemisphere+directional light, grid, auto-framing camera on
 load. Clicking a mesh walks up the node chain and shows the first
 `userData` carrying glTF extras — node name, `scene_id`, `part` (part_id +
-notes). It is read-only and deliberately dumb: no scene-core logic in the
-browser; GLB is the only contract. A Bevy client is expected to replace it
-for serious interaction, hitting the same scene-api endpoints.
+notes). Console logging follows a level ladder (`?log=` / `localStorage`,
+default `info`); every entry that passes the filter is also batched-POSTed
+to `/api/log` every 500ms so agents can read the browser console through
+scene-mcp's `get_viewer_logs`. It is read-only and deliberately dumb: no
+scene-core logic in the browser; GLB is the only contract. A Bevy client
+is expected to replace it for serious interaction, hitting the same
+scene-api endpoints.
 
 ## Repository layout
 
@@ -188,7 +210,8 @@ for serious interaction, hitting the same scene-api endpoints.
 crates/scene-core/   arena tree, transforms, primitives, part info (no I/O)
 crates/scene-gltf/   GLB import/export, extras mapping
 crates/scene-mcp/    rmcp stdio server, tool handlers
-crates/scene-api/    local HTTP API (axum) for GUI clients; sample scene
+crates/scene-api/    local HTTP API (axum) for GUI clients; sample scene;
+                     serves /viewer/ + /fixtures/, accepts viewer logs
 viewer/              minimal three.js browser viewer (no build step)
 workflows/           workflow packs (M3.5)
 fixtures/            sample GLBs incl. Blender-authored (M2 acceptance)
