@@ -200,3 +200,47 @@ box).
 
 Infrastructure design and lessons (R2 data plane, lifecycle guarantee,
 Pulumi choice) live in `docs/gpu-runner.md`.
+
+## Run log (RunPod A4000, 2026-10-10)
+
+Actual run on pod `trvy9nabofzo90` (RTX A4000 16 GB, 112 vCPU,
+community cloud, ~$0.17/hr):
+
+- Video uploaded to R2, pulled by the pod via the r2gate worker at full
+  speed (106 MB in seconds, checksums match). `scene-frames` was built
+  as a static musl binary locally and run on the pod: 312 frames
+  extracted there (stride 8, 1920×1080).
+- visloc-rs cloned and built on the pod: **50 s** for the release build
+  (112 cores). SIFT extraction of 312 frames: ~2.5 min, parallel.
+- The RunPod console's stop/start **resets the container filesystem**
+  (everything outside the restarted container is lost; the payload and
+  tools were re-provisioned).
+- Vulkan: the A4000 instance's NVIDIA ICD registers but returns NULL for
+  all Vulkan entry points (CUDA works). GPU path unusable here; all runs
+  are CPU.
+
+Findings from the run sequence (all with the vendored
+`unordered_sfm_demo`, frames at stride 8):
+
+| Run | Config | Result |
+| --- | --- | --- |
+| 1–2 | defaults (legacy verification, cross-check on) | verified 2/3851 → `NoSeedPair` |
+| 3 | + local stem window 32 | same (candidate source irrelevant) |
+| 4 | + `VISLOC_MATCH_NO_CROSS_CHECK` | same — env var had no effect at default ratio 0.8 |
+| 5 | + `--match-ratio 0.95` (cross-check off) | verified 45/3851, 1957 inliers → `NoSeedPair` |
+| focal sweep | fx 1000–2600, legacy verification | identical — F-verification is focal-free |
+| A | `--verification-mode full` | **3389 pairs classified: CALIBRATED=163, UNCALIBRATED=1919, DEGENERATE=1307** → still `NoSeedPair` |
+| B | forced seed `--seed-pair 8,12` | still `NoSeedPair` — even a strong F-verified pair fails the seed gate |
+
+Diagnose CSV over all candidate pairs (4 profiles each): adjacent-frame
+pairs (step 1–4) DO verify with healthy inlier counts (e.g. step 4:
+167 inliers, UNCALIBRATED); many longer-range pairs verify too. The
+bottleneck is therefore not matching or candidate selection — it is the
+seed gate, which re-computes two-view geometry with the **assumed
+camera** and needs ≥15 well-triangulated tracks at ≥2° parallax. With
+focal possibly wrong (EIS/hyperlapse crop is unknown), E-based
+triangulation fails at every assumed focal tried so far.
+
+Next experiments: focal sweep × `--verification-mode full` (running),
+and if that fails, EXIF-free focal estimation from self-calibration or
+`--refine-intrinsics` variants.
