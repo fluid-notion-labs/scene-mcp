@@ -17,12 +17,18 @@ const JSON_CHUNK: u32 = 0x4E4F534A; // "JSON"
 const BIN_CHUNK: u32 = 0x004E4942; // "BIN\0"
 const GLB_MAGIC: u32 = 0x46546C67; // "glTF"
 
-/// Export the scene as a single-file GLB. Returns the bytes written.
-pub fn export_glb(scene: &scene_core::Scene, path: &Path) -> anyhow::Result<Vec<u8>> {
+/// Export the scene as a single-file GLB, in memory. This is what HTTP
+/// endpoints (local API server, later Cloudflare) return.
+pub fn export_glb_bytes(scene: &scene_core::Scene) -> anyhow::Result<Vec<u8>> {
     let (root, bin) = build_gltf_root(scene)?;
     let mut json_bytes = Vec::new();
     root.to_writer(&mut json_bytes)?;
-    let bytes = write_glb(&json_bytes, &bin)?;
+    write_glb(&json_bytes, &bin)
+}
+
+/// Export the scene as a single-file GLB file. Returns the bytes written.
+pub fn export_glb(scene: &scene_core::Scene, path: &Path) -> anyhow::Result<Vec<u8>> {
+    let bytes = export_glb_bytes(scene)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
