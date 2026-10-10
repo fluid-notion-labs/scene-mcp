@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VERSION = "0.6-photos"; // bump when main.js changes so stale tabs are obvious
+const VERSION = "0.7-multi-photos"; // bump when main.js changes so stale tabs are obvious
 
 // Log levels: error < warn < info < debug < trace, mirroring RUST_LOG.
 // Select with ?log=debug (per load) or localStorage.viewer_log (sticky);
@@ -71,29 +71,49 @@ function refreshPhotoBadge() {
     .catch(() => {});
 }
 
-document.getElementById("photo").addEventListener("change", async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
+document.getElementById("photo").addEventListener("change", (e) => {
+  const files = [...e.target.files];
   e.target.value = "";
-  try {
-    const dataUrl = await new Promise((res, rej) => {
-      const fr = new FileReader();
-      fr.onload = () => res(fr.result);
-      fr.onerror = () => rej(fr.error);
-      fr.readAsDataURL(file);
-    });
-    const r = await fetch(photosUrl("/api/photos"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: file.name, data_url: dataUrl }),
-    });
-    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-    log("info", `photo uploaded: ${file.name} (${Math.round(file.size / 1024)} KB)`);
-    refreshPhotoBadge();
-    if (picsPopup.style.display === "block") showPics();
-  } catch (err) {
-    log("error", `photo upload failed: ${err.message}`);
+  uploadPhotos(files);
+});
+
+// Upload images one by one (sequential, so failures are per-file and the
+// popup refreshes once at the end). Skips non-images silently.
+async function uploadPhotos(files) {
+  const imgs = files.filter((f) => f.type.startsWith("image/"));
+  if (!imgs.length) return;
+  let ok = 0;
+  for (const file of imgs) {
+    try {
+      const dataUrl = await new Promise((res, rej) => {
+        const fr = new FileReader();
+        fr.onload = () => res(fr.result);
+        fr.onerror = () => rej(fr.error);
+        fr.readAsDataURL(file);
+      });
+      const r = await fetch(photosUrl("/api/photos"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: file.name, data_url: dataUrl }),
+      });
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`);
+      log("info", `photo uploaded: ${file.name} (${Math.round(file.size / 1024)} KB)`);
+      ok++;
+    } catch (err) {
+      log("error", `photo upload failed (${file.name}): ${err.message}`);
+    }
   }
+  log("info", `photos: ${ok}/${imgs.length} uploaded`);
+  refreshPhotoBadge();
+  if (picsPopup.style.display === "block") showPics();
+}
+
+// drag-drop: .glb loads the model, images upload as reference photos
+// clipboard paste of screenshots/photos
+addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])].filter((f) =>
+    f.type.startsWith("image/"));
+  if (files.length) uploadPhotos(files);
 });
 
 async function showPics() {
@@ -264,8 +284,11 @@ addEventListener("dragleave", (e) => { if (!e.relatedTarget) dropEl.style.displa
 addEventListener("drop", async (e) => {
   e.preventDefault();
   dropEl.style.display = "none";
-  const file = [...e.dataTransfer.files].find((f) => f.name.endsWith(".glb"));
+  const files = [...e.dataTransfer.files];
+  const file = files.find((f) => f.name.endsWith(".glb"));
   if (file) loadGlb(await file.arrayBuffer(), file.name);
+  const images = files.filter((f) => f.type.startsWith("image/"));
+  if (images.length) uploadPhotos(images);
 });
 
 // click → show node name + extras (scene_id, part)
