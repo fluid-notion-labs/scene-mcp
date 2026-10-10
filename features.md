@@ -155,3 +155,31 @@ guard and M3; the cursor above still points at #5):
   LAN device — the user's Android — opens `http://<host>:8787/viewer/`
   and uploads/relays work with no configuration; all responses get
   `Cache-Control: no-cache` to kill stale-JS issues.
+
+---
+
+## Timelapse → SfM pipeline (photo-based 3D recon; appended 2026-10-10,
+user-approved scope discussion)
+
+- [ ] 22. **Frame grabber crate (`crates/scene-frames`).** Open a video
+  once; `get_frame(i)` returns the decoded frame from an in-memory LRU
+  of the current index's neighborhood (on miss: seek to nearest
+  preceding keyframe, decode forward to `i`, backfill ±N frames around
+  it), so stepping through a timelapse stays instant around the cursor.
+  Plus: frame selection (keep/drop), blur-score ranking for curation,
+  and bulk export of the selected set as JPG frames for SfM. Local
+  tool, no GPU. Acceptance: get_frame(i) serves sequential steps from
+  cache and random-access steps correctly; the selected set exports.
+- [ ] 23. **SfM run over the frame set.** Drive vendored `visloc-rs`
+  (`vendor/visloc-rs`, pure Rust, GPU via wgpu) on the exported frames —
+  `gsplat_photos` (poses + splat/mesh) or `unordered_sfm_demo` (poses +
+  sparse cloud only). Runs locally on any wgpu GPU or a rented one
+  (Lambda A10 etc.); output is COLMAP-format models. Acceptance: a
+  script/pack takes a frame directory and produces camera poses +
+  sparse point cloud.
+- [ ] 24. **Pose import into the scene.** Parse the COLMAP-format SfM
+  output (images.bin/cameras.bin/points3D.bin) and register each
+  registered frame as a photo camera with its *real* recovered pose,
+  reusing the #19 viewer frusta rendering; optionally import the
+  sparse point cloud as a viewer overlay. Acceptance: a real-timelapse
+  run shows the camera path as frusta in the viewer.
