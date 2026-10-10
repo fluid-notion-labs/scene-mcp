@@ -268,19 +268,65 @@ textured plane at the frame, toggled by the 📐 Cameras button (state in
 (`buildPhotoCam`, `addFrustumGeometry`); the pose is stored in
 scene-api's photo store.
 
+The 🎬 Video button uploads a timelapse/walk-around video — raw bytes in
+the body, filename in the `?name=` query — to the video store below.
+
+### Video store
+
+Timelapse videos uploaded from the viewer, the input for the
+scene-frames → SfM pipeline. In-memory, capped at 3 videos / 512 MiB
+each, oldest dropped first.
+
+- `POST /api/videos?name=foo.mp4` — raw body upload; ffprobe (subprocess)
+  validates the file and captures metadata (duration, width×height, fps,
+  frame count when reported). Rejected with 400 if ffprobe can't read it.
+- `GET /api/videos` — metadata list (id, name, mime, bytes, ts, meta).
+- `GET /api/videos/{id}` — raw video bytes with stored mime.
+- `DELETE /api/videos/{id}`, `DELETE /api/videos` — remove one / all.
+Uploads and removals bump a `video_rev` watch, relayed as a `videos` SSE
+event.
+
+## Frame grabber (`scene-frames`)
+
+Standalone CLI + library over a video file (ffmpeg/ffprobe binaries are
+shelled out to, nothing is linked). Purpose: turn one video into a
+selected set of sharp, overlapping frames for SfM.
+
+- `VideoFrames::open` probes the container (size, fps, duration, frame
+  count, byte size) and keyframes. Keyframes are indexed in
+  *presentation-frame space* — `round(pts × fps)` — because ffprobe
+  reports packets in decode order, which differs from presentation order
+  under B-frames. Assumes CFR (true for phone videos and timelapses).
+- `get_frame(i)` serves from an LRU cache (default 64 frames, RGB24).
+  On a miss it seeks ffmpeg to the nearest preceding keyframe
+  (`-ss` input seek), decodes forward to `i`, and backfills the next
+  8 frames — sequential stepping is nearly free, random access pays one
+  keyframe-seek.
+- Curation: `blur_ranking` (Laplacian variance of the luma plane,
+  higher = sharper; motion-blurred frames rank low), `FrameSelection`
+  (keep/drop/toggle, seed from a ranking, restrict).
+- `export_jpg` writes the selected set as `frame_%06d.jpg` for SfM.
+- CLI: `scene-frames info|blur|export <video>` (`--stride`, `--keep`,
+  `--indices`, `--quality`, `--out`).
+- Tests (`tests/pipeline.rs`) run against a real ffmpeg-generated video
+  and are skipped when ffmpeg is not on PATH.
+
 ## Repository layout
 
 ```
-crates/scene-core/   arena tree, transforms, primitives, part info (no I/O)
-crates/scene-gltf/   GLB import/export, extras mapping
-crates/scene-mcp/    rmcp stdio server, tool handlers
-crates/scene-api/    local HTTP API (axum) for GUI clients; sample scene;
-                     serves /viewer/ + /fixtures/, accepts viewer logs
-viewer/              minimal three.js browser viewer (no build step)
-workflows/           workflow packs (M3.5)
-fixtures/            sample GLBs incl. Blender-authored (M2 acceptance)
-tests/               integration tests
-research/            design review
+crates/scene-core/    arena tree, transforms, primitives, part info (no I/O)
+crates/scene-gltf/    GLB import/export, extras mapping
+crates/scene-mcp/     rmcp stdio server, tool handlers
+crates/scene-api/     local HTTP API (axum) for GUI clients; sample scene;
+                      serves /viewer/ + /fixtures/, accepts viewer logs
+                      and photo/video uploads
+crates/scene-frames/  video → frames: LRU frame grabber, blur ranking,
+                      JPG export (ffmpeg subprocess, CLI-first)
+viewer/               minimal three.js browser viewer (no build step)
+workflows/            workflow packs (M3.5)
+fixtures/             sample GLBs incl. Blender-authored (M2 acceptance)
+tests/                integration tests
+research/             design review
 ```
 
 ## Milestone status

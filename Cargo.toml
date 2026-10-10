@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp", "crates/scene-api"]
+members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp", "crates/scene-api", "crates/scene-frames"]
 
 [workspace.package]
 version = "0.1.0"

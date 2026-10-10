@@ -51,7 +51,7 @@ updated as features land; this file is not.
   families). Acceptance: material survives GLB round trip; BOM groups by
   part_id as before and surfaces the material when consistent.
 
-- [ ] 21. **Spatial features (semantic planes on parts).** ◀ HERE
+- [ ] 21. **Spatial features (semantic planes on parts).**
   `SpatialFeature { id, role, plane rect in local space, meta }` on
   `PartInfo` (`features` field, same extras blob); role vocabulary:
   fix/attach/bear/support/seal/align/service (docs/materials.md §1); framing
@@ -161,7 +161,7 @@ guard and M3; the cursor above still points at #5):
 ## Timelapse → SfM pipeline (photo-based 3D recon; appended 2026-10-10,
 user-approved scope discussion)
 
-- [ ] 22. **Frame grabber crate (`crates/scene-frames`).** Open a video
+- [x] 22. **Frame grabber crate (`crates/scene-frames`).** Open a video
   once; `get_frame(i)` returns the decoded frame from an in-memory LRU
   of the current index's neighborhood (on miss: seek to nearest
   preceding keyframe, decode forward to `i`, backfill ±N frames around
@@ -170,7 +170,11 @@ user-approved scope discussion)
   and bulk export of the selected set as JPG frames for SfM. Local
   tool, no GPU. Acceptance: get_frame(i) serves sequential steps from
   cache and random-access steps correctly; the selected set exports.
-- [ ] 23. **SfM provider API (`crates/scene-sfm`) + backends.** A
+  Shipped: ffmpeg/ffprobe subprocess (nothing linked), keyframes indexed
+  in presentation-frame space (`round(pts × fps)`, B-frame safe),
+  Laplacian-variance blur ranking, `FrameSelection`, JPG export, CLI
+  (`info|blur|export`), 6 integration tests over a real generated video.
+- [ ] 23. **SfM provider API (`crates/scene-sfm`) + backends.** A ◀ HERE
   backend-neutral `SfmProvider` trait (`reconstruct`, `localize`,
   `probe`; see `docs/sfm-providers.md`) with one backend per option:
   `visloc` (primary, in-process/own CLI), `glomap` (speed, via a colmap
