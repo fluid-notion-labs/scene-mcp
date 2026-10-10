@@ -30,6 +30,10 @@ pub struct BomEntry {
     pub part_id: String,
     pub category: Option<String>,
     pub unit: Option<String>,
+    /// Rendered material ("timber MGP10 (H2F)") when the nodes carrying
+    /// this part_id that have a material agree on it; None when no node has
+    /// one or they disagree.
+    pub material: Option<String>,
     /// Sum of per-node quantities.
     pub quantity: f64,
     /// How many nodes carry this part id.
@@ -139,12 +143,32 @@ impl Scene {
         }
         let mut order: Vec<BomEntry> = Vec::new();
         let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        // part_id -> (material if nodes agree, conflict flag). Nodes without
+        // a material don't conflict with ones that have one.
+        let mut mats: std::collections::HashMap<String, (Option<String>, bool)> =
+            std::collections::HashMap::new();
         for id in self.arena.subtree_ids(start) {
             let Some(node) = self.arena.get(id) else { continue };
             let Some(part) = &node.part else { continue };
             if part.part_id.is_empty() {
                 continue;
             }
+            let m = part.material.as_ref().map(|m| m.to_string());
+            mats
+                .entry(part.part_id.clone())
+                .and_modify(|e| {
+                    if let Some(m) = &m {
+                        if e.1 {
+                            return;
+                        }
+                        match &e.0 {
+                            Some(prev) if prev != m => e.1 = true,
+                            Some(_) => {}
+                            None => e.0 = Some(m.clone()),
+                        }
+                    }
+                })
+                .or_insert((m, false));
             let entry = match index.get(&part.part_id) {
                 Some(&i) => &mut order[i],
                 None => {
@@ -152,6 +176,7 @@ impl Scene {
                         part_id: part.part_id.clone(),
                         category: part.category.clone(),
                         unit: part.unit.clone(),
+                        material: part.material.as_ref().map(|m| m.to_string()),
                         quantity: 0.0,
                         node_count: 0,
                     });
@@ -161,6 +186,12 @@ impl Scene {
             };
             entry.quantity += part.quantity;
             entry.node_count += 1;
+        }
+        for e in &mut order {
+            e.material = match mats.get(&e.part_id) {
+                Some((m, false)) => m.clone(),
+                _ => None,
+            };
         }
         order.sort_by(|a, b| a.part_id.cmp(&b.part_id));
         Ok(order)
@@ -224,6 +255,7 @@ fn is_unit_scale(scale: &glam::Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material::{Material, MaterialKind};
 
     fn wall_scene() -> (Scene, NodeId) {
         let mut scene = Scene::new();
@@ -339,6 +371,47 @@ mod tests {
         assert_eq!(bom[0].part_id, "stud-90x45-mgp10");
         assert_eq!(bom[0].quantity, 3.0);
         assert_eq!(bom[0].node_count, 2);
+    }
+
+    #[test]
+    fn bom_surfaces_material_when_consistent() {
+        let (mut scene, wall) = wall_scene();
+        // Second node, same part id and same material -> surfaced.
+        let s2 = scene
+            .add_primitive("Stud 2", Primitive::Box { size: [0.045, 0.09, 2.4] }, Some(wall), None)
+            .unwrap();
+        let mat = Material::new(MaterialKind::Timber, "MGP10").treated("H2F");
+        scene
+            .set_part_info(
+                s2,
+                Some(PartInfo {
+                    part_id: "stud-90x45-mgp10".into(),
+                    quantity: 2.0,
+                    material: Some(mat.clone()),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let bom = scene.bill_of_materials(None).unwrap();
+        assert_eq!(bom[0].material.as_deref(), Some("timber MGP10 (H2F)"));
+
+        // Third node, same part id but a different material -> dropped.
+        let s3 = scene
+            .add_primitive("Stud 3", Primitive::Box { size: [0.045, 0.09, 2.4] }, Some(wall), None)
+            .unwrap();
+        scene
+            .set_part_info(
+                s3,
+                Some(PartInfo {
+                    part_id: "stud-90x45-mgp10".into(),
+                    quantity: 1.0,
+                    material: Some(Material::new(MaterialKind::Steel, "0.95 BMT")),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let bom = scene.bill_of_materials(None).unwrap();
+        assert_eq!(bom[0].material, None);
     }
 
     #[test]

@@ -120,7 +120,21 @@ pub struct SetPartInfoParams {
     /// Unit of sale: "each", "sheet", "lm", "m2"...
     pub unit: Option<String>,
     pub quantity: Option<f64>,
+    pub material: Option<MaterialParams>,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MaterialParams {
+    /// Material family: timber, steel, metal-sheet, fibre-cement,
+    /// plasterboard, wood-panel, insulation, membrane, concrete, masonry,
+    /// aac, plastic, glass, other.
+    pub kind: String,
+    /// As-sold designation: "MGP10", "0.42 BMT Colorbond", "R2.5 glasswool",
+    /// "13 mm standard".
+    pub spec: String,
+    /// Treatment/finish: "H2F", "galvanised", "fire-rated".
+    pub treatment: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -394,7 +408,7 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Deleted id={}", p.id))]))
     }
 
-    #[tool(description = "Attach part metadata to a node (part_id, category, sku, supplier, nominal_dimensions [l,w,h] m, unit, quantity, notes).")]
+    #[tool(description = "Attach part metadata to a node (part_id, category, sku, supplier, nominal_dimensions [l,w,h] m, unit, quantity, material {kind, spec, treatment?}, notes).")]
     fn set_part_info(
         &self,
         Parameters(p): Parameters<SetPartInfoParams>,
@@ -414,6 +428,18 @@ impl SceneServer {
                 }),
             unit: p.unit.clone(),
             quantity: p.quantity.unwrap_or(1.0),
+            material: p
+                .material
+                .map(|m| {
+                    Ok::<_, String>(scene_core::Material {
+                        kind: scene_core::MaterialKind::parse(&m.kind)
+                            .ok_or_else(|| format!("unknown material kind: {}", m.kind))?,
+                        spec: m.spec.clone(),
+                        treatment: m.treatment.clone(),
+                    })
+                })
+                .transpose()
+                .map_err(|e| McpError::invalid_params(e, None))?,
             notes: p.notes.clone(),
         };
         let mut st = self.state.lock().unwrap();
@@ -424,7 +450,7 @@ impl SceneServer {
         ))]))
     }
 
-    #[tool(description = "Aggregate bill of materials over a subtree (or the whole scene): part_id, quantity, unit, node count.")]
+    #[tool(description = "Aggregate bill of materials over a subtree (or the whole scene): part_id, quantity, unit, material, node count.")]
     fn bill_of_materials(
         &self,
         Parameters(p): Parameters<BomParams>,
@@ -434,13 +460,14 @@ impl SceneServer {
         let text = if bom.is_empty() {
             "No parts in this subtree.".to_string()
         } else {
-            let mut out = String::from("part_id | qty | unit | nodes\n");
+            let mut out = String::from("part_id | qty | unit | material | nodes\n");
             for e in &bom {
                 out.push_str(&format!(
-                    "{} | {} | {} | {}\n",
+                    "{} | {} | {} | {} | {}\n",
                     e.part_id,
                     fmt_qty(e.quantity),
                     e.unit.as_deref().unwrap_or("-"),
+                    e.material.as_deref().unwrap_or("-"),
                     e.node_count
                 ));
             }

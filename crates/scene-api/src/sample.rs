@@ -3,7 +3,7 @@
 //! MCP tools and the HTTP API take.
 
 use glam::Vec3;
-use scene_core::{PartInfo, Primitive, Scene, Transform};
+use scene_core::{Material, MaterialKind, PartInfo, Primitive, Scene, Transform};
 
 /// A simple workbench: top, four legs (grouped, with part info), two
 /// stretchers. Metres, Y-up.
@@ -30,6 +30,7 @@ pub fn workbench() -> Scene {
                 category: Some("workbench".into()),
                 unit: Some("sheet".into()),
                 quantity: 1.0,
+                material: Some(Material::new(MaterialKind::WoodPanel, "18 mm structural plywood")),
                 notes: Some("18 mm plywood top, 1800 x 900".into()),
                 ..Default::default()
             }),
@@ -42,6 +43,7 @@ pub fn workbench() -> Scene {
         category: Some("workbench".into()),
         unit: Some("each".into()),
         quantity: 1.0,
+        material: Some(Material::new(MaterialKind::Timber, "pine 90 x 90")),
         notes: Some("90 x 90 mm pine, 720 mm cut length".into()),
         ..Default::default()
     };

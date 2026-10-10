@@ -1,3 +1,4 @@
+use crate::material::Material;
 use serde::{Deserialize, Serialize};
 
 /// Part metadata for a node, exported into glTF node `extras` under the
@@ -15,6 +16,8 @@ pub struct PartInfo {
     pub unit: Option<String>,
     /// Count for this node in a bill of materials.
     pub quantity: f64,
+    /// What the part is made of; omitted for parts without a known material.
+    pub material: Option<Material>,
     pub notes: Option<String>,
 }
 
@@ -29,6 +32,7 @@ pub struct NominalDimensions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material::{Material, MaterialKind};
 
     #[test]
     fn part_info_round_trips() {
@@ -40,6 +44,10 @@ mod tests {
             nominal_dimensions: Some(NominalDimensions { l: 2.4, w: 0.09, h: 0.045 }),
             unit: Some("each".into()),
             quantity: 12.0,
+            material: Some(
+                Material::new(MaterialKind::Timber, "MGP10")
+                    .treated("H2F"),
+            ),
             notes: None,
         };
         let back: PartInfo = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();

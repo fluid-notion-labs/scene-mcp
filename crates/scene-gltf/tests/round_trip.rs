@@ -1,7 +1,7 @@
 //! M2 acceptance: hierarchy, names, part metadata and stable ids survive
 //! an export/import round trip; parametric meshes survive as geometry.
 
-use scene_core::{PartInfo, Primitive, Scene, Transform, TreeNode};
+use scene_core::{Material, MaterialKind, PartInfo, Primitive, Scene, Transform, TreeNode};
 use scene_gltf::export_glb;
 
 fn stud_wall() -> Scene {
@@ -23,6 +23,7 @@ fn stud_wall() -> Scene {
                 category: Some("stud walls".into()),
                 quantity: 1.0,
                 unit: Some("each".into()),
+                material: Some(Material::new(MaterialKind::Timber, "MGP10").treated("H2F")),
                 ..Default::default()
             }),
         )
@@ -70,7 +71,13 @@ fn glb_round_trip_preserves_structure_names_parts() {
     let imported = scene_gltf::import_glb(&path).unwrap();
     let after_tree = flatten(&imported.get_tree(None, None).unwrap());
     assert_eq!(before_tree, after_tree, "tree structure and names must survive");
-    assert_eq!(before_bom, imported.bill_of_materials(None).unwrap(), "parts must survive");
+    let imported_bom = imported.bill_of_materials(None).unwrap();
+    assert_eq!(before_bom, imported_bom, "parts must survive");
+    assert_eq!(
+        imported_bom[0].material.as_deref(),
+        Some("timber MGP10 (H2F)"),
+        "material must survive the GLB round trip"
+    );
 
     // Mesh geometry survived (box: 24 verts, 12 tris each primitive node).
     for id in imported.arena.subtree_ids(scene_core::ROOT) {

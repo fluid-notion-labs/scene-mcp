@@ -60,6 +60,10 @@ the same core operations.
 - **`PartInfo`** — `part_id` (stable identity), optional `category`, `sku`,
   `supplier`, `nominal_dimensions` (l/w/h in metres, as-sold size), `unit`
   ("each", "lm", "m2", "sheet"), `quantity` (per-node count for the BOM),
+  optional `material` (`Material`: family enum `kind` — timber, steel,
+  metal-sheet, fibre-cement, plasterboard, wood-panel, insulation,
+  membrane, concrete, masonry, aac, plastic, glass, other — plus as-sold
+  `spec` string and optional `treatment`; see `docs/materials.md`),
   `notes`.
 - **Transforms** — `glam`-backed TRS: translation `[x,y,z]`, rotation
   quaternion `[x,y,z,w]`, scale.
@@ -91,8 +95,10 @@ rejects scale on parametric primitives, rolling the node back), `rename`,
 not be inside the moved subtree, covering self-reparent), `remove_subtree`,
 `get_tree` (recursive `TreeNode` summaries), and `bill_of_materials`
 (aggregates `PartInfo` over a subtree by `part_id`, summing quantities,
-deterministic sort). Parent validation, cycle checks, and BOM aggregation
-all live in core; the MCP layer is a thin façade.
+deterministic sort; `BomEntry.material` surfaces the rendered material
+(e.g. "timber MGP10 (H2F)") when the nodes carrying that part_id that have
+a material agree on it). Parent validation, cycle checks, and BOM
+aggregation all live in core; the MCP layer is a thin façade.
 
 ## GLB serialization (`scene-gltf`)
 
@@ -129,7 +135,8 @@ from serde+`schemars` param types), plus the tree as a resource:
   `add_primitive(kind, dimensions, name, parent?, position?)`,
   `set_transform(id, translation?/rotation?/scale?)`, `rename(id, name)`,
   `reparent(id, parent?)` (refuses cycles), `delete(id)`
-- **Parts** — `set_part_info(id, fields)`, `bill_of_materials(root?)`
+- **Parts** — `set_part_info(id, fields, material {kind, spec, treatment?}?)`,
+  `bill_of_materials(root?)` (includes material per entry)
 - **Serialization** — `export_glb(path?)`, `import_glb(path, parent?)`
 
 `scene_new`/`scene_open` accept arbitrary filesystem paths — fine for local

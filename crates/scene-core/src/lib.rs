@@ -6,6 +6,7 @@
 
 pub mod arena;
 pub mod error;
+pub mod material;
 pub mod mesh;
 pub mod part;
 pub mod primitive;
@@ -15,6 +16,7 @@ pub mod transform;
 pub use arena::{Node, NodeArena, NodeId, ROOT};
 pub use error::SceneError;
 pub use mesh::MeshData;
+pub use material::{Material, MaterialKind};
 pub use part::PartInfo;
 pub use primitive::Primitive;
 pub use scene::{BomEntry, Scene, TreeNode};
