@@ -18,7 +18,9 @@ explorations repo (which symlinks this directory as `research/scene-mcp/scene-mc
 
 - `crates/scene-core/` — arena scene tree, transforms, parametric primitives, part info. No I/O, no MCP types (wasm-friendly for the later Cloudflare path).
 - `crates/scene-gltf/` — GLB import/export, `extras` mapping. (stub, M2)
-- `crates/scene-mcp/` — `rmcp` stdio MCP server with the authoring tool surface.
+- `crates/scene-mcp/` — `rmcp` stdio MCP server with the authoring tool surface. With `SCENE_API_URL` set, every mutating tool call also pushes the scene to the HTTP API, so GUI clients live-update as the AI authoring session works.
+- `crates/scene-api/` — local HTTP API over a scene (axum): tree, BOM, GLB download/upload. This is what the viewer (and later the Bevy client) talks to.
+- `viewer/` — minimal three.js browser viewer, no build step. Loads GLB by file/drag-drop, the sample fixture, or live from `scene-api`.
 - `workflows/` — workflow packs (M3.5).
 - `fixtures/`, `tests/` — sample GLBs and integration tests.
 - `docs/` — architecture documentation.
@@ -39,4 +41,55 @@ Next: M3 (workflow-grade authoring — first workflow pack), M3.5 (validate_scen
 ```
 cargo test -p scene-core
 cargo run -p scene-mcp   # stdio MCP server
+cargo run -p scene-api   # HTTP API on 127.0.0.1:8787 (sample scene seeded)
+cargo run -p scene-api --example write_fixture   # regenerate fixtures/sample.glb
+
+# viewer (serve the repo root so it can reach fixtures/ and the API):
+serve-directory -l -p 8000 .
+# then open http://localhost:8000/viewer/
+```
+
+The viewer's "Live" button connects to `scene-api`: it fetches `http://127.0.0.1:8787/api/scene.glb` and then subscribes to `GET /api/events` (SSE), refetching automatically on every scene change. So MCP-driven authoring shows up in the browser as it happens: run `scene-api` and the viewer, then run an MCP session with `SCENE_API_URL=http://127.0.0.1:8787/api/scene` (see `tests/demo_birdhouse.py` for a scripted example). `PUT /api/scene` replaces the server's scene with a GLB or serialised scene JSON; `scene-api` sends CORS headers so the cross-origin fetches work.
+
+## MCP setup
+
+### pi
+
+```bash
+pi mcp add scene-mcp \
+  --cwd /path/to/scene-mcp \
+  --env SCENE_API_URL=http://127.0.0.1:8787/api/scene \
+  -- cargo run -q -p scene-mcp
+pi mcp list   # should show: connected, 16 tools
+```
+
+This writes a user-level entry to `~/.pi/agent/mcp.json` (available in every
+pi session; the absolute `--cwd` points at this repo). `SCENE_API_URL` turns
+on the live push so MCP-driven changes show up in the viewer — it is
+harmless when `scene-api` isn't running (a stderr note per push attempt).
+Start a new pi session (or run `/reload`) after adding; tools are then
+available as `mcp__scene-mcp__<tool>`.
+
+Alternative: a project-level entry (`pi mcp add -l …`) lives in
+`.pi/mcp.json` in this repo and is used only once the project is trusted in
+pi.
+
+### Other MCP clients
+
+The entry is standard; for Claude Desktop, Claude Code, Cursor etc., add to
+the client's `mcpServers` config:
+
+```json
+{
+  "mcpServers": {
+    "scene-mcp": {
+      "command": "cargo",
+      "args": ["run", "-q", "-p", "scene-mcp"],
+      "cwd": "/path/to/scene-mcp",
+      "env": {
+        "SCENE_API_URL": "http://127.0.0.1:8787/api/scene"
+      }
+    }
+  }
+}
 ```

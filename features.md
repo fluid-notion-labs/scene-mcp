@@ -67,7 +67,40 @@ updated as features land; this file is not.
   `add_part_from_catalogue`. Australian sizes as defaults (2400×1200 sheets,
   90×45 MGP10).
 
+- [ ] 15. **`render_screenshot` — server-side render to PNG.** An MCP tool
+  that rasterises the current scene from a specified camera (or an
+  auto-framed default) and returns a PNG image, so agents can *see* what
+  they built without a browser. Software rasteriser over `scene-core` meshes
+  (wasm-compatible for the M5 Worker); no GPU/browser dependency.
+  Acceptance: tool returns valid PNG bytes (or base64 image content);
+  camera params (position/target/fov) or `auto_frame: true`; primitives and
+  imported meshes render with per-face shading; deterministic output for a
+  fixed scene + camera (golden test in `tests/`).
+
 - [ ] 11. **M5 — Cloudflare.** TypeScript Worker exposing remote MCP
   (Agents SDK / streamable HTTP), GLBs in R2, catalogue/node index in D1,
   core logic as wasm or a TS port (decide then), auth before anything is
   public.
+
+---
+
+Done out of cursor order (user request — viewer/API before the scale
+guard and M3; the cursor above still points at #5):
+
+- [x] 12. **Local HTTP API — `crates/scene-api`.** axum server, in-memory
+  scene, thin handlers over core ops (Cloudflare-portable split): `GET
+  /health`, `GET /api/tree`, `GET /api/bom`, `GET /api/scene.glb`,
+  `PUT|POST /api/scene` (GLB bytes or serialised Scene JSON, sniffed), CORS
+  on everything. Seeds the sample workbench; `SCENE_API_EMPTY=1` starts
+  empty, `SCENE_API_ADDR` overrides the bind address.
+- [x] 13. **Browser viewer — `viewer/`.** Minimal three.js (0.170, importmap,
+  no build step): GLB via file picker / drag-drop, sample fixture
+  (`fixtures/sample.glb`, regenerated with `cargo run -p scene-api --example
+  write_fixture`), or live from scene-api. Orbit + auto-frame; click shows
+  node name, `extras.scene_id`, `extras.part`.
+- [x] 14. **Live MCP→viewer sync.** With `SCENE_API_URL` set, every mutating
+  MCP tool call fire-and-forget PUTs the whole scene JSON to scene-api
+  (std-only HTTP, no client crate). scene-api bumps a version counter and
+  notifies SSE subscribers on `GET /api/events`; the viewer's Live mode
+  refetches the GLB per event. `tests/demo_birdhouse.py` scripts the full
+  loop: MCP authoring appears in the browser as it happens.

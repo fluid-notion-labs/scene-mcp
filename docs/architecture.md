@@ -24,13 +24,21 @@ in sync. Units are metres, Y-up (glTF convention).
                                │  scene-gltf  │─────────────────┘
                                │ GLB in/out   │
                                └──────────────┘
+                                      ▲ import/export (bytes)
+┌──────────┐  HTTP (JSON/GLB)  ┌──────┴───────┐
+│  viewer  │ ◄────────────────►│  scene-api   │  same ops on &Scene
+│ (three.js│  + later Bevy     │  (axum)      │
+│  browser)│      client       └──────────────┘
+└──────────┘
 ```
 
 Layering rule: `scene-core` has no I/O and no MCP types; it compiles for
 `wasm32-unknown-unknown` so a later Cloudflare Workers deployment can reuse
 the model crate (`rmcp` itself is not expected to run in Workers — the
 Worker would own transport). `scene-gltf` owns all glTF knowledge;
-`scene-mcp` owns transport and the tool surface.
+`scene-mcp` owns the MCP transport and tool surface; `scene-api` owns the
+HTTP transport for GUI clients. Both transport layers are thin façades over
+the same core operations.
 
 ## Data model (`scene-core`)
 
@@ -123,8 +131,56 @@ from serde+`schemars` param types), plus the tree as a resource:
 `scene_new`/`scene_open` accept arbitrary filesystem paths — fine for local
 stdio use, flagged for the M5 Cloudflare/auth milestone.
 
+**Live push.** When `SCENE_API_URL` is set (e.g.
+`http://127.0.0.1:8787/api/scene`), every mutating tool handler calls
+`push::scene()` after its core operation succeeds: the whole serialised
+`Scene` is PUT to the API server as JSON, so GUI clients track MCP-driven
+changes. Implemented std-only (hand-rolled HTTP/1.1 PUT, no client crate);
+fire-and-forget — push failures are logged to stderr and never fail the
+tool call. Read-only tools and the resource do not push.
+
 Tool handlers hold the `Scene` behind a `Mutex`; tools return both compact
 text (name#id, indented tree — greppable and cheap in LLM context) and JSON.
+
+## HTTP API (`scene-api`)
+
+Local axum server (default `127.0.0.1:8787`, `SCENE_API_ADDR` overrides) for
+gui clients — the three.js viewer now, a Bevy desktop client later. The
+scene lives in `Arc<RwLock<Scene>>`, seeded with the sample workbench
+(`sample::workbench()`) unless `SCENE_API_EMPTY=1`. Handlers are one-liners
+over core operations so the surface can move to a Cloudflare Worker
+unchanged.
+
+- `GET /health` — liveness.
+- `GET /api/tree` — `get_tree(None, None)` as JSON.
+- `GET /api/bom` — `bill_of_materials(None)` as JSON.
+- `GET /api/scene.glb` — current scene exported in memory
+  (`export_glb_bytes`), `model/gltf-binary`.
+- `PUT|POST /api/scene` — replace the scene. Body sniffed, not trusted:
+  `{` ⇒ serialised `Scene` JSON, anything else ⇒ GLB via
+  `import_glb_bytes`. Returns 204; bumps a version counter.
+- `GET /api/events` — server-sent events; one `changed` message per scene
+  replacement (`data: <version>`, initial value on connect). Clients
+  re-fetch `/api/scene.glb` on each event.
+
+CORS headers (`*`) on all responses so the viewer can be served from a
+different origin/port. No auth — same caveat as the MCP filesystem tools,
+resolved at M5.
+
+## Viewer (`viewer/`)
+
+Static three.js 0.170 page, ES module importmap from CDN, no build step or
+bundler. Loads a GLB three ways: file picker/drag-drop, the sample fixture
+(`fixtures/sample.glb`, regenerated with `cargo run -p scene-api --example
+write_fixture`), or live from scene-api: "Live" fetches `/api/scene.glb`
+and subscribes to `/api/events` (SSE), refetching the GLB on every scene
+change — so MCP-driven authoring appears in the browser as it happens.
+OrbitControls, hemisphere+directional light, grid, auto-framing camera on
+load. Clicking a mesh walks up the node chain and shows the first
+`userData` carrying glTF extras — node name, `scene_id`, `part` (part_id +
+notes). It is read-only and deliberately dumb: no scene-core logic in the
+browser; GLB is the only contract. A Bevy client is expected to replace it
+for serious interaction, hitting the same scene-api endpoints.
 
 ## Repository layout
 
@@ -132,6 +188,8 @@ text (name#id, indented tree — greppable and cheap in LLM context) and JSON.
 crates/scene-core/   arena tree, transforms, primitives, part info (no I/O)
 crates/scene-gltf/   GLB import/export, extras mapping
 crates/scene-mcp/    rmcp stdio server, tool handlers
+crates/scene-api/    local HTTP API (axum) for GUI clients; sample scene
+viewer/              minimal three.js browser viewer (no build step)
 workflows/           workflow packs (M3.5)
 fixtures/            sample GLBs incl. Blender-authored (M2 acceptance)
 tests/               integration tests
@@ -141,8 +199,10 @@ research/            design review
 ## Milestone status
 
 M0–M2 done (stdio server, core arena tree, GLB round trip incl. opaque
-Blender imports). Next: M3 (authoring-grade tooling, first workflow pack),
-M3.5 (`validate_scene`), M4 (parts catalogue), M5 (Cloudflare).
+Blender imports). Local HTTP API + browser viewer + live MCP→viewer sync
+also done (out of order, see `features.md` #12–#14). Next: M3
+(authoring-grade tooling, first workflow pack), M3.5 (`validate_scene`),
+M4 (parts catalogue), M5 (Cloudflare).
 
 The mesh generators (`MeshData`) guarantee one normal triple per position
 triple and CCW-from-outside winding on every triangle; both properties are
