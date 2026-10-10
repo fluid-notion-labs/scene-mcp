@@ -59,28 +59,35 @@ R2 = the data plane (videos, frame sets, results, logs)
      destroy the instance and mark the run failed. (cloudrust's idle
      alarm, minus the snapshot — GPU instances have no snapshot worth
      keeping; the artifacts are in R2.)
-- **IaC: Pulumi** (decided; see below).
+- **IaC: none — stay with cloudrust as-is** (decided; assessment below).
 
-## IaC choice: Pulumi (over Terraform, Terragrunt eliminated)
+## IaC: not needed; cloudrust's own code is the controller
+
+Decision: do not adopt an IaC tool. The cloudrust controller (Rust CLI
+and/or TS worker) calls the RunPod REST API directly for the one
+resource type we have — a pod — and owns the lifecycle itself
+(start → await → destroy). This was validated on the first run: the
+entire lifecycle is two REST calls plus SSH/R2 transfers.
+
+Assessment that led here (kept for the record):
 
 | | Terraform + community RunPod provider | Terragrunt | Pulumi |
 |---|---|---|---|
-| Language | HCL | HCL (wrapper) | TS/Go/Python — TS fits the cloudrust worker |
-| RunPod support | community provider (`jr0dd/terraform-provider-runpod`), pods OK, newer RunPod features lag | n/a (same provider) | no native provider; can bridge the TF provider or call the RunPod API directly as a dynamic provider |
-| Embedded in a controller | awkward (exec + parse plans) | more awkward (extra layer) | Automation API: define/destroy inline from the DO |
-| State | local file at our scale | adds remote-state boilerplate | Pulumi cloud or self-hosted backend (can sit in R2) |
+| Language | HCL | HCL (wrapper) | TS/Go/Python/.NET — **no official Rust SDK** |
+| RunPod support | community provider (`jr0dd/terraform-provider-runpod`), pods OK, newer RunPod features lag | n/a (same provider) | no native provider; would bridge the TF provider or wrap the REST API as a dynamic provider |
+| Embedded in a controller | awkward (exec + parse plans) | more awkward (extra layer) | clean for TS, not for Rust |
+| State | local file at our scale | adds remote-state boilerplate | Pulumi cloud or self-hosted backend |
 | One resource type | fine | pure overhead | fine |
-| Stack grows (pods + volumes + R2 + gate) | okay | okay | best — real code, loops, types |
 
 - **Terragrunt: eliminated.** It solves multi-environment/state-drudgery
   problems we don't have; it is a layer on Terraform, not an
   alternative.
-- **Pulumi** is the choice: the controller is TypeScript; Automation API
-  lets the session DO own the whole lifecycle (start → await → destroy)
-  in one language. Start with a dynamic provider wrapping the RunPod
-  REST API; bridge the community TF provider if more RunPod surface is
-  needed.
-- Terraform remains the fallback if IaC should stay out of code.
+- **Pulumi** was the leading candidate while the controller was assumed
+  to be TypeScript; with the controller in Rust (cloudrust as-is) it
+  would add a second-language tax for no gain over direct API calls.
+- **Terraform** would be the fallback if the stack ever grows past what
+  direct API calls manage comfortably (pods + volumes + buckets + gate
+  workers) — revisit then.
 
 ## Infra notes (learned setting up the first run)
 
