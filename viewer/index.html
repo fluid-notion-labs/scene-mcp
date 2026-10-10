@@ -48,7 +48,18 @@
     border-radius: 6px; padding: 8px; max-width: 340px; max-height: 70vh;
     overflow-y: auto; display: none;
   }
-  #pics h3 { font-size: 12px; font-weight: normal; color: #888; margin: 0 0 6px; }
+  #pics h3 { font-size: 12px; font-weight: normal; color: #888; margin: 0 0 6px;
+    display: flex; align-items: center; justify-content: space-between; }
+  #pics .del {
+    position: absolute; top: 2px; left: 2px; z-index: 2;
+    background: rgba(20,23,26,.75); border: none; color: #ccc; cursor: pointer;
+    font-size: 13px; padding: 2px 6px; border-radius: 4px;
+  }
+  #pics .del:hover { background: #3a2020; color: #ff6b6b; }
+  #pics .clear { background: #2b3037; border: 1px solid #444; color: #aaa;
+    font-size: 11px; padding: 2px 8px; border-radius: 4px; cursor: pointer; }
+  #pics .clear:hover { background: #3a2020; color: #ff6b6b; border-color: #553333; }
+  #pics .photo { position: relative; }
   #pics .photo { margin-bottom: 8px; }
   #pics img { display: block; max-width: 300px; max-height: 200px;
     border-radius: 4px; cursor: zoom-in; }
@@ -56,6 +67,14 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #pics .empty { color: #888; font-size: 12px; }
   #pics .progress { color: #aaa; font-size: 12px; }
+  #toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    z-index: 30; background: rgba(40, 44, 50, .95); color: #eee;
+    border: 1px solid #444; border-radius: 6px; padding: 8px 14px;
+    font-size: 13px; opacity: 0; transition: opacity .3s;
+    pointer-events: none;
+  }
+  #toast.show { opacity: 1; }
 </style>
 </head>
 <body>
@@ -71,7 +90,8 @@
 </div>
 <div id="status"></div>
 <div id="info"></div>
-<div id="pics"><h3>Reference photos</h3><div id="pics-list" class="empty">loading…</div></div>
+<div id="toast"></div>
+<div id="pics"><h3>Reference photos <button class="clear" id="btn-clear-pics">Clear all</button></h3><div id="pics-list" class="empty">loading…</div></div>
 <div id="drop">drop GLB to load</div>
 <canvas id="c"></canvas>
 <script type="importmap">

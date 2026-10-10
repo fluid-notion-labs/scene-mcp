@@ -114,6 +114,12 @@ impl PhotoStore {
         self.photos.retain(|p| p.id != id);
         self.photos.len() != before
     }
+
+    fn clear(&mut self) -> usize {
+        let n = self.photos.len();
+        self.photos.clear();
+        n
+    }
 }
 
 /// `data:image/png;base64,AAAA` → ("image/png", decoded bytes).
@@ -230,7 +236,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scene", put(put_scene).post(put_scene))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
-        .route("/api/photos", get(list_photos).post(post_photo))
+        .route(
+            "/api/photos",
+            get(list_photos).post(post_photo).delete(clear_photos),
+        )
         .route(
             "/api/photos/{id}",
             get(get_photo).delete(delete_photo).options(cors_ok),
@@ -410,10 +419,17 @@ async fn get_photo(State(state): State<AppState>, Path(id): Path<u32>) -> Respon
 
 async fn delete_photo(State(state): State<AppState>, Path(id): Path<u32>) -> Response {
     if state.photos.lock().expect("photo lock").delete(id) {
+        tracing::info!(photo_id = id, "photo deleted");
         StatusCode::NO_CONTENT.into_response()
     } else {
         (StatusCode::NOT_FOUND, format!("no photo id={id}")).into_response()
     }
+}
+
+async fn clear_photos(State(state): State<AppState>) -> Response {
+    let n = state.photos.lock().expect("photo lock").clear();
+    tracing::info!(count = n, "photos cleared");
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// Server-sent events: one message per scene change (`data: <version>`).

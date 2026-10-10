@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VERSION = "0.8-base-url"; // bump when main.js changes so stale tabs are obvious
+const VERSION = "0.10-photo-mgmt"; // bump when main.js changes so stale tabs are obvious
 
 // Log levels: error < warn < info < debug < trace, mirroring RUST_LOG.
 // Select with ?log=debug (per load) or localStorage.viewer_log (sticky);
@@ -79,6 +79,14 @@ document.getElementById("photo").addEventListener("change", (e) => {
   uploadPhotos(files);
 });
 
+function toast(msg, ms = 2600) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove("show"), ms);
+}
+
 // Upload images one by one (sequential, so failures are per-file and the
 // popup refreshes once at the end). Skips non-images silently.
 async function uploadPhotos(files) {
@@ -106,6 +114,7 @@ async function uploadPhotos(files) {
     }
   }
   log("info", `photos: ${ok}/${imgs.length} uploaded`);
+  toast(`${ok} photo${ok === 1 ? "" : "s"} uploaded`);
   refreshPhotoBadge();
   if (picsPopup.style.display === "block") showPics();
 }
@@ -138,16 +147,46 @@ async function showPics() {
       img.alt = p.name;
       img.title = `${p.name} — click to open full size`;
       img.onclick = () => window.open(img.src, "_blank");
+      const del = document.createElement("button");
+      del.className = "del";
+      del.textContent = "✕";
+      del.title = `Delete ${p.name}`;
+      del.onclick = async () => {
+        try {
+          const r = await fetch(photosUrl(`/api/photos/${p.id}`), { method: "DELETE" });
+          if (!r.ok) throw new Error(`${r.status}`);
+          log("info", `photo deleted: #${p.id} ${p.name}`);
+          toast("photo deleted");
+          refreshPhotoBadge();
+          showPics();
+        } catch (err) {
+          log("error", `photo delete failed: ${err.message}`);
+        }
+      };
       const cap = document.createElement("div");
       cap.className = "pname";
       cap.textContent = `#${p.id} ${p.name} (${Math.round(p.bytes / 1024)} KB)`;
-      div.append(img, cap);
+      div.append(del, img, cap);
       picsList.append(div);
     }
   } catch (e) {
     picsList.textContent = `failed to load: ${e.message}`;
   }
 }
+
+document.getElementById("btn-clear-pics").onclick = async () => {
+  if (!confirm("Delete all reference photos?")) return;
+  try {
+    const r = await fetch(photosUrl("/api/photos"), { method: "DELETE" });
+    if (!r.ok) throw new Error(`${r.status}`);
+    log("info", "all photos cleared");
+    toast("photos cleared");
+    refreshPhotoBadge();
+    showPics();
+  } catch (err) {
+    log("error", `clear photos failed: ${err.message}`);
+  }
+};
 
 document.getElementById("btn-pics").onclick = () => {
   if (picsPopup.style.display === "block") picsPopup.style.display = "none";
