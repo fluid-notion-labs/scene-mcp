@@ -149,12 +149,51 @@ wall (and its defaults would verify even fewer pairs here).
   feature queue #23 sidesteps all of this — adjacent frames chain
   densely. The queue already has the visloc-rs run + pose import items.
 
-## Next step
+## Next step: video pipeline (supersedes the pose-prior run)
 
-Try the 2048px run at fx≈1700 with `--initial-poses-file` carrying rough
-hand-placed poses for all 8 images (carport pair anchors the metric
-frame); if the mapper accepts them, the remaining images should register
-via PnP against seeded points. Failing that, the honest answer to the
-user is "these 8 photos are too sparse — send a walk-around video or 30+
-overlapping stills", which is exactly what #23's timelapse pipeline is
-for.
+The stills work is done as a diagnostic; no pose-prior attempt is
+planned. The fix is dense overlap, and it now exists:
+
+- **Input**: a Samsung hyperlapse walk-around video, pulled via adb
+  from the phone — `tmp/walkaround-20261010.mp4` (1920×1080@30, 8.03 s,
+  241 frames). Hyperlapse means adjacent frames are far apart in real
+  time, so sampling stays dense: stride 2.
+- **Frames**: `tmp/frames-walkaround/` — 121 JPGs (quality 90), exported
+  by `scene-frames export --stride 2` (feature #22, shipped on branch
+  `feat/scene-frames`). Blur scores looked healthy (top ~65k Laplacian
+  variance); no blur culling needed.
+- **Compute**: this dev box is CPU-only (see top of this document), so
+  the SfM run goes to a rented GPU.
+
+## Next step: RunPod GPU run
+
+Decision: RunPod over Lambda for this job — per-second billing,
+cheaper cards, true ephemerality (boot → run → terminate).
+
+Scope of the run:
+
+1. **Launch** a single-GPU pod, cheapest VRAM-sufficient card (a
+   4090-class community instance is fine; wgpu needs only a few GB).
+   SSH via RunPod's proxy; ephemeral key generated for the pod.
+2. **Setup** on the pod: rustup + build deps, shallow clone
+   `rsasaki0109/visloc-rs`, build the `unordered_sfm_demo` example with
+   `--features gpu` (wgpu on the card; the repo's `.cargo/config.toml`
+   AVX2 pin is fine on server CPUs). No ONNX/model downloads needed for
+   the SIFT+GPU path.
+3. **Upload** `tmp/frames-walkaround/` (~135 MB) via scp.
+4. **Run** `unordered_sfm_demo` with GPU flags over the 121 frames;
+   hyperlapse frame spacing is the open question — if stride 2
+   under-samples the motion, re-export at stride 1 and retry.
+5. **Download** the COLMAP-format output (cameras/images/points3D) and
+   any sparse cloud; feed #24 (pose import → viewer frusta).
+6. **Terminate** the pod. Expected cost: well under $1.
+
+Success criteria: ≥ 100 of 121 frames registered with poses; COLMAP
+output parses. Privacy note: house photos/video go to a RunPod
+community-cloud container — acceptable for this experiment, worth
+revisiting if this becomes a habit (a persistent dedicated box or
+on-prem GPU would be the alternative).
+
+If the GPU path fails to build or run, fall back to CPU on the pod
+(server CPUs have AVX2 and many cores — still far faster than this
+box).
