@@ -1,6 +1,7 @@
 //! scene-mcp — stdio MCP server exposing the scene authoring tool surface.
 //! Run via stdio: an MCP client spawns this binary.
 
+mod push;
 mod server;
 pub use server::SceneServer;
 

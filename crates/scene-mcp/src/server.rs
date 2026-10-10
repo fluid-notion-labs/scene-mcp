@@ -17,6 +17,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::push;
 use scene_core::{BomEntry, PartInfo, Primitive, Scene, SceneError, Transform, TreeNode};
 
 /// Params types — serde Deserialize + JsonSchema, so rmcp generates the
@@ -189,6 +190,7 @@ impl SceneServer {
         let mut st = self.state.lock().unwrap();
         st.scene = Scene::new();
         st.path = Some(PathBuf::from(&p.path));
+        push::scene(&st.scene);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "New scene created. Save path: {}. Use add_primitive / create_group to build it.",
             p.path
@@ -215,6 +217,7 @@ impl SceneServer {
         let mut st = self.state.lock().unwrap();
         st.scene = scene;
         st.path = Some(PathBuf::from(&p.path));
+        push::scene(&st.scene);
         let tree = tree_summary(&st.scene.get_tree(None, None).unwrap());
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Opened {}:\n{}", p.path, tree
@@ -277,6 +280,7 @@ impl SceneServer {
     ) -> Result<CallToolResult, McpError> {
         let mut st = self.state.lock().unwrap();
         let id = st.scene.add_group(&p.name, p.parent).map_err(err)?;
+        push::scene(&st.scene);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Created group '{}' id={}", p.name, id))]))
     }
 
@@ -308,6 +312,7 @@ impl SceneServer {
             .scene
             .add_primitive(&p.name, primitive, p.parent, transform)
             .map_err(err)?;
+        push::scene(&st.scene);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Added {} '{}' id={} ({})", p.kind, p.name, id,
             describe_position(&p.position),
@@ -331,6 +336,7 @@ impl SceneServer {
             t.scale = glam::Vec3::from_slice(v);
         }
         st.scene.set_transform(p.id, t.clone()).map_err(err)?;
+        push::scene(&st.scene);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Transform set on id={} (t={:?})", p.id, t.translation))]))
     }
 
@@ -338,6 +344,7 @@ impl SceneServer {
     fn rename(&self, Parameters(p): Parameters<RenameParams>) -> Result<CallToolResult, McpError> {
         let mut st = self.state.lock().unwrap();
         st.scene.rename(p.id, &p.name).map_err(err)?;
+        push::scene(&st.scene);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Renamed id={} to '{}'", p.id, p.name))]))
     }
 
@@ -345,6 +352,7 @@ impl SceneServer {
     fn reparent(&self, Parameters(p): Parameters<ReparentParams>) -> Result<CallToolResult, McpError> {
         let mut st = self.state.lock().unwrap();
         st.scene.reparent(p.id, p.parent).map_err(err)?;
+        push::scene(&st.scene);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Moved id={} under {}",
             p.id,
@@ -356,6 +364,7 @@ impl SceneServer {
     fn delete(&self, Parameters(p): Parameters<IdParams>) -> Result<CallToolResult, McpError> {
         let mut st = self.state.lock().unwrap();
         st.scene.delete(p.id).map_err(err)?;
+        push::scene(&st.scene);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Deleted id={}", p.id))]))
     }
 
@@ -383,6 +392,7 @@ impl SceneServer {
         };
         let mut st = self.state.lock().unwrap();
         st.scene.set_part_info(p.id, Some(part)).map_err(err)?;
+        push::scene(&st.scene);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Part '{}' set on id={}", p.part_id, p.id
         ))]))
@@ -446,6 +456,7 @@ impl SceneServer {
             insert_subtree(&imported.arena, child, &mut merged, target)?;
         }
         st.scene = merged;
+        push::scene(&st.scene);
         let tree = tree_summary(&st.scene.get_tree(None, None).unwrap());
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Imported {}:\n{}", p.path, tree
