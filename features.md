@@ -35,12 +35,12 @@ updated as features land; this file is not.
   regression test in `round_trip.rs` (cylinder POSITION/NORMAL counts match
   via `gltf::import`).
 
-- [ ] 5. **Parametric scale guard** ◀ HERE — dimensions are baked into vertices, so
-  node scale must stay identity for parametric nodes; `set_transform` happily
-  accepts scale on a box node today. Reject (or document loudly) scale on
-  parametric nodes. (review issue #4)
+- [x] 5. **Parametric scale guard.** `set_transform` and `add_primitive`
+  reject non-identity scale on parametric nodes
+  (`SceneError::ScaleOnParametric`, review issue #4); groups/imported are
+  unaffected.
 
-- [ ] 6. **M3 — authoring polish + first workflow pack.** Workflow pack format
+- [ ] 6. **M3 — authoring polish + first workflow pack.** ◀ HERE Workflow pack format
   (markdown + parameters + example tool calls, SKILL.md-style), expose packs as
   MCP prompts plus `list_workflows`/`get_workflow`, first pack "frame a stud
   wall", and a Blender-authored fixture in `fixtures/` proving the M2 importer

@@ -58,7 +58,20 @@ impl Scene {
         self.check_parent(parent)?;
         let mut node = Node::primitive(name, primitive);
         node.transform = transform.unwrap_or(Transform::IDENTITY);
-        Ok(self.arena.insert(node, parent))
+        let id = self.arena.insert(node, parent);
+        // Parametric meshes have dimensions baked in; reject scale before
+        // the caller ever sees the id.
+        if self
+            .arena
+            .get(id)
+            .and_then(|n| n.mesh.as_ref().map(|m| m.is_parametric()))
+            .unwrap_or(false)
+            && !is_unit_scale(&self.arena.get(id).unwrap().transform.scale)
+        {
+            self.arena.remove_subtree(id)?;
+            return Err(SceneError::ScaleOnParametric(id));
+        }
+        Ok(id)
     }
 
     pub fn get_node(&self, id: NodeId) -> Result<&Node, SceneError> {
@@ -71,6 +84,14 @@ impl Scene {
     }
 
     pub fn set_transform(&mut self, id: NodeId, transform: Transform) -> Result<(), SceneError> {
+        {
+            let node = self.arena.get(id).ok_or(SceneError::NotFound(id))?;
+            if node.mesh.as_ref().is_some_and(|m| m.is_parametric())
+                && !is_unit_scale(&transform.scale)
+            {
+                return Err(SceneError::ScaleOnParametric(id));
+            }
+        }
         self.arena.get_mut(id).ok_or(SceneError::NotFound(id))?.transform = transform;
         Ok(())
     }
@@ -193,6 +214,13 @@ impl Scene {
     }
 }
 
+/// Scale within epsilon of identity.
+fn is_unit_scale(scale: &glam::Vec3) -> bool {
+    (scale.x - 1.0).abs() < 1e-6
+        && (scale.y - 1.0).abs() < 1e-6
+        && (scale.z - 1.0).abs() < 1e-6
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +249,58 @@ mod tests {
             )
             .unwrap();
         (scene, wall)
+    }
+
+    #[test]
+    fn scale_rejected_on_parametric_nodes() {
+        let (mut scene, wall) = wall_scene();
+        let stud = scene.get_tree(None, None).unwrap().children[0].children[0].id;
+        let t = Transform {
+            scale: glam::Vec3::new(2.0, 1.0, 1.0),
+            ..Transform::IDENTITY
+        };
+        assert!(matches!(
+            scene.set_transform(stud, t.clone()),
+            Err(SceneError::ScaleOnParametric(_))
+        ));
+        // scale on a group node is fine
+        assert!(scene.set_transform(wall, t).is_ok());
+        // identity-ish scale on a parametric node is fine
+        let ident = Transform {
+            scale: glam::Vec3::new(1.0, 1.0, 1.0),
+            ..Transform::IDENTITY
+        };
+        assert!(scene.set_transform(stud, ident).is_ok());
+    }
+
+    #[test]
+    fn add_primitive_rejects_scale_parametric() {
+        let mut scene = Scene::new();
+        let t = Transform {
+            scale: glam::Vec3::new(1.0, 2.0, 1.0),
+            ..Transform::IDENTITY
+        };
+        assert!(matches!(
+            scene.add_primitive(
+                "Fat stud",
+                Primitive::Box { size: [0.045, 0.09, 2.4] },
+                None,
+                Some(t.clone()),
+            ),
+            Err(SceneError::ScaleOnParametric(_))
+        ));
+        // rolled back: arena back to root only
+        assert_eq!(scene.get_tree(None, None).unwrap().children.len(), 0);
+        // but scale on an imported node is allowed
+        let imported = scene
+            .add_primitive(
+                "Imported",
+                Primitive::Imported { mesh: mesh::MeshData::default() },
+                None,
+                Some(t),
+            )
+            .unwrap();
+        assert_eq!(scene.get_node(imported).unwrap().transform.scale.y, 2.0);
     }
 
     #[test]

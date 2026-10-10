@@ -34,6 +34,12 @@ impl Primitive {
         }
     }
 
+    /// True when dimensions are baked into the generated mesh, so node
+    /// scale must stay identity (scaling would double-apply).
+    pub fn is_parametric(&self) -> bool {
+        matches!(self, Primitive::Box { .. } | Primitive::Cylinder { .. } | Primitive::Plane { .. })
+    }
+
     /// Accepts "box" | "cylinder" | "plane" for the MCP tool surface.
     pub fn kind_name(&self) -> &'static str {
         match self {

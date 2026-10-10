@@ -13,6 +13,8 @@ pub enum SceneError {
     DeleteRoot,
     #[error("node {0} is not a parametric primitive")]
     NotPrimitive(NodeId),
+    #[error("node {0} is parametric (dimensions baked into the mesh); node scale must stay identity — resize via the primitive's dimensions instead")]
+    ScaleOnParametric(NodeId),
     #[error("unknown primitive kind '{0}' (expected box | cylinder | plane)")]
     UnknownKind(String),
     #[error("unknown part field '{0}'")]

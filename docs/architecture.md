@@ -53,8 +53,10 @@ the same core operations.
 - **`Primitive`** — `Box { size }`, `Cylinder { radius, height, segments }`
   (default 32), `Plane { width, depth }`, or `Imported { mesh }` for
   foreign geometry, which is preserved verbatim but not editable in v0.
-  Dimensions are baked into vertices by `Primitive::mesh()`; node scale is
-  expected to stay identity for parametric nodes.
+  Dimensions are baked into vertices by `Primitive::mesh()`; `set_transform`
+  and `add_primitive` **reject** non-identity scale on parametric nodes
+  (`SceneError::ScaleOnParametric`) — resize via the primitive's dimensions
+  instead. Scale is allowed on group and imported nodes.
 - **`PartInfo`** — `part_id` (stable identity), optional `category`, `sku`,
   `supplier`, `nominal_dimensions` (l/w/h in metres, as-sold size), `unit`
   ("each", "lm", "m2", "sheet"), `quantity` (per-node count for the BOM),
@@ -82,8 +84,10 @@ Caveats (deliberate trade-offs, see the review):
 
 ### Operations
 
-`Scene` exposes checked operations: `add_group`, `add_primitive`, `rename`,
-`set_transform`, `set_part_info`, `reparent` (cycle-checked — the target may
+`Scene` exposes checked operations: `add_group`, `add_primitive` (also
+rejects scale on parametric primitives, rolling the node back), `rename`,
+`set_transform` (rejects scale on parametric nodes), `set_part_info`,
+`reparent` (cycle-checked — the target may
 not be inside the moved subtree, covering self-reparent), `remove_subtree`,
 `get_tree` (recursive `TreeNode` summaries), and `bill_of_materials`
 (aggregates `PartInfo` over a subtree by `part_id`, summing quantities,
