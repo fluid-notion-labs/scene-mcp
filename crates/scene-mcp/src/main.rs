@@ -6,7 +6,9 @@
 //! Output goes to **stderr only**: stdout is the MCP protocol channel.
 //! Unset RUST_LOG defaults to `info`.
 
+mod http;
 mod logs;
+mod photos;
 mod push;
 mod server;
 pub use server::SceneServer;

@@ -115,3 +115,12 @@ guard and M3; the cursor above still points at #5):
   serves `viewer/` and `fixtures/` itself (tower-http ServeDir, source-
   tree fallback), so the usual loop needs no separate static server
   (`serve-directory` becomes the fallback).
+- [x] 17. **Reference photos (`get_viewer_photos` / `get_viewer_photo`).**
+  The viewer's 📷 Picture button uploads an image to scene-api `POST
+  /api/photos` (data URL, decoded server-side; in-memory, 12 photos / 8
+  MiB each); Pictures button opens a popup list with thumbnails (click =
+  full size). scene-mcp tools: `get_viewer_photos` lists metadata,
+  `get_viewer_photo {id}` returns the image as MCP image content — the
+  agent can see the user's reference photos for camera-angle guesstimation
+  and scene matching. Shared std-only HTTP helpers moved to `http.rs`
+  (api_base, GET text/bytes); `tests/demo_photos.py` verifies the chain.

@@ -17,7 +17,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{logs, push};
+use crate::{logs, photos, push};
 use scene_core::{BomEntry, PartInfo, Primitive, Scene, SceneError, Transform, TreeNode};
 
 /// Params types — serde Deserialize + JsonSchema, so rmcp generates the
@@ -27,6 +27,12 @@ use scene_core::{BomEntry, PartInfo, Primitive, Scene, SceneError, Transform, Tr
 pub struct ViewerLogsParams {
     /// Return at most this many of the most recent entries (default: all).
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PhotoParams {
+    /// Photo id, as listed by get_viewer_photos.
+    pub id: u32,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -477,6 +483,23 @@ impl SceneServer {
     ) -> Result<CallToolResult, McpError> {
         let text = logs::render(p.limit.map(|n| n as usize));
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    #[tool(description = "List the reference photos the user uploaded in the viewer (\u{1f4f7} Picture button). Use get_viewer_photo to view one. Photos are the user's reference images of the real-world scene being recreated.")]
+    fn get_viewer_photos(&self) -> Result<CallToolResult, McpError> {
+        Ok(CallToolResult::success(vec![ContentBlock::text(photos::list())]))
+    }
+
+    #[tool(description = "View one reference photo uploaded in the viewer. Use get_viewer_photos first to list available photos and their ids. Returns the image itself, so you can actually see what the user photographed.")]
+    fn get_viewer_photo(
+        &self,
+        Parameters(p): Parameters<PhotoParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let (data, mime) = photos::fetch(p.id)
+            .map_err(|e| tool_err(ErrorCode::INVALID_PARAMS, e))?;
+        Ok(CallToolResult::success(vec![ContentBlock::Image(
+            rmcp::model::ImageContent::new(data, mime),
+        )]))
     }
 }
 

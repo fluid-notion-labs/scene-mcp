@@ -6,12 +6,12 @@
 //! known (from `SCENE_API_BASE`, or derived from `SCENE_API_URL` by
 //! stripping its `/api/scene` suffix); otherwise the poller stays idle.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
+
+use crate::http::{api_base, http_get_text};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const BUFFER_CAP: usize = 500;
@@ -32,22 +32,6 @@ struct LogsResponse {
 fn buffer() -> &'static Mutex<Vec<Entry>> {
     static BUFFER: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
     BUFFER.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// Base URL of scene-api, e.g. `http://127.0.0.1:8787`. `None` = polling
-/// disabled (no env vars set).
-fn api_base() -> Option<String> {
-    if let Ok(base) = std::env::var("SCENE_API_BASE") {
-        let base = base.trim().trim_end_matches('/').to_string();
-        if !base.is_empty() {
-            return Some(base);
-        }
-    }
-    // Derive from SCENE_API_URL (…/api/scene → its prefix).
-    std::env::var("SCENE_API_URL").ok().and_then(|url| {
-        let url = url.trim().to_string();
-        url.strip_suffix("/api/scene").map(|s| s.trim_end_matches('/').to_string())
-    })
 }
 
 /// Start the background poller once. Idempotent; the thread lives for
@@ -99,51 +83,10 @@ fn poll_loop() {
 }
 
 fn fetch_after(base: &str, after: u64) -> Result<Vec<Entry>, String> {
-    let body = http_get(&format!("{base}/api/log?after={after}"))?;
+    let body = http_get_text(&format!("{base}/api/log?after={after}"))?;
     let resp: LogsResponse =
         serde_json::from_str(&body).map_err(|e| format!("parse: {e}"))?;
     Ok(resp.entries)
-}
-
-/// Minimal std-only HTTP/1.1 GET (same approach as push.rs's PUT — no
-/// HTTP client dependency).
-fn http_get(url: &str) -> Result<String, String> {
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| "only http:// urls supported".to_string())?;
-    let (hostport, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().map_err(|e| e.to_string())?),
-        None => (hostport, 80),
-    };
-    let mut stream =
-        TcpStream::connect((host, port)).map_err(|e| format!("connect: {e}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
-    let head = format!(
-        "GET {path} HTTP/1.1\r\nHost: {hostport}\r\nAccept: application/json\r\n\
-         Connection: close\r\n\r\n"
-    );
-    stream.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
-    let mut resp = Vec::new();
-    stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&resp);
-    let status = text
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("0")
-        .to_string();
-    if !status.starts_with('2') {
-        return Err(format!("bad response: HTTP {status}"));
-    }
-    let body = text
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b.to_string())
-        .unwrap_or_default();
-    Ok(body)
 }
 
 /// Render buffered entries for the `get_viewer_logs` tool: one line per

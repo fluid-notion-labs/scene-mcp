@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VERSION = "0.5-logs"; // bump when main.js changes so stale tabs are obvious
+const VERSION = "0.6-photos"; // bump when main.js changes so stale tabs are obvious
 
 // Log levels: error < warn < info < debug < trace, mirroring RUST_LOG.
 // Select with ?log=debug (per load) or localStorage.viewer_log (sticky);
@@ -51,7 +51,89 @@ function flushLogs() {
     body: JSON.stringify({ entries: batch }),
   }).catch((e) => console.debug(`[viewer] log relay failed: ${e.message}`));
 }
+// --- reference photos -----------------------------------------------------
+// "📷 Picture" uploads an image to scene-api (/api/photos); the agent can
+// view it via the get_viewer_photo MCP tool. "Pictures" toggles a popup
+// listing the uploaded photos.
+const picsPopup = document.getElementById("pics");
+const picsList = document.getElementById("pics-list");
+
+const photosUrl = (path) => `${apiBase() || location.origin}${path}`;
+
+function refreshPhotoBadge() {
+  fetch(photosUrl("/api/photos"))
+    .then((r) => r.json())
+    .then((j) => {
+      const n = j.photos.length;
+      document.getElementById("btn-pics").textContent =
+        n ? `Pictures (${n})` : "Pictures";
+    })
+    .catch(() => {});
+}
+
+document.getElementById("photo").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = "";
+  try {
+    const dataUrl = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = () => rej(fr.error);
+      fr.readAsDataURL(file);
+    });
+    const r = await fetch(photosUrl("/api/photos"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: file.name, data_url: dataUrl }),
+    });
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+    log("info", `photo uploaded: ${file.name} (${Math.round(file.size / 1024)} KB)`);
+    refreshPhotoBadge();
+    if (picsPopup.style.display === "block") showPics();
+  } catch (err) {
+    log("error", `photo upload failed: ${err.message}`);
+  }
+});
+
+async function showPics() {
+  picsList.className = "empty";
+  picsList.textContent = "loading…";
+  picsPopup.style.display = "block";
+  try {
+    const j = await (await fetch(photosUrl("/api/photos"))).json();
+    if (!j.photos.length) {
+      picsList.textContent = "no photos uploaded yet";
+      return;
+    }
+    picsList.className = "";
+    picsList.innerHTML = "";
+    for (const p of j.photos) {
+      const div = document.createElement("div");
+      div.className = "photo";
+      const img = document.createElement("img");
+      img.src = photosUrl(`/api/photos/${p.id}`);
+      img.alt = p.name;
+      img.title = `${p.name} — click to open full size`;
+      img.onclick = () => window.open(img.src, "_blank");
+      const cap = document.createElement("div");
+      cap.className = "pname";
+      cap.textContent = `#${p.id} ${p.name} (${Math.round(p.bytes / 1024)} KB)`;
+      div.append(img, cap);
+      picsList.append(div);
+    }
+  } catch (e) {
+    picsList.textContent = `failed to load: ${e.message}`;
+  }
+}
+
+document.getElementById("btn-pics").onclick = () => {
+  if (picsPopup.style.display === "block") picsPopup.style.display = "none";
+  else showPics();
+};
+
 log("info", `viewer ${VERSION} started (log level ${logLevel})`);
+refreshPhotoBadge();
 
 const statusEl = document.getElementById("status");
 const infoEl = document.getElementById("info");

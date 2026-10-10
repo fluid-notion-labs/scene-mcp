@@ -42,6 +42,19 @@
     align-items: center; justify-content: center;
     font-size: 18px; pointer-events: none;
   }
+  #pics {
+    position: fixed; top: 44px; left: 8px; z-index: 15;
+    background: rgba(20, 23, 26, .95); border: 1px solid #333;
+    border-radius: 6px; padding: 8px; max-width: 340px; max-height: 70vh;
+    overflow-y: auto; display: none;
+  }
+  #pics h3 { font-size: 12px; font-weight: normal; color: #888; margin: 0 0 6px; }
+  #pics .photo { margin-bottom: 8px; }
+  #pics img { display: block; max-width: 300px; max-height: 200px;
+    border-radius: 4px; cursor: zoom-in; }
+  #pics .pname { font-size: 11px; color: #999; margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pics .empty { color: #888; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -50,11 +63,14 @@
   <button id="btn-sample">Sample</button>
   <button id="btn-live">Live</button>
   <button id="btn-refresh" title="Re-fetch from API server" style="display:none">↻</button>
+  <label class="file" title="Upload a reference photo">📷 Picture <input id="photo" type="file" accept="image/*" hidden></label>
+  <button id="btn-pics" title="Uploaded reference photos">Pictures</button>
   <input id="api-url" value="http://127.0.0.1:8787" title="scene-api base URL">
   <span style="color:#666">drag &amp; drop a .glb anywhere</span>
 </div>
 <div id="status"></div>
 <div id="info"></div>
+<div id="pics"><h3>Reference photos</h3><div id="pics-list" class="empty">loading…</div></div>
 <div id="drop">drop GLB to load</div>
 <canvas id="c"></canvas>
 <script type="importmap">

@@ -49,7 +49,9 @@ use those for scene authoring instead of hand-rolled JSON-RPC scripts.
   in `features.md`, recent commits) and get up to speed on where things
   stand. Read-only; no commit. When the scene-mcp MCP tools are
   available in the session, also call `get_viewer_logs` to check what
-  the browser viewer has been reporting.
+  the browser viewer has been reporting and `get_viewer_photos` to see
+  if the user uploaded reference photos (then `get_viewer_photo` to
+  view one).
 - Always commit after finishing a logical unit of work (coding,
   documentation, etc).
 

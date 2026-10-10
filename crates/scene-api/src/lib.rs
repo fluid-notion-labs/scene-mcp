@@ -8,8 +8,9 @@ pub mod sample;
 
 use std::sync::RwLock;
 
+use base64::Engine as _;
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -32,6 +33,7 @@ pub struct AppState {
     scene: Arc<RwLock<Scene>>,
     version: Arc<tokio::sync::watch::Sender<u64>>,
     logs: Arc<Mutex<LogBuffer>>,
+    photos: Arc<Mutex<PhotoStore>>,
 }
 
 /// Ring buffer of browser-viewer log entries. The viewer POSTs its
@@ -51,6 +53,83 @@ impl Default for LogBuffer {
 }
 
 const LOG_BUFFER_CAP: usize = 1000;
+
+/// Reference photos uploaded from the viewer ("Add Picture" button).
+/// In-memory, capped; the agent reads them through scene-mcp's
+/// get_viewer_photos / get_viewer_photo tools.
+#[derive(Default)]
+struct PhotoStore {
+    photos: Vec<Photo>,
+    next_id: u32,
+}
+
+const PHOTO_CAP: usize = 12;
+
+#[derive(Clone)]
+struct Photo {
+    id: u32,
+    name: String,
+    mime: String,
+    ts_ms: u64,
+    data: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct PhotoPost {
+    name: String,
+    /// A data URL: `data:image/png;base64,...`
+    data_url: String,
+}
+
+impl PhotoStore {
+    fn add(&mut self, post: PhotoPost) -> Result<u32, String> {
+        let (mime, data) = parse_data_url(&post.data_url)?;
+        if data.len() > 8 * 1024 * 1024 {
+            return Err(format!("photo too large: {} bytes (max 8 MiB)", data.len()));
+        }
+        if self.photos.len() >= PHOTO_CAP {
+            self.photos.remove(0); // drop the oldest
+        }
+        self.next_id += 1; // ids start at 1 (poll cursor convention)
+        let id = self.next_id;
+        self.photos.push(Photo {
+            id,
+            name: post.name,
+            mime,
+            ts_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            data,
+        });
+        Ok(id)
+    }
+
+    fn get(&self, id: u32) -> Option<&Photo> {
+        self.photos.iter().find(|p| p.id == id)
+    }
+
+    fn delete(&mut self, id: u32) -> bool {
+        let before = self.photos.len();
+        self.photos.retain(|p| p.id != id);
+        self.photos.len() != before
+    }
+}
+
+/// `data:image/png;base64,AAAA` → ("image/png", decoded bytes).
+fn parse_data_url(url: &str) -> Result<(String, Vec<u8>), String> {
+    let rest = url
+        .strip_prefix("data:")
+        .ok_or_else(|| "not a data URL".to_string())?;
+    let (meta, encoded) = rest
+        .split_once(";base64,")
+        .ok_or_else(|| "data URL missing ;base64, marker".to_string())?;
+    let mime = meta.split(';').next().unwrap_or("application/octet-stream").to_string();
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|e| format!("bad base64: {e}"))?;
+    Ok((mime, data))
+}
 
 #[derive(Serialize, Clone)]
 struct Entry {
@@ -103,6 +182,7 @@ impl Default for AppState {
             scene: Default::default(),
             version: Arc::new(version),
             logs: Default::default(),
+            photos: Default::default(),
         }
     }
 }
@@ -116,6 +196,7 @@ impl AppState {
                 tx
             }),
             logs: Default::default(),
+            photos: Default::default(),
         }
     }
 }
@@ -145,6 +226,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scene", put(put_scene).post(put_scene))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
+        .route("/api/photos", get(list_photos).post(post_photo))
+        .route(
+            "/api/photos/{id}",
+            get(get_photo).delete(delete_photo).options(cors_ok),
+        )
+        .route("/api/log", options(cors_ok))
+        .route("/api/photos", options(cors_ok))
         .route("/api/scene", options(cors_ok))
         .nest_service("/viewer", static_dir("viewer"))
         .nest_service("/fixtures", static_dir("fixtures"))
@@ -247,6 +335,76 @@ async fn get_logs(State(state): State<AppState>, axum::extract::Query(q): axum::
     let entries = state.logs.lock().expect("log lock").after(q.after.unwrap_or(0));
     tracing::trace!(count = entries.len(), "serving viewer logs");
     axum::Json(serde_json::json!({ "entries": entries })).into_response()
+}
+
+/// Photos uploaded from the viewer.
+async fn post_photo(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let post: PhotoPost = match serde_json::from_slice(&body) {
+        Ok(post) => post,
+        Err(e) => return bad_request(e),
+    };
+    let name = post.name.clone();
+    match state.photos.lock().expect("photo lock").add(post) {
+        Ok(id) => {
+            tracing::debug!(photo_id = id, %name, "photo uploaded");
+            StatusCode::CREATED.into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Serialize)]
+struct PhotoMeta {
+    id: u32,
+    name: String,
+    mime: String,
+    bytes: usize,
+    ts_ms: u64,
+}
+
+async fn list_photos(State(state): State<AppState>) -> Response {
+    let metas: Vec<PhotoMeta> = state
+        .photos
+        .lock()
+        .expect("photo lock")
+        .photos
+        .iter()
+        .map(|p| PhotoMeta {
+            id: p.id,
+            name: p.name.clone(),
+            mime: p.mime.clone(),
+            bytes: p.data.len(),
+            ts_ms: p.ts_ms,
+        })
+        .collect();
+    axum::Json(serde_json::json!({ "photos": metas })).into_response()
+}
+
+async fn get_photo(State(state): State<AppState>, Path(id): Path<u32>) -> Response {
+    let photo = state.photos.lock().expect("photo lock").get(id).cloned();
+    match photo {
+        Some(p) => (
+            [
+                (header::CONTENT_TYPE, p.mime),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            p.data,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, format!("no photo id={id}")).into_response(),
+    }
+}
+
+async fn delete_photo(State(state): State<AppState>, Path(id): Path<u32>) -> Response {
+    if state.photos.lock().expect("photo lock").delete(id) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (StatusCode::NOT_FOUND, format!("no photo id={id}")).into_response()
+    }
 }
 
 /// Server-sent events: one message per scene change (`data: <version>`).

@@ -53,6 +53,8 @@ The viewer's "Live" button connects to `scene-api`: it fetches `http://127.0.0.1
 
 The viewer also **relays its console logs to `scene-api`** (`POST /api/log`, batched): `scene-mcp` polls them once per second and a `get_viewer_logs` MCP tool returns them, so the agent can debug the viewer through the MCP server without a browser. Call `get_viewer_logs` in an MCP session to read the viewer's console (SSE status, GLB loads, errors).
 
+**Reference photos.** The viewer's 📷 Picture button uploads an image to `POST /api/photos`; the Pictures button shows a popup list of what's uploaded (thumbnails, click to open full size). The agent reads them via MCP: `get_viewer_photos` lists them, `get_viewer_photo {id}` returns the actual image as image content — so the agent can see what the user photographed and build the scene to match. Photos are in-memory, capped at 12 / 8 MiB each.
+
 ## Debugging the live sync
 
 Server logs use standard `RUST_LOG` semantics (tracing `EnvFilter`): unset
@@ -89,7 +91,7 @@ pi mcp add scene-mcp \
   --cwd /path/to/scene-mcp \
   --env SCENE_API_URL=http://127.0.0.1:8787/api/scene \
   -- cargo run -q -p scene-mcp
-pi mcp list   # should show: connected, 17 tools
+pi mcp list   # should show: connected, 19 tools
 ```
 
 This writes a user-level entry to `~/.pi/agent/mcp.json` (available in every

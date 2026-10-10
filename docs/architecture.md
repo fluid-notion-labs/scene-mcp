@@ -174,6 +174,13 @@ unchanged.
   buffer.
 - `GET /api/log?after=N` — buffered entries with id > N; the poll cursor
   scene-mcp uses.
+- `POST /api/photos` — upload a reference photo (`{name, data_url}`);
+  in-memory store, capped 12 photos / 8 MiB each, ids from 1, oldest
+  dropped first.
+- `GET /api/photos` — photo metadata (id, name, mime, bytes, ts).
+- `GET /api/photos/{id}` — raw image bytes with stored mime; the viewer's
+  popup thumbnails and `get_viewer_photo` both use it.
+- `DELETE /api/photos/{id}` — remove one photo.
 - Static: `/viewer/` and `/fixtures/` served from the repo directories
   (relative paths with a source-tree fallback, so `cargo run` works from
   anywhere); `/` redirects to `/viewer/`. The viewer is therefore normally
@@ -199,7 +206,11 @@ load. Clicking a mesh walks up the node chain and shows the first
 notes). Console logging follows a level ladder (`?log=` / `localStorage`,
 default `info`); every entry that passes the filter is also batched-POSTed
 to `/api/log` every 500ms so agents can read the browser console through
-scene-mcp's `get_viewer_logs`. It is read-only and deliberately dumb: no
+scene-mcp's `get_viewer_logs`. The 📷 Picture button uploads a reference
+photo to `/api/photos` (as a data URL); the Pictures button toggles a
+popup listing uploaded photos (thumbnails from `/api/photos/{id}`, click
+opens full size) — these are the images the agent reads via
+`get_viewer_photo`. It is read-only and deliberately dumb: no
 scene-core logic in the browser; GLB is the only contract. A Bevy client
 is expected to replace it for serious interaction, hitting the same
 scene-api endpoints.
