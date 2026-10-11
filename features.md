@@ -51,7 +51,7 @@ updated as features land; this file is not.
   families). Acceptance: material survives GLB round trip; BOM groups by
   part_id as before and surfaces the material when consistent.
 
-- [ ] 21. **Spatial features (semantic planes on parts).** ◀ HERE
+- [ ] 21. **Spatial features (semantic planes on parts).**
   `SpatialFeature { id, role, plane rect in local space, meta }` on
   `PartInfo` (`features` field, same extras blob); role vocabulary:
   fix/attach/bear/support/seal/align/service (docs/materials.md §1); framing
@@ -60,8 +60,27 @@ updated as features land; this file is not.
   features as translucent role-coloured plane overlays with a toggle.
   Acceptance: features survive GLB round trip; visible in viewer.
 
-- [ ] 6. **M3 — authoring polish + first workflow pack.** Workflow pack format
-
+- [ ] 25. **Text labels on parts (diagram nodes).** ◀ HERE
+  Diagramming pass: planes/rectangles as boxes with text. Add `label`
+  (string) to part info / primitive params; `scene-gltf` exports it in
+  extras; viewer renders it as a canvas-texture decal on the part's face
+  (camera-facing or laid on the plane, whichever reads better).
+  Acceptance: `add_primitive {type: plane, label: "cx"}` shows readable
+  text in the viewer; label survives GLB round trip.
+- [ ] 26. **Edges / arrows between parts.** Connect diagram nodes:
+  parametric `edge` primitive (thin bar + arrowhead cone) from node A
+  to node B (explicit endpoints or auto between node origins),
+  rendered as line + arrowhead in the viewer. Acceptance: an edge
+  between two labeled planes reads as an arrow in the viewer; survives
+  GLB round trip.
+- [ ] 27. **Diagram document format + Mermaid ingest.** Define a diagram
+  doc format (JSON: nodes, edges, groups, styles — Mermaid-flavored but
+  standalone) and an MCP tool `build_diagram {doc}` that also accepts
+  Mermaid flowchart text, laying out groups as planes, nodes as labeled
+  rectangles, edges as arrows. First real use: the contextual
+  architecture (services, binaries, formats — see
+  `research/context/architecture.md`). Acceptance: a Mermaid flowchart
+  or JSON doc produces a readable diagram scene end to end.
 - [ ] 6. **M3 — authoring polish + first workflow pack.** Workflow pack format
   (markdown + parameters + example tool calls, SKILL.md-style), expose packs as
   MCP prompts plus `list_workflows`/`get_workflow`, first pack "frame a stud
@@ -161,7 +180,9 @@ guard and M3; the cursor above still points at #5):
 ## Timelapse → SfM pipeline (photo-based 3D recon; appended 2026-10-10,
 user-approved scope discussion)
 
-- [ ] 22. **Frame grabber crate (`crates/scene-frames`).** Open a video
+- [ ] 22. **Frame grabber crate (`crates/scene-frames`).** *Deferred
+  2026-10-11 — SfM path paused; work lives (complete) on `feat/scene-frames`,
+  pushed.* Open a video
   once; `get_frame(i)` returns the decoded frame from an in-memory LRU
   of the current index's neighborhood (on miss: seek to nearest
   preceding keyframe, decode forward to `i`, backfill ±N frames around
@@ -170,7 +191,9 @@ user-approved scope discussion)
   and bulk export of the selected set as JPG frames for SfM. Local
   tool, no GPU. Acceptance: get_frame(i) serves sequential steps from
   cache and random-access steps correctly; the selected set exports.
-- [ ] 23. **SfM provider API (`crates/scene-sfm`) + backends.** A
+- [ ] 23. **SfM provider API (`crates/scene-sfm`) + backends.** *Deferred
+  2026-10-11 — same pause; partial work on `feat/scene-frames` (COLMAP
+  backend), pushed.* A
   backend-neutral `SfmProvider` trait (`reconstruct`, `localize`,
   `probe`; see `docs/sfm-providers.md`) with one backend per option:
   `visloc` (primary, in-process/own CLI), `glomap` (speed, via a colmap
@@ -179,7 +202,8 @@ user-approved scope discussion)
   format is the interchange; default order visloc → glomap → colmap →
   hloc. Acceptance: `reconstruct` on a frame set produces camera poses
   + sparse point cloud from at least the visloc backend.
-- [ ] 24. **Pose import into the scene.** Parse the COLMAP-format SfM
+- [ ] 24. **Pose import into the scene.** *Deferred 2026-10-11 — SfM
+  path paused.* Parse the COLMAP-format SfM
   output (images.bin/cameras.bin/points3D.bin) and register each
   registered frame as a photo camera with its *real* recovered pose,
   reusing the #19 viewer frusta rendering; optionally import the
