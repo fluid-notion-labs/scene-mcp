@@ -229,6 +229,17 @@ user-approved scope discussion)
   2–4 photo run produces a GLB with reported scale; imported via
   `import_glb` + `set_transform` it shows in the viewer at the right
   size.
+- [ ] 31. **Image prep pipeline (detect → remove → crop).** *Planned
+  2026-10-11, a bit down the road — see `docs/image-prep.md` for the
+  tiered plan (Tier 0: Workers AI moondream detection + local
+  IOPaint/LaMa removal + ImageMagick crop; Tier 1: LaMa on Cloudflare
+  Containers; Tier 2: Grounded-SAM on RunPod GPU).* Motivation: the
+  first Meshy multi-image run reconstructed the foreground clutter
+  (bikes, ladder, fence) along with the building; generators need clean
+  whole-subject inputs. `scene-gen prep <images> --prompt ... --remove ...`
+  as a filter in front of `GenInput`. Acceptance: clutter-free crops of
+  the building produced automatically from the walkaround frames, and a
+  Meshy run on them shows visibly less clutter.
 - [x] 30. **Viewer scene tree + settings accordion.** Shipped: hierarchical
   outliner panel (bottom-left, shown by default) built from the loaded
   GLB — expandable groups, part labels, click selects the node in 3D
