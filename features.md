@@ -181,7 +181,7 @@ user-approved scope discussion)
   `ColmapProvider` (CLI subprocess: feature_extractor → matcher →
   mapper, picks the largest sub-model), CLI `scene-sfm
   probe|reconstruct|show`. Pending: visloc backend (acceptance target),
-  glomap, hloc, `localize` on any backend. ◀ HERE
+  glomap, hloc, `localize` on any backend.
   backend-neutral `SfmProvider` trait (`reconstruct`, `localize`,
   `probe`; see `docs/sfm-providers.md`) with one backend per option:
   `visloc` (primary, in-process/own CLI), `glomap` (speed, via a colmap
@@ -190,6 +190,21 @@ user-approved scope discussion)
   format is the interchange; default order visloc → glomap → colmap →
   hloc. Acceptance: `reconstruct` on a frame set produces camera poses
   + sparse point cloud from at least the visloc backend.
+- [ ] 25. **Generative massing backends (`crates/scene-gen`).** *Pivot
+  2026-10-11 — instead of RunPod GPU jobs, send selected frames to hosted
+  generative APIs and get a textured massing GLB back; RunPod/self-hosted
+  (Hunyuan/TRELLIS) becomes just another backend later.* ◀ HERE
+  `GenProvider` trait (`probe`, `massing`), backends: `TripoProvider`
+  (V3 REST: /v3/files upload → multiview-to-model 4-slot
+  [front,left,back,right] or image-to-model → poll → download pbr GLB)
+  and `MeshyProvider` (REST, inline base64 data-URIs, multi-image 1–4).
+  Scale from a known measurement, not the generator: parse GLB POSITION
+  accessor bounds, report dims + suggested non-uniform scale for a
+  footprint (e.g. building 10×12). CLI `scene-gen probe|massing|single`,
+  keys from env/.env (TRIPO_API_KEY, MESHY_API_KEY). Acceptance: a real
+  2–4 photo run produces a GLB with reported scale; imported via
+  `import_glb` + `set_transform` it shows in the viewer at the right
+  size.
 - [ ] 24. **Pose import into the scene.** Parse the COLMAP-format SfM
   output (images.bin/cameras.bin/points3D.bin) and register each
   registered frame as a photo camera with its *real* recovered pose,

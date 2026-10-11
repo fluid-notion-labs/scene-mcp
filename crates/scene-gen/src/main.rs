@@ -1,0 +1,238 @@
+//! scene-gen CLI — generate a textured massing GLB from a few photos of a
+//! real object/building, via hosted generative APIs.
+//!
+//! Usage:
+//!   scene-gen probe [--backend tripo|meshy]
+//!   scene-gen massing <front> [<view2>...] [--backend B] [--out FILE]
+//!                     [--model-version V] [--no-texture]
+//!                     [--texture-quality standard|detailed|extreme]
+//!                     [--footprint WxD] [--api-key KEY]
+//!   scene-gen single <image> [same options as massing]
+//!
+//! `massing` uses 2-4 views (semantic order [front, left, back, right];
+//! extra views beyond 4 are rejected). `single` is the 1-image path.
+//! `--footprint 10x12` reports the scale factors to apply after import so
+//! the model matches the real-world measurement.
+//!
+//! API keys are read from --api-key, the environment (TRIPO_API_KEY /
+//! MESHY_API_KEY), or `env/.env` (nearest ancestor directory).
+
+use std::path::{Path, PathBuf};
+use std::process::exit;
+
+use scene_gen::{Availability, GenOptions, GenProvider, GenInput};
+use scene_gen::meshy::MeshyProvider;
+use scene_gen::tripo::TripoProvider;
+
+enum Backend {
+    Tripo(TripoProvider),
+    Meshy(MeshyProvider),
+}
+
+impl Backend {
+    fn provider(&self) -> &dyn GenProvider {
+        match self {
+            Backend::Tripo(p) => p,
+            Backend::Meshy(p) => p,
+        }
+    }
+}
+
+fn main() {
+    load_dotenv();
+    if let Err(e) = run() {
+        eprintln!("error: {e}");
+        exit(1);
+    }
+}
+
+fn usage() -> String {
+    "usage:
+  scene-gen probe [--backend tripo|meshy]
+  scene-gen massing <front> [<view2>...] [--backend tripo|meshy] [--out FILE]
+                    [--model-version V] [--no-texture]
+                    [--texture-quality standard|detailed|extreme]
+                    [--footprint WxD] [--api-key KEY]
+  scene-gen single <image> [...]"
+        .to_string()
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args
+        .first()
+        .ok_or_else(|| -> Box<dyn std::error::Error> { usage().into() })?;
+
+    match cmd.as_str() {
+        "probe" => {
+            let backend = pick_backend(&args[1..])?;
+            match backend.provider().probe() {
+                Availability::Available => println!("backend: available"),
+                Availability::Missing(reason) => println!("backend: missing ({reason})"),
+            }
+            Ok(())
+        }
+        "massing" | "single" => {
+            let mut images: Vec<PathBuf> = Vec::new();
+            let mut backend_arg: Option<String> = None;
+            let mut api_key: Option<String> = None;
+            let mut opts = GenOptions::default();
+            opts.texture = true;
+            let mut out: Option<PathBuf> = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--backend" => {
+                        backend_arg = Some(args.get(i + 1).cloned().ok_or("--backend needs a value")?);
+                        i += 2;
+                    }
+                    "--api-key" => {
+                        api_key = Some(args.get(i + 1).cloned().ok_or("--api-key needs a value")?);
+                        i += 2;
+                    }
+                    "--out" => {
+                        out = Some(PathBuf::from(
+                            args.get(i + 1).cloned().ok_or("--out needs a value")?,
+                        ));
+                        i += 2;
+                    }
+                    "--model-version" => {
+                        opts.model_version =
+                            Some(args.get(i + 1).cloned().ok_or("--model-version needs a value")?);
+                        i += 2;
+                    }
+                    "--texture-quality" => {
+                        opts.texture_quality =
+                            Some(args.get(i + 1).cloned().ok_or("--texture-quality needs a value")?);
+                        i += 2;
+                    }
+                    "--no-texture" => {
+                        opts.texture = false;
+                        i += 1;
+                    }
+                    "--footprint" => {
+                        let v = args.get(i + 1).cloned().ok_or("--footprint needs WxD")?;
+                        let (w, d) = v
+                            .split_once(['x', 'X'])
+                            .ok_or(format!("--footprint expects WxD, got {v}"))?;
+                        opts.footprint = Some([w.parse()?, d.parse()?]);
+                        i += 2;
+                    }
+                    flag if flag.starts_with("--") => return Err(format!("unknown flag {flag}").into()),
+                    path => {
+                        images.push(PathBuf::from(path));
+                        i += 1;
+                    }
+                }
+            }
+
+            if cmd == "massing" && images.len() < 2 {
+                return Err("massing needs at least 2 views; use `single` for one image".into());
+            }
+            let input = GenInput::from_paths(images)?;
+
+            let backend = pick_backend_explicit(backend_arg.as_deref(), api_key.as_deref())?;
+            if let Availability::Missing(reason) = backend.provider().probe() {
+                return Err(format!("backend unavailable: {reason}").into());
+            }
+
+            println!("submitting {} image(s)...", input.images.len());
+            let result = backend.provider().massing(&input, &opts)?;
+
+            if let Some(out) = out {
+                std::fs::copy(&result.glb_path, &out)?;
+                println!("saved: {}", out.display());
+            }
+            println!("task:      {}", result.task_id);
+            if let Some(c) = result.credits_consumed {
+                println!("credits:   {c}");
+            }
+            if let Some(d) = result.dims {
+                println!("dims:      {:.3} x {:.3} x {:.3} (x,y,z)", d[0], d[1], d[2]);
+                if let Some(s) = result.suggested_scale {
+                    println!("scale:     apply [{:.4}, {:.4}, {:.4}] to match footprint", s[0], s[1], s[2]);
+                }
+            }
+            println!("glb:       {}", result.glb_path.display());
+            println!("next:      import in the scene with mcp import_glb, then set_transform scale");
+            Ok(())
+        }
+        other => Err(format!("unknown command {other}\n{}", usage()).into()),
+    }
+}
+
+fn pick_backend(args: &[String]) -> Result<Backend, Box<dyn std::error::Error>> {
+    let mut explicit = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--backend" {
+            explicit = args.get(i + 1).cloned();
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    pick_backend_explicit(explicit.as_deref(), None)
+}
+
+fn pick_backend_explicit(
+    explicit: Option<&str>,
+    api_key: Option<&str>,
+) -> Result<Backend, Box<dyn std::error::Error>> {
+    let name = explicit.map(str::to_owned).unwrap_or_else(auto_backend);
+    let mut tripo = TripoProvider::default();
+    let mut meshy = MeshyProvider::default();
+    if let Some(key) = api_key {
+        match name.as_str() {
+            "tripo" => tripo.api_key = Some(key.to_string()),
+            "meshy" => meshy.api_key = Some(key.to_string()),
+            other => return Err(format!("unknown backend {other} (tripo|meshy)").into()),
+        }
+    }
+    match name.as_str() {
+        "tripo" => Ok(Backend::Tripo(tripo)),
+        "meshy" => Ok(Backend::Meshy(meshy)),
+        other => Err(format!("unknown backend {other} (tripo|meshy)").into()),
+    }
+}
+
+/// Auto-pick: first backend with a key present.
+fn auto_backend() -> String {
+    if std::env::var("TRIPO_API_KEY").is_ok() {
+        "tripo".into()
+    } else if std::env::var("MESHY_API_KEY").is_ok() {
+        "meshy".into()
+    } else {
+        "tripo".into()
+    }
+}
+
+/// Minimal .env loader: finds `env/.env` in cwd or an ancestor, and sets
+/// any variables not already in the environment. No external crate.
+fn load_dotenv() {
+    let mut dir: Option<PathBuf> = std::env::current_dir().ok();
+    while let Some(d) = dir {
+        let candidate = d.join("env").join(".env");
+        if candidate.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&candidate) {
+                for line in content.lines() {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    if let Some((k, v)) = line.split_once('=') {
+                        let k = k.trim();
+                        let v = v.trim().trim_matches('"').trim_matches('\'');
+                        if std::env::var_os(k).is_none() {
+                            // SAFETY: single-threaded CLI startup, no other
+                            // threads exist before main() runs the match.
+                            unsafe { std::env::set_var(k, v) };
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        dir = d.parent().map(Path::to_path_buf);
+    }
+}
