@@ -1,7 +1,7 @@
 //! Tool surface: one MCP tool per scene-core operation, plus GLB
 //! import/export (wired to scene-gltf) and the tree as a resource.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rmcp::{
@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{logs, photos, push};
+use crate::{logs, photos, prep, push};
 use scene_core::{BomEntry, PartInfo, Primitive, Scene, SceneError, Transform, TreeNode};
 
 /// Params types — serde Deserialize + JsonSchema, so rmcp generates the
@@ -174,6 +174,35 @@ pub struct ImportGlbParams {
     pub parent: Option<u32>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DetectObjectsParams {
+    pub image: String,
+    /// Phrases to locate, e.g. ["the building", "bicycle"].
+    pub targets: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PrepImageParams {
+    pub image: String,
+    /// Subject phrase to crop to. Defaults to "the building".
+    pub target: Option<String>,
+    /// Extra margin around the subject bbox (fraction of bbox size, 0.06 default).
+    pub margin: Option<f64>,
+    /// Clutter phrases to detect and remove with LaMa before cropping.
+    pub remove: Option<Vec<String>>,
+    /// Output directory. Defaults to tmp/prep.
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InpaintImageParams {
+    pub image: String,
+    /// Mask image (white = remove), same dimensions as `image`.
+    pub mask: String,
+    /// Output directory for the cleaned image. Defaults to the image's directory.
+    pub output: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 struct ObjectSummary {
     id: u32,
@@ -227,6 +256,135 @@ impl SceneServer {
                 path: None,
             })),
         }
+    }
+
+    #[tool(description = "Detect objects in a photo via text phrases (Workers AI moondream). Returns normalized bounding boxes per target: {target: [{x_min,y_min,x_max,y_max}]}.")]
+    async fn detect_objects(
+        &self,
+        Parameters(p): Parameters<DetectObjectsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let image = PathBuf::from(&p.image);
+        let targets = p.targets.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+            let mut out = serde_json::Map::new();
+            for t in &targets {
+                let boxes = prep::detect(t, &image).map_err(|e| e.to_string())?;
+                out.insert(
+                    t.clone(),
+                    serde_json::to_value(&boxes).unwrap_or_default(),
+                );
+            }
+            Ok(serde_json::Value::Object(out))
+        })
+        .await
+        .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e.to_string()))?;
+        let result = match result {
+            Ok(v) => v,
+            Err(e) => return Err(tool_err(ErrorCode::INTERNAL_ERROR, e)),
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&result).unwrap(),
+        )]))
+    }
+
+    #[tool(description = "Prep a photo for generative massing: detect the subject (e.g. 'the building'), optionally remove clutter (e.g. ['bicycle']) with LaMa inpainting, and crop to the subject. Writes cropped image (and mask/cleaned intermediates) to the output dir and returns the paths.")]
+    async fn prep_image(
+        &self,
+        Parameters(p): Parameters<PrepImageParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let target = p.target.clone().unwrap_or_else(|| "the building".into());
+        let margin = p.margin.unwrap_or(0.06);
+        let remove = p.remove.clone().unwrap_or_default();
+        let out_dir = p.output.clone().unwrap_or_else(|| "tmp/prep".into());
+        let image = PathBuf::from(&p.image);
+        let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            prep::load_dotenv();
+            std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+            let out = PathBuf::from(&out_dir);
+            let (w, h) = prep::image_size(&image).map_err(|e| e.to_string())?;
+
+            // 1. optional clutter removal on the full-res image
+            let mut work_image = image.clone();
+            let mut clutter_report = serde_json::Map::new();
+            if !remove.is_empty() {
+                let mut mask_boxes = Vec::new();
+                for t in &remove {
+                    let boxes = prep::detect(t, &image).map_err(|e| e.to_string())?;
+                    clutter_report.insert(t.clone(), serde_json::json!(boxes));
+                    mask_boxes.extend(boxes);
+                }
+                if !mask_boxes.is_empty() {
+                    let mask = out.join(format!(
+                        "{}-mask.png",
+                        image.file_stem().unwrap().to_string_lossy()
+                    ));
+                    prep::make_mask(&image, &mask_boxes, &mask).map_err(|e| e.to_string())?;
+                    work_image = prep::inpaint(&image, &mask, &out).map_err(|e| e.to_string())?;
+                }
+            }
+
+            // 2. detect subject, crop with margin
+            let boxes = prep::detect(&target, &work_image).map_err(|e| e.to_string())?;
+            let subject = prep::largest(&boxes)
+                .ok_or_else(|| format!("no detection for '{target}'"))?;
+            let rect = subject.grown(margin).pixels(w, h);
+            let stem = image.file_stem().unwrap().to_string_lossy();
+            let cropped = out.join(format!("{stem}-prep.jpg"));
+            prep::crop(&work_image, rect, &cropped).map_err(|e| e.to_string())?;
+
+            let report = serde_json::json!({
+                "image": image, "subject": target, "bbox": subject,
+                "margin": margin, "clutter": clutter_report,
+                "cleaned": work_image, "cropped": cropped,
+            });
+            let report_path = out.join(format!("{stem}-prep.json"));
+            std::fs::write(&report_path, serde_json::to_string_pretty(&report).unwrap())
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "cropped: {}\nbbox: {:?}\nclutter: {}\nreport: {}",
+                cropped.display(),
+                (rect.0, rect.1, rect.2, rect.3),
+                if clutter_report.is_empty() { "none".into() } else { serde_json::to_string(&clutter_report).unwrap() },
+                report_path.display(),
+            ))
+        })
+        .await
+        .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e.to_string()))?;
+        let result = match result {
+            Ok(text) => text,
+            Err(e) => return Err(tool_err(ErrorCode::INTERNAL_ERROR, e)),
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(result)]))
+    }
+
+    #[tool(description = "Remove masked regions from a photo with LaMa inpainting (IOPaint in Docker, CPU). Mask: white = remove, same dimensions as the image. Returns the cleaned image path.")]
+    async fn inpaint_image(
+        &self,
+        Parameters(p): Parameters<InpaintImageParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let image = PathBuf::from(&p.image);
+        let mask = PathBuf::from(&p.mask);
+        let out_dir = p.output.clone().unwrap_or_else(|| {
+            image
+                .parent()
+                .map(|d| d.to_path_buf())
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string()
+        });
+        let result = tokio::task::spawn_blocking(move || {
+            prep::inpaint(&image, &mask, Path::new(&out_dir))
+                .map(|p| p.display().to_string())
+        })
+        .await
+        .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e.to_string()))?;
+        let result = match result {
+            Ok(path) => path,
+            Err(e) => return Err(tool_err(ErrorCode::INTERNAL_ERROR, e.to_string())),
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "cleaned: {result}"
+        ))]))
     }
 
     #[tool(description = "Start a new empty scene that will be saved to the given GLB path.")]

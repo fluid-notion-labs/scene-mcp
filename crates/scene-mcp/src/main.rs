@@ -9,6 +9,7 @@
 mod http;
 mod logs;
 mod photos;
+mod prep;
 mod push;
 mod server;
 pub use server::SceneServer;
