@@ -229,6 +229,13 @@ user-approved scope discussion)
   2–4 photo run produces a GLB with reported scale; imported via
   `import_glb` + `set_transform` it shows in the viewer at the right
   size.
+- [x] 30. **Viewer scene tree + settings accordion.** Shipped: hierarchical
+  outliner panel (bottom-left, shown by default) built from the loaded
+  GLB — expandable groups, part labels, click selects the node in 3D
+  (box highlight + info panel); click in 3D selects in the tree.
+  Settings panel is an accordion now: ☰ toggles it (collapsed by
+  default), header toggles the body, both states persist in
+  localStorage.
 - [ ] 24. **Pose import into the scene.** *Deferred 2026-10-11 — SfM
   path paused; generative massing (#29) is the active path.* Parse the
   COLMAP-format SfM

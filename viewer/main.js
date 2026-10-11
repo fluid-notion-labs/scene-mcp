@@ -352,6 +352,8 @@ scene.add(ambient);
 dir.visible = localStorage.getItem("viewer_directional") !== "0";
 
 const settingsEl = document.getElementById("settings");
+const settingsBody = document.getElementById("settings-body");
+const settingsCaret = document.getElementById("settings-caret");
 const ambientSlider = document.getElementById("set-ambient");
 const ambientVal = document.getElementById("set-ambient-val");
 const dirToggle = document.getElementById("set-directional");
@@ -371,12 +373,108 @@ dirToggle.onchange = () => {
 
 const setPanel = (open) => {
   settingsEl.style.display = open ? "block" : "none";
-  localStorage.setItem("viewer_settings", open ? "1" : "0");
+  localStorage.setItem("viewer_settings_open", open ? "1" : "0");
 };
 document.getElementById("btn-settings").onclick = () =>
   setPanel(settingsEl.style.display !== "block");
 document.getElementById("btn-settings-close").onclick = () => setPanel(false);
-settingsEl.style.display = localStorage.getItem("viewer_settings") === "1" ? "block" : "none";
+settingsEl.style.display = localStorage.getItem("viewer_settings_open") === "1" ? "block" : "none";
+
+// accordion body: click the header to collapse/expand, state persisted
+const setSettingsBody = (open) => {
+  settingsBody.style.display = open ? "block" : "none";
+  settingsCaret.textContent = open ? "▾" : "▸";
+  localStorage.setItem("viewer_settings_body", open ? "1" : "0");
+};
+document.getElementById("settings-header").onclick = (e) => {
+  if (e.target.id === "btn-settings-close") return;
+  setSettingsBody(settingsBody.style.display !== "block");
+};
+setSettingsBody(localStorage.getItem("viewer_settings_body") !== "0");
+
+// --- scene tree panel -------------------------------------------------------
+// Hierarchical outliner built from the loaded GLB; shown by default.
+// Clicking a row selects the node in 3D (box highlight + info panel).
+const treeEl = document.getElementById("tree");
+const treeBody = document.getElementById("tree-body");
+const treeCaret = document.getElementById("tree-caret");
+const setTreeOpen = (open) => {
+  treeBody.style.display = open ? "block" : "none";
+  treeCaret.textContent = open ? "▾" : "▸";
+  localStorage.setItem("viewer_tree_open", open ? "1" : "0");
+};
+document.getElementById("tree-header").onclick = () =>
+  setTreeOpen(treeBody.style.display !== "block");
+setTreeOpen(localStorage.getItem("viewer_tree_open") !== "0");
+
+let selectedNode = null;
+let selHelper = null;
+
+function selectNode(obj) {
+  if (selHelper) { scene.remove(selHelper); selHelper = null; }
+  document.querySelectorAll("#tree .tree-row.selected").forEach((el) => el.classList.remove("selected"));
+  selectedNode = obj || null;
+  if (!obj) return;
+  selHelper = new THREE.BoxHelper(obj, 0xffd94f);
+  scene.add(selHelper);
+  const row = document.getElementById("tree-row-" + obj.uuid);
+  if (row) {
+    row.classList.add("selected");
+    row.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function buildTreePanel(model) {
+  const content = document.getElementById("tree-content");
+  selectNode(null);
+  content.innerHTML = "";
+  content.classList.remove("empty");
+  const makeRow = (obj, depth, container) => {
+    const hasKids = obj.children && obj.children.length > 0;
+    const row = document.createElement("div");
+    row.className = "tree-row";
+    row.id = "tree-row-" + obj.uuid;
+    row.style.paddingLeft = 6 + depth * 14 + "px";
+    const caret = document.createElement("span");
+    caret.className = "t-caret";
+    caret.textContent = hasKids ? "▸" : "";
+    row.appendChild(caret);
+    const name = document.createElement("span");
+    const label = obj.userData?.part?.label;
+    name.textContent = (obj.name || "(unnamed)") + (label ? " — " + label : "");
+    row.appendChild(name);
+    const kind = document.createElement("span");
+    kind.className = "t-kind";
+    kind.textContent = obj.isMesh ? (obj.userData?.part ? "part" : "mesh") : (hasKids ? "group" : "");
+    row.appendChild(kind);
+    const kids = document.createElement("div");
+    kids.style.display = "none";
+    if (hasKids) {
+      caret.onclick = (e) => {
+        e.stopPropagation();
+        const open = kids.style.display !== "none";
+        kids.style.display = open ? "none" : "block";
+        caret.textContent = open ? "▸" : "▾";
+      };
+      obj.children.forEach((c) => makeRow(c, depth + 1, kids));
+    }
+    row.onclick = () => {
+      const already = selectedNode === obj;
+      selectNode(already ? null : obj);
+      if (!already) showNodeInfo(obj);
+    };
+    // expand the first level by default
+    if (depth === 0 && hasKids) { kids.style.display = "block"; caret.textContent = "▾"; }
+    (container || content).appendChild(row);
+    if (hasKids) (container || content).appendChild(kids);
+  };
+  // virtual root: list the model's top-level nodes
+  (model.children || []).forEach((c) => makeRow(c, 0));
+  if (!content.children.length) {
+    content.classList.add("empty");
+    content.textContent = "empty scene";
+  }
+}
 
 const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2c3138);
 scene.add(grid);
@@ -496,9 +594,12 @@ function setStatus(msg, isError = false) {
 }
 
 function clearModel() {
+  selectNode(null);
   if (root) scene.remove(root);
   root = null;
   infoEl.style.display = "none";
+  const content = document.getElementById("tree-content");
+  if (content) { content.innerHTML = ""; content.classList.add("empty"); content.textContent = "no scene loaded"; }
 }
 
 function loadGlb(buffer, label) {
@@ -507,6 +608,7 @@ function loadGlb(buffer, label) {
     clearModel();
     root = gltf.scene;
     scene.add(root);
+    buildTreePanel(root);
     const n = addLabels(root);
     frame(root);
     setStatus(`${label} — ${gltf.scene.children.length} root node(s)`);
@@ -706,15 +808,19 @@ addEventListener("drop", async (e) => {
   if (videos.length) uploadVideos(videos);
 });
 
-// click → show node name + extras (scene_id, part)
+// click → select node in the tree + show node name + extras (scene_id, part)
 const ray = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 renderer.domElement.addEventListener("pointerdown", (e) => {
   pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   ray.setFromCamera(pointer, camera);
   const hit = ray.intersectObjects(root ? [root] : [], true)[0];
-  if (!hit) { infoEl.style.display = "none"; return; }
-  const obj = hit.object;
+  if (!hit) { infoEl.style.display = "none"; selectNode(null); return; }
+  selectNode(hit.object);
+  showNodeInfo(hit.object);
+});
+
+function showNodeInfo(obj) {
   // walk up to the first node carrying extras (GLTFLoader puts glTF
   // node extras into userData)
   for (let n = obj; n; n = n.parent) {
@@ -724,6 +830,7 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
         `<b>${n.name || "(unnamed)"}</b>` +
         (u.scene_id !== undefined ? `<br>scene_id: ${u.scene_id}` : "") +
         (u.part ? `<br>part: ${u.part.part_id}` +
+          (u.part.label ? `<br>label: ${u.part.label}` : "") +
           (u.part.notes ? `<br><span style="color:#999">${u.part.notes}</span>` : "") : "");
       infoEl.style.display = "block";
       return;
@@ -731,7 +838,7 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
   }
   infoEl.innerHTML = `<b>${obj.name || "(unnamed)"}</b><br><span style="color:#999">no extras</span>`;
   infoEl.style.display = "block";
-});
+}
 
 addEventListener("resize", () => {
   camera.aspect = innerWidth / innerHeight;

@@ -102,13 +102,42 @@
   #settings {
     position: fixed; top: 44px; left: 8px; z-index: 15;
     background: rgba(20, 23, 26, .95); border: 1px solid #333;
-    border-radius: 6px; padding: 10px 12px; width: 240px; display: none;
+    border-radius: 6px; width: 240px; display: none;
   }
-  #settings h3 { font-size: 12px; font-weight: normal; color: #888;
-    margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; }
+  .panel-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 10px; font-size: 12px; color: #bbb; cursor: pointer;
+    user-select: none;
+  }
+  .panel-header:hover { background: #262b31; border-radius: 6px; }
+  .panel-header .caret { color: #777; margin-left: 6px; }
+  .panel-header h3 { font-size: 12px; font-weight: normal; color: #888; margin: 0;
+    display: flex; align-items: center; gap: 6px; }
+  #settings-body { padding: 0 12px 10px; }
   #settings .set-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
   #settings input[type=range] { flex: 1; }
   #settings .val { color: #888; width: 36px; text-align: right; }
+  #tree {
+    position: fixed; left: 8px; bottom: 44px; z-index: 14;
+    background: rgba(20, 23, 26, .95); border: 1px solid #333;
+    border-radius: 6px; width: 250px;
+    display: flex; flex-direction: column;
+  }
+  #tree-body { overflow-y: auto; max-height: 38vh; padding: 2px 4px 6px; }
+  #tree .tree-row {
+    display: flex; align-items: center; gap: 4px;
+    font-size: 12px; padding: 2px 6px; cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    color: #ccc; border-radius: 4px;
+  }
+  #tree .tree-row:hover { background: #2b3037; }
+  #tree .tree-row .t-caret {
+    width: 12px; color: #777; cursor: pointer; flex: none;
+    text-align: center;
+  }
+  #tree .tree-row .t-kind { color: #666; font-size: 10px; margin-left: auto; padding-left: 6px; }
+  #tree .tree-row.selected { background: #2b4a37; color: #fff; }
+  #tree .empty { color: #888; font-size: 12px; padding: 4px 10px 8px; }
 </style>
 </head>
 <body>
@@ -132,9 +161,15 @@
 <div id="pics"><h3>Reference photos <button class="clear" id="btn-clear-pics">Clear all</button></h3><div id="pics-list" class="empty">loading…</div></div>
 <div id="vids"><h3>Videos <button class="clear" id="btn-clear-vids">Clear all</button></h3><div id="vids-list" class="empty">no videos</div></div>
 <div id="settings">
-  <h3>Settings <button class="clear" id="btn-settings-close">✕</button></h3>
-  <label class="set-row">Ambient <input id="set-ambient" type="range" min="0" max="3" step="0.05"><span class="val" id="set-ambient-val"></span></label>
-  <label class="set-row"><input id="set-directional" type="checkbox"> Directional light</label>
+  <div class="panel-header" id="settings-header"><h3>Settings</h3><span><span class="caret" id="settings-caret">▾</span><button class="clear" id="btn-settings-close">✕</button></span></div>
+  <div id="settings-body">
+    <label class="set-row">Ambient <input id="set-ambient" type="range" min="0" max="3" step="0.05"><span class="val" id="set-ambient-val"></span></label>
+    <label class="set-row"><input id="set-directional" type="checkbox"> Directional light</label>
+  </div>
+</div>
+<div id="tree">
+  <div class="panel-header" id="tree-header"><h3>Scene</h3><span class="caret" id="tree-caret">▾</span></div>
+  <div id="tree-body"><div id="tree-content" class="empty">no scene loaded</div></div>
 </div>
 <div id="drop">drop GLB to load</div>
 <canvas id="c"></canvas>
