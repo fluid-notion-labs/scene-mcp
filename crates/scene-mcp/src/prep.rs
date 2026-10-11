@@ -263,9 +263,25 @@ pub fn inpaint(image: &Path, mask: &Path, out_dir: &Path) -> anyhow::Result<Path
         })
         .collect();
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
-    candidates
+    let produced = candidates
         .into_iter()
         .next()
         .map(|(_, p)| p)
-        .ok_or_else(|| anyhow::anyhow!("iopaint produced no output in {}", out_abs.display()))
+        .ok_or_else(|| anyhow::anyhow!("iopaint produced no output in {}", out_abs.display()))?;
+    // The container writes a fixed name (image.png); rename so consecutive
+    // runs don't overwrite each other.
+    let stem = image
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "image".into());
+    let ext = produced
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "png".into());
+    let named = out_abs.join(format!("{stem}-cleaned.{ext}"));
+    if named.exists() {
+        std::fs::remove_file(&named)?;
+    }
+    std::fs::rename(&produced, &named)?;
+    Ok(named)
 }
