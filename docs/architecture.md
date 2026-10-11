@@ -64,7 +64,9 @@ the same core operations.
   metal-sheet, fibre-cement, plasterboard, wood-panel, insulation,
   membrane, concrete, masonry, aac, plastic, glass, other — plus as-sold
   `spec` string and optional `treatment`; see `docs/materials.md`),
-  `notes`.
+  optional `label` (short display text the viewer renders on the part
+  itself — diagram node labels, signage; distinct from the tree `name`
+  and hover-only `notes`), `notes`.
 - **Transforms** — `glam`-backed TRS: translation `[x,y,z]`, rotation
   quaternion `[x,y,z,w]`, scale.
 

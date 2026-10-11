@@ -352,9 +352,85 @@ function loadGlb(buffer, label) {
     clearModel();
     root = gltf.scene;
     scene.add(root);
+    const n = addLabels(root);
     frame(root);
     setStatus(`${label} — ${gltf.scene.children.length} root node(s)`);
+    if (n) log("debug", `${label}: rendered ${n} part label(s)`);
   }, (err) => setStatus(`parse error: ${err}`, true));
+}
+
+// --- part labels (extras.part.label) -------------------------------------
+// Diagram nodes carry short display text in part info. Rendered as a
+// canvas-texture decal on the part's largest face (which for wall-style
+// diagrams is the face toward the camera); thin parts (edges/bars) get a
+// camera-facing sprite instead, since their largest face is unreadable.
+function labelTexture(text, aspect) {
+  const cw = 512;
+  const ch = Math.max(64, Math.round(cw / aspect));
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext("2d");
+  let fs = ch * 0.62;
+  ctx.font = `${fs}px system-ui, sans-serif`;
+  while (ctx.measureText(text).width > cw * 0.92 && fs > 8) {
+    fs -= 2;
+    ctx.font = `${fs}px system-ui, sans-serif`;
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0,0,0,0.9)";
+  ctx.shadowBlur = 6;
+  ctx.fillStyle = "#f0f0f0";
+  ctx.fillText(text, cw / 2, ch / 2);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function addLabels(model) {
+  model.updateMatrixWorld(true);
+  let count = 0;
+  model.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const text = obj.userData?.part?.label;
+    if (!text) return;
+    const geo = obj.geometry;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const size = geo.boundingBox.getSize(new THREE.Vector3());
+    const center = geo.boundingBox.getCenter(new THREE.Vector3());
+    const dims = [size.x, size.y, size.z];
+    const sorted = [...dims].sort((a, b) => b - a);
+    const faceW = sorted[0], faceH = Math.max(sorted[1], 1e-4);
+    const minAxis = dims.indexOf(Math.min(...dims));
+    const thin = faceW / faceH > 6;
+    // thin bars get a clamped aspect so the font doesn't shrink to nothing
+    const tex = labelTexture(text, thin ? Math.min(faceW / faceH, 10) : faceW / faceH);
+    if (thin) {
+      // thin bar (edge/arrow): billboard sprite so it reads from anywhere
+      const aspect = Math.min(faceW / faceH, 10);
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+      const sprite = new THREE.Sprite(mat);
+      sprite.scale.set(faceW * 0.9, faceW * 0.9 / aspect, 1);
+      sprite.position.copy(center);
+      sprite.renderOrder = 10;
+      obj.add(sprite);
+    } else {
+      // decal on the largest face (smallest-dimension axis, positive side)
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(faceW * 0.94, faceH * 0.94), mat);
+      plane.renderOrder = 10;
+      const off = dims[minAxis] / 2 + Math.max(faceW, faceH) * 0.004;
+      plane.position.copy(center);
+      if (minAxis === 0) { plane.rotation.y = Math.PI / 2; plane.position.x += off; }
+      else if (minAxis === 1) { plane.rotation.x = -Math.PI / 2; plane.position.y += off; }
+      else { plane.position.z += off; }
+      obj.add(plane);
+    }
+    count++;
+  });
+  return count;
 }
 
 function frame(obj) {

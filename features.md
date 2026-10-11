@@ -60,14 +60,12 @@ updated as features land; this file is not.
   features as translucent role-coloured plane overlays with a toggle.
   Acceptance: features survive GLB round trip; visible in viewer.
 
-- [ ] 25. **Text labels on parts (diagram nodes).** ◀ HERE
-  Diagramming pass: planes/rectangles as boxes with text. Add `label`
-  (string) to part info / primitive params; `scene-gltf` exports it in
-  extras; viewer renders it as a canvas-texture decal on the part's face
-  (camera-facing or laid on the plane, whichever reads better).
-  Acceptance: `add_primitive {type: plane, label: "cx"}` shows readable
-  text in the viewer; label survives GLB round trip.
-- [ ] 26. **Edges / arrows between parts.** Connect diagram nodes:
+- [x] 25. **Text labels on parts (diagram nodes).** Shipped: `label` on
+  `PartInfo` (rides `extras.part`, GLB round trip tested), `set_part_info`
+  label param; viewer renders labels as canvas-texture decals on the
+  part's largest face, camera-facing sprite fallback for thin bars.
+  Visible in the viewer on the contextual architecture demo.
+- [ ] 26. **Edges / arrows between parts.** ◀ HERE Connect diagram nodes:
   parametric `edge` primitive (thin bar + arrowhead cone) from node A
   to node B (explicit endpoints or auto between node origins),
   rendered as line + arrowhead in the viewer. Acceptance: an edge

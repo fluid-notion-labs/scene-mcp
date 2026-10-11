@@ -121,6 +121,9 @@ pub struct SetPartInfoParams {
     pub unit: Option<String>,
     pub quantity: Option<f64>,
     pub material: Option<MaterialParams>,
+    /// Short display text rendered by the viewer on the part itself
+    /// (diagram labels, signage).
+    pub label: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -408,7 +411,7 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Deleted id={}", p.id))]))
     }
 
-    #[tool(description = "Attach part metadata to a node (part_id, category, sku, supplier, nominal_dimensions [l,w,h] m, unit, quantity, material {kind, spec, treatment?}, notes).")]
+    #[tool(description = "Attach part metadata to a node (part_id, category, sku, supplier, nominal_dimensions [l,w,h] m, unit, quantity, material {kind, spec, treatment?}, label — short text rendered on the part in the viewer, notes).")]
     fn set_part_info(
         &self,
         Parameters(p): Parameters<SetPartInfoParams>,
@@ -440,6 +443,7 @@ impl SceneServer {
                 })
                 .transpose()
                 .map_err(|e| McpError::invalid_params(e, None))?,
+            label: p.label.clone(),
             notes: p.notes.clone(),
         };
         let mut st = self.state.lock().unwrap();
