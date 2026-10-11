@@ -60,8 +60,32 @@ updated as features land; this file is not.
   features as translucent role-coloured plane overlays with a toggle.
   Acceptance: features survive GLB round trip; visible in viewer.
 
-- [ ] 6. **M3 — authoring polish + first workflow pack.** Workflow pack format
-
+- [x] 25. **Text labels on parts (diagram nodes).** Shipped: `label` on
+  `PartInfo` (rides `extras.part`, GLB round trip tested), `set_part_info`
+  label param; viewer renders labels as canvas-texture decals on the
+  part's largest face, camera-facing sprite fallback for thin bars.
+  Visible in the viewer on the contextual architecture demo.
+- [x] 28. **Viewer settings panel + lighting controls.** Shipped: ☰
+  hamburger top-left opens a settings panel — ambient-light slider
+  (`AmbientLight`, 0–3, default 0.6) and directional-light toggle,
+  persisted in localStorage. Also fixed en route: explicit PBR materials
+  on GLB export (metallic 0 — glTF default rendered black under ambient
+  light), `MaterialKind::base_color()` per-family tint, label decal
+  rendering (world-aligned, per-entity contrast color).
+- [ ] 26. **Edges / arrows between parts.** Connect diagram nodes:
+  parametric `edge` primitive (thin bar + arrowhead cone) from node A
+  to node B (explicit endpoints or auto between node origins),
+  rendered as line + arrowhead in the viewer. Acceptance: an edge
+  between two labeled planes reads as an arrow in the viewer; survives
+  GLB round trip.
+- [ ] 27. **Diagram document format + Mermaid ingest.** Define a diagram
+  doc format (JSON: nodes, edges, groups, styles — Mermaid-flavored but
+  standalone) and an MCP tool `build_diagram {doc}` that also accepts
+  Mermaid flowchart text, laying out groups as planes, nodes as labeled
+  rectangles, edges as arrows. First real use: the contextual
+  architecture (services, binaries, formats — see
+  `research/context/architecture.md`). Acceptance: a Mermaid flowchart
+  or JSON doc produces a readable diagram scene end to end.
 - [ ] 6. **M3 — authoring polish + first workflow pack.** Workflow pack format
   (markdown + parameters + example tool calls, SKILL.md-style), expose packs as
   MCP prompts plus `list_workflows`/`get_workflow`, first pack "frame a stud
@@ -190,7 +214,7 @@ user-approved scope discussion)
   format is the interchange; default order visloc → glomap → colmap →
   hloc. Acceptance: `reconstruct` on a frame set produces camera poses
   + sparse point cloud from at least the visloc backend.
-- [ ] 25. **Generative massing backends (`crates/scene-gen`).** *Pivot
+- [ ] 29. **Generative massing backends (`crates/scene-gen`).** *Pivot
   2026-10-11 — instead of RunPod GPU jobs, send selected frames to hosted
   generative APIs and get a textured massing GLB back; RunPod/self-hosted
   (Hunyuan/TRELLIS) becomes just another backend later.* ◀ HERE
@@ -205,7 +229,9 @@ user-approved scope discussion)
   2–4 photo run produces a GLB with reported scale; imported via
   `import_glb` + `set_transform` it shows in the viewer at the right
   size.
-- [ ] 24. **Pose import into the scene.** Parse the COLMAP-format SfM
+- [ ] 24. **Pose import into the scene.** *Deferred 2026-10-11 — SfM
+  path paused; generative massing (#29) is the active path.* Parse the
+  COLMAP-format SfM
   output (images.bin/cameras.bin/points3D.bin) and register each
   registered frame as a photo camera with its *real* recovered pose,
   reusing the #19 viewer frusta rendering; optionally import the

@@ -64,7 +64,9 @@ the same core operations.
   metal-sheet, fibre-cement, plasterboard, wood-panel, insulation,
   membrane, concrete, masonry, aac, plastic, glass, other — plus as-sold
   `spec` string and optional `treatment`; see `docs/materials.md`),
-  `notes`.
+  optional `label` (short display text the viewer renders on the part
+  itself — diagram node labels, signage; distinct from the tree `name`
+  and hover-only `notes`), `notes`.
 - **Transforms** — `glam`-backed TRS: translation `[x,y,z]`, rotation
   quaternion `[x,y,z,w]`, scale.
 
@@ -115,6 +117,12 @@ Node `extras` carry:
 | `scene_id`  | stable node id (restored id, else current arena id)        |
 | `part`      | full `PartInfo` (serde JSON)                               |
 | `primitive` | parametric dimensions, e.g. `{kind:"box",size:[...]}`       |
+
+Every primitive also gets an explicit PBR material (`metallicFactor 0.0`,
+`roughnessFactor 0.9`): base color from the part's material family
+(`MaterialKind::base_color`, neutral gray without one). This is not
+optional — the glTF default for a material-less primitive is
+`metallicFactor 1.0`, which renders black under ambient-only light.
 
 **Import** (`import_glb`): parses with the read-oriented `gltf` crate
 (GLB with embedded blob only — external-buffer `.gltf` is rejected in v0).
@@ -245,7 +253,11 @@ live from scene-api: "Live" fetches `/api/scene.glb` and subscribes to
 `/api/events` (SSE), refetching the GLB on every scene change — so
 MCP-driven authoring appears in the browser as it happens.
 OrbitControls, hemisphere+directional light, grid, auto-framing camera on
-load. Clicking a mesh walks up the node chain and shows the first
+load. A ☰ settings panel (top-left) controls ambient-light intensity and
+the directional-light toggle, persisted in localStorage. Part labels
+(`extras.part.label`) render as canvas-texture decals on the part's
+largest face, with camera-facing sprites for thin parts. Clicking a mesh
+walks up the node chain and shows the first
 `userData` carrying glTF extras — node name, `scene_id`, `part` (part_id +
 notes). Console logging follows a level ladder (`?log=` / `localStorage`,
 default `info`); every entry that passes the filter is also batched-POSTed

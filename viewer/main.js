@@ -344,6 +344,40 @@ const dir = new THREE.DirectionalLight(0xffffff, 1.6);
 dir.position.set(4, 8, 5);
 scene.add(dir);
 
+// --- settings panel (☰) ---------------------------------------------------
+// Ambient-light intensity + directional-light toggle, persisted in
+// localStorage. The ambient light exists so dim scenes stay readable.
+const ambient = new THREE.AmbientLight(0xffffff, parseFloat(localStorage.getItem("viewer_ambient") ?? "0.6"));
+scene.add(ambient);
+dir.visible = localStorage.getItem("viewer_directional") !== "0";
+
+const settingsEl = document.getElementById("settings");
+const ambientSlider = document.getElementById("set-ambient");
+const ambientVal = document.getElementById("set-ambient-val");
+const dirToggle = document.getElementById("set-directional");
+
+ambientSlider.value = ambient.intensity;
+ambientVal.textContent = ambient.intensity.toFixed(2);
+ambientSlider.oninput = () => {
+  ambient.intensity = parseFloat(ambientSlider.value);
+  ambientVal.textContent = ambient.intensity.toFixed(2);
+  localStorage.setItem("viewer_ambient", String(ambient.intensity));
+};
+dirToggle.checked = dir.visible;
+dirToggle.onchange = () => {
+  dir.visible = dirToggle.checked;
+  localStorage.setItem("viewer_directional", dir.visible ? "1" : "0");
+};
+
+const setPanel = (open) => {
+  settingsEl.style.display = open ? "block" : "none";
+  localStorage.setItem("viewer_settings", open ? "1" : "0");
+};
+document.getElementById("btn-settings").onclick = () =>
+  setPanel(settingsEl.style.display !== "block");
+document.getElementById("btn-settings-close").onclick = () => setPanel(false);
+settingsEl.style.display = localStorage.getItem("viewer_settings") === "1" ? "block" : "none";
+
 const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2c3138);
 scene.add(grid);
 
@@ -473,9 +507,103 @@ function loadGlb(buffer, label) {
     clearModel();
     root = gltf.scene;
     scene.add(root);
+    const n = addLabels(root);
     frame(root);
     setStatus(`${label} — ${gltf.scene.children.length} root node(s)`);
+    if (n) log("debug", `${label}: rendered ${n} part label(s)`);
   }, (err) => setStatus(`parse error: ${err}`, true));
+}
+
+// --- part labels (extras.part.label) -------------------------------------
+// Diagram nodes carry short display text in part info. Rendered as a
+// canvas-texture decal on the part's largest face (which for wall-style
+// diagrams is the face toward the camera); thin parts (edges/bars) get a
+// camera-facing sprite instead, since their largest face is unreadable.
+// Text color chosen per entity: contrast against the part's own material
+// color (from the GLB PBR material) — dark ink on light panels, bright
+// yellow on dark ones.
+function textColorFor(mesh) {
+  const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  const c = mat && mat.color;
+  if (!c) return "#ffd94f";
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  return lum > 0.45 ? "#20242a" : "#ffd94f";
+}
+
+function labelTexture(text, aspect, color) {
+  const cw = 512;
+  const ch = Math.max(64, Math.round(cw / aspect));
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext("2d");
+  let fs = ch * 0.62;
+  ctx.font = `${fs}px system-ui, sans-serif`;
+  while (ctx.measureText(text).width > cw * 0.92 && fs > 8) {
+    fs -= 2;
+    ctx.font = `${fs}px system-ui, sans-serif`;
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0,0,0,0.95)";
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = color;
+  ctx.fillText(text, cw / 2, ch / 2);
+  ctx.shadowBlur = 3;
+  ctx.fillText(text, cw / 2, ch / 2);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function addLabels(model) {
+  model.updateMatrixWorld(true);
+  let count = 0;
+  model.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const text = obj.userData?.part?.label;
+    if (!text) return;
+    const geo = obj.geometry;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const size = geo.boundingBox.getSize(new THREE.Vector3());
+    const center = geo.boundingBox.getCenter(new THREE.Vector3());
+    const dims = [size.x, size.y, size.z];
+    const sorted = [...dims].sort((a, b) => b - a);
+    const faceW = sorted[0], faceH = Math.max(sorted[1], 1e-4);
+    const minAxis = dims.indexOf(Math.min(...dims));
+    const thin = faceW / faceH > 6;
+    if (thin) {
+      // thin bar (edge/arrow): label plane centered on the bar, oriented
+      // WORLD-aligned (facing +Z, up +Y) by cancelling the parent's
+      // rotation — no camera-facing billboards. Width capped so a long
+      // edge doesn't get a bar-length-sized label.
+      const tex = labelTexture(text, 10, textColorFor(obj));
+      const w = Math.min(faceW * 0.8, 2.5);
+      const h = Math.max(w / 10, 0.12);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      plane.renderOrder = 10;
+      plane.position.copy(center);
+      plane.position.z += size.z / 2 + Math.max(w, h) * 0.01;
+      plane.quaternion.copy(obj.getWorldQuaternion(new THREE.Quaternion()).invert());
+      obj.add(plane);
+    } else {
+      const tex = labelTexture(text, faceW / faceH, textColorFor(obj));
+      // decal on the largest face (smallest-dimension axis, positive side)
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(faceW * 0.94, faceH * 0.94), mat);
+      plane.renderOrder = 10;
+      const off = dims[minAxis] / 2 + Math.max(faceW, faceH) * 0.004;
+      plane.position.copy(center);
+      if (minAxis === 0) { plane.rotation.y = Math.PI / 2; plane.position.x += off; }
+      else if (minAxis === 1) { plane.rotation.x = -Math.PI / 2; plane.position.y += off; }
+      else { plane.position.z += off; }
+      obj.add(plane);
+    }
+    count++;
+  });
+  return count;
 }
 
 function frame(obj) {
@@ -517,8 +645,7 @@ document.getElementById("btn-sample").onclick = () =>
 
 const liveUrl = () => new URL("/api/scene.glb", baseUrl()).href;
 
-document.getElementById("btn-live").onclick = () => {
-  btnRefresh.style.display = "";
+function connectLive() {
   if (liveEvents) liveEvents.close();
   // SSE: scene-api sends a named "changed" event on every scene change;
   // each event re-fetches the GLB. Initial value arrives on subscribe.
@@ -542,17 +669,23 @@ document.getElementById("btn-live").onclick = () => {
     refreshVideoBadge();
     if (vidsPopup.style.display === "block") showVids();
   });
-  refreshPhotoCams();
   liveEvents.onerror = (ev) => {
-    // EventSource reconnects by itself; only report if the connection
-    // actually closed (readyState CLOSED), not during auto-reconnect.
+    // EventSource reconnects by itself while readyState is CONNECTING;
+    // if it gave up entirely (CLOSED), retry on our own after a pause.
     if (liveEvents.readyState === EventSource.CLOSED) {
-      log("error", "SSE closed — press Live to reconnect");
-      setStatus("live connection lost — press Live to reconnect", true);
+      log("error", "SSE closed — reconnecting in 2s");
+      setStatus("live connection lost — reconnecting…", true);
+      setTimeout(connectLive, 2000);
     } else {
       log("debug", `SSE error (readyState ${liveEvents.readyState}), auto-reconnect pending`);
     }
   };
+}
+
+document.getElementById("btn-live").onclick = () => {
+  btnRefresh.style.display = "";
+  connectLive();
+  refreshPhotoCams();
   fetchGlb(liveUrl(), "live scene");
 };
 

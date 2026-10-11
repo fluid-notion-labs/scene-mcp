@@ -18,6 +18,10 @@ pub struct PartInfo {
     pub quantity: f64,
     /// What the part is made of; omitted for parts without a known material.
     pub material: Option<Material>,
+    /// Short display text rendered by the viewer on the part itself
+    /// (diagram node labels, signage). Distinct from `name` (tree label,
+    /// always set) and `notes` (hover-only detail).
+    pub label: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -48,6 +52,7 @@ mod tests {
                 Material::new(MaterialKind::Timber, "MGP10")
                     .treated("H2F"),
             ),
+            label: Some("Stud".into()),
             notes: None,
         };
         let back: PartInfo = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();

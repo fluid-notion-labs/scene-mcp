@@ -24,6 +24,7 @@ fn stud_wall() -> Scene {
                 quantity: 1.0,
                 unit: Some("each".into()),
                 material: Some(Material::new(MaterialKind::Timber, "MGP10").treated("H2F")),
+                label: Some("Stud 1".into()),
                 ..Default::default()
             }),
         )
@@ -73,6 +74,11 @@ fn glb_round_trip_preserves_structure_names_parts() {
     assert_eq!(before_tree, after_tree, "tree structure and names must survive");
     let imported_bom = imported.bill_of_materials(None).unwrap();
     assert_eq!(before_bom, imported_bom, "parts must survive");
+    // Label rides extras.part like the rest of the metadata.
+    let stud_part = imported.arena.subtree_ids(scene_core::ROOT).iter()
+        .find_map(|&id| imported.arena.get(id).unwrap().part.as_ref().filter(|p| p.part_id == "stud-90x45-mgp10"))
+        .expect("stud part info after import");
+    assert_eq!(stud_part.label.as_deref(), Some("Stud 1"), "label must survive the GLB round trip");
     assert_eq!(
         imported_bom[0].material.as_deref(),
         Some("timber MGP10 (H2F)"),

@@ -99,10 +99,21 @@
     pointer-events: none;
   }
   #toast.show { opacity: 1; }
+  #settings {
+    position: fixed; top: 44px; left: 8px; z-index: 15;
+    background: rgba(20, 23, 26, .95); border: 1px solid #333;
+    border-radius: 6px; padding: 10px 12px; width: 240px; display: none;
+  }
+  #settings h3 { font-size: 12px; font-weight: normal; color: #888;
+    margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; }
+  #settings .set-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+  #settings input[type=range] { flex: 1; }
+  #settings .val { color: #888; width: 36px; text-align: right; }
 </style>
 </head>
 <body>
 <div id="bar">
+  <button id="btn-settings" title="Settings">☰</button>
   <label class="file">Open GLB… <input id="file" type="file" accept=".glb" hidden></label>
   <button id="btn-sample">Sample</button>
   <button id="btn-live">Live</button>
@@ -120,6 +131,11 @@
 <div id="toast"></div>
 <div id="pics"><h3>Reference photos <button class="clear" id="btn-clear-pics">Clear all</button></h3><div id="pics-list" class="empty">loading…</div></div>
 <div id="vids"><h3>Videos <button class="clear" id="btn-clear-vids">Clear all</button></h3><div id="vids-list" class="empty">no videos</div></div>
+<div id="settings">
+  <h3>Settings <button class="clear" id="btn-settings-close">✕</button></h3>
+  <label class="set-row">Ambient <input id="set-ambient" type="range" min="0" max="3" step="0.05"><span class="val" id="set-ambient-val"></span></label>
+  <label class="set-row"><input id="set-directional" type="checkbox"> Directional light</label>
+</div>
 <div id="drop">drop GLB to load</div>
 <canvas id="c"></canvas>
 <script type="importmap">
