@@ -36,6 +36,23 @@
     position: fixed; top: 8px; right: 8px; z-index: 10;
     font-size: 12px; color: #888;
   }
+  #btn-projects {
+    padding: 5px 16px; font-weight: 500;
+  }
+  #projects {
+    position: fixed; top: 44px; left: 8px; z-index: 16;
+    background: rgba(20, 23, 26, .97); border: 1px solid #333;
+    border-radius: 6px; width: 280px; max-height: 60vh;
+    overflow-y: auto; display: none;
+  }
+  #projects .p-node {
+    display: flex; align-items: center; gap: 4px;
+    font-size: 12px; padding: 3px 8px; color: #ccc;
+  }
+  #projects .p-dir { color: #888; }
+  #projects .p-scene { cursor: pointer; border-radius: 4px; }
+  #projects .p-scene:hover { background: #2b3037; color: #fff; }
+  #projects .p-note { color: #666; font-size: 10px; padding: 6px 8px; }
   #drop {
     position: fixed; inset: 0; z-index: 20; display: none;
     background: rgba(0,0,0,.6);
@@ -142,6 +159,7 @@
 </head>
 <body>
 <div id="bar">
+  <button id="btn-projects" title="Saved scenes">Projects ▾</button>
   <button id="btn-settings" title="Settings">☰</button>
   <label class="file">Open GLB… <input id="file" type="file" accept=".glb" hidden></label>
   <button id="btn-sample">Sample</button>
@@ -171,6 +189,7 @@
   <div class="panel-header" id="tree-header"><h3>Scene</h3><span class="caret" id="tree-caret">▾</span></div>
   <div id="tree-body"><div id="tree-content" class="empty">no scene loaded</div></div>
 </div>
+<div id="projects"><div class="p-node p-dir">saved scenes</div><div id="projects-list" class="p-node p-dir">loading…</div><div class="p-note">click to view; open via <code>scene_open</code> in the MCP session to edit</div></div>
 <div id="drop">drop GLB to load</div>
 <canvas id="c"></canvas>
 <script type="importmap">

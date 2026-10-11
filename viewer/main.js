@@ -392,6 +392,54 @@ document.getElementById("settings-header").onclick = (e) => {
 };
 setSettingsBody(localStorage.getItem("viewer_settings_body") !== "0");
 
+// --- projects popup ----------------------------------------------------
+// Saved scenes listed by scene-api (/api/projects) as a hierarchical tree;
+// wide button along the top opens the popup, click a scene to view it.
+const projectsEl = document.getElementById("projects");
+
+function renderProjectTree(node, container, depth) {
+  for (const child of node.children || []) {
+    const isScene = !!child.url;
+    const row = document.createElement("div");
+    row.className = "p-node " + (isScene ? "p-scene" : "p-dir");
+    row.style.paddingLeft = 8 + depth * 14 + "px";
+    row.textContent = (isScene ? "" : "▸ ") + child.name.replace(/\.glb$/i, "");
+    if (isScene) {
+      row.onclick = () => {
+        projectsEl.style.display = "none";
+        fetchGlb(new URL(child.url, baseUrl()).href, child.name);
+      };
+    }
+    container.appendChild(row);
+    renderProjectTree(child, container, depth + 1);
+  }
+}
+
+async function toggleProjects() {
+  const open = projectsEl.style.display !== "block";
+  if (open) {
+    const list = document.getElementById("projects-list");
+    list.textContent = "loading…";
+    try {
+      const tree = await (await fetch(new URL("/api/projects", baseUrl()).href)).json();
+      list.textContent = "";
+      renderProjectTree(tree, list, 0);
+      if (!list.children.length) list.textContent = "no saved scenes found";
+    } catch (e) {
+      list.textContent = `failed: ${e.message}`;
+    }
+  }
+  projectsEl.style.display = open ? "block" : "none";
+}
+
+document.getElementById("btn-projects").onclick = toggleProjects;
+document.addEventListener("click", (e) => {
+  if (projectsEl.style.display === "block" &&
+      !projectsEl.contains(e.target) && e.target.id !== "btn-projects") {
+    projectsEl.style.display = "none";
+  }
+});
+
 // --- scene tree panel -------------------------------------------------------
 // Hierarchical outliner built from the loaded GLB; shown by default.
 // Clicking a row selects the node in 3D (box highlight + info panel).

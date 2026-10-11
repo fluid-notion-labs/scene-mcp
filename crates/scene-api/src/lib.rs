@@ -405,15 +405,82 @@ impl AppState {
 /// runs from the repo root; fall back to the workspace source tree so
 /// `cargo run` works from anywhere.
 fn static_dir(name: &str) -> ServeDir {
+    ServeDir::new(static_path(name))
+}
+
+fn static_path(name: &str) -> std::path::PathBuf {
     let rel = std::path::Path::new(name);
-    let path = if rel.is_dir() {
+    if rel.is_dir() {
         rel.to_path_buf()
     } else {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../")
             .join(name)
-    };
-    ServeDir::new(path)
+    }
+}
+
+/// Project browser: saved scenes (GLBs) under fixtures/, as a hierarchical
+/// tree of directories with scene leaves. Drives the viewer's Projects menu.
+#[derive(serde::Serialize)]
+struct ProjectNode {
+    name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<ProjectNode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+async fn projects() -> impl axum::response::IntoResponse {
+    use axum::Json;
+    let root = static_path("fixtures");
+    let mut tree = ProjectNode { name: "fixtures".into(), children: Vec::new(), url: None };
+    let mut stack = vec![(root.clone(), String::new())];
+    // Collect (relative dir, name) for every .glb, then build the tree.
+    let mut scenes: Vec<(String, String)> = Vec::new();
+    while let Some((dir, rel)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                let rel_child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                stack.push((path, rel_child));
+            } else if name.to_ascii_lowercase().ends_with(".glb") {
+                scenes.push((rel.clone(), name));
+            }
+        }
+    }
+    scenes.sort();
+    for (dir, name) in scenes {
+        let mut node = &mut tree;
+        if !dir.is_empty() {
+            for part in dir.split('/') {
+                let idx = node.children.iter().position(|c| c.name == part);
+                let idx = match idx {
+                    Some(i) => i,
+                    None => {
+                        node.children.push(ProjectNode {
+                            name: part.to_string(),
+                            children: Vec::new(),
+                            url: None,
+                        });
+                        node.children.len() - 1
+                    }
+                };
+                node = &mut node.children[idx];
+            }
+        }
+        node.children.push(ProjectNode {
+            name: name.clone(),
+            children: Vec::new(),
+            url: Some(if dir.is_empty() {
+                format!("/fixtures/{name}")
+            } else {
+                format!("/fixtures/{dir}/{name}")
+            }),
+        });
+    }
+    Json(tree)
 }
 
 pub fn router(state: AppState) -> Router {
@@ -421,6 +488,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(|| async { Redirect::temporary("/viewer/") }))
         .route("/health", get(health))
         .route("/api/tree", get(tree))
+        .route("/api/projects", get(projects))
         .route("/api/bom", get(bom))
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
