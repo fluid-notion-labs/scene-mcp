@@ -12,6 +12,10 @@ explorations repo (which symlinks this directory as `research/scene-mcp/scene-mc
 - `features.md` — feature queue; the cursor marks current position.
 - `docs/architecture.md` — what is actually built: data model, id/extras
   scheme, GLB serialization flow, tool surface.
+- `docs/materials.md` — part materials model (kind + spec + treatment).
+- `docs/sfm-providers.md` — SfM provider survey and backend roles.
+- `docs/gpu-runner.md` — RunPod + R2 GPU runner design.
+- `docs/sfm-experiments-2026-10-10.md` — first live SfM run findings.
 - `research/2026-10-09-review.md` — design review with known issues.
 
 ## Layout
@@ -21,28 +25,39 @@ explorations repo (which symlinks this directory as `research/scene-mcp/scene-mc
 - `crates/scene-mcp/` — `rmcp` stdio MCP server with the authoring tool surface. With `SCENE_API_URL` set, every mutating tool call also pushes the scene to the HTTP API, so GUI clients live-update as the AI authoring session works.
 - `crates/scene-api/` — local HTTP API over a scene (axum): tree, BOM, GLB download/upload. This is what the viewer (and later the Bevy client) talks to.
 - `viewer/` — minimal three.js browser viewer, no build step. Loads GLB by file/drag-drop, the sample fixture, or live from `scene-api`.
+- `crates/scene-frames/` — frame grabber for timelapse / walk-around videos: ffmpeg decode with LRU + keyframe seek, blur ranking, JPG export of the selected set. CLI `info|blur|export`.
+- `crates/scene-sfm/` — backend-neutral `SfmProvider` trait + types (`FrameSet`, `Camera`, `Intrinsic`, `Point3dRgb`, `SfmResult`), COLMAP model parser, `ColmapProvider` (CLI subprocess). CLI `probe|reconstruct|show`.
+- `scripts/remote-sfm/` — GPU runner script (RunPod instance + R2 data plane; design in `docs/gpu-runner.md`).
+- `vendor/` — third-party sources kept as research references (colmap, glomap, Hierarchical-Localization, visloc-rs, cloudrust-mcp, dev-relay).
 - `workflows/` — workflow packs (M3.5).
 - `fixtures/`, `tests/` — sample GLBs and integration tests.
 - `docs/` — architecture documentation.
 
 ## Status
 
-M0–M2 done:
-- 16 MCP tools live over stdio (rmcp 3.5), scene tree as a resource (`scene://tree`).
-- `scene-core`: arena tree, TRS transforms, box/cylinder/plane meshes, reparent cycle check, BOM aggregation, serde round trips. Builds for `wasm32-unknown-unknown`.
+M0–M2 done, plus viewer/scene-api stack:
+- 23 MCP tools live over stdio (rmcp 3.5), scene tree as a resource (`scene://tree`).
+- `scene-core`: arena tree, TRS transforms, box/cylinder/plane meshes, reparent cycle check, BOM aggregation, part materials (kind + spec + treatment, `docs/materials.md`), serde round trips. Builds for `wasm32-unknown-unknown`.
 - `scene-gltf`: GLB export (gltf-json + binary buffer) and import. Own exports round trip with names, hierarchy, part metadata, stable ids (`extras.scene_id`) and parametric dimensions; foreign GLBs import as opaque meshes.
+- `scene-api` + `viewer/`: local HTTP API (tree, BOM, GLB, SSE events, photo upload, viewer log relay) and the browser viewer with live MCP→viewer sync, reference photos and photo-camera frusta.
 
-Verified end to end over a scripted MCP session: scene_new → create_group → add_primitive → set_part_info → bill_of_materials → export_glb → scene_open.
+Current front — video → 3D (SfM) pipeline, cursor at **#23** in `features.md`:
+- `scene-frames` (#22, shipped): video → frame set (decode, blur ranking, selection, JPG export).
+- `scene-sfm` (#23, in progress): `SfmProvider` trait + COLMAP backend; visloc/glomap/hloc planned (see `docs/sfm-providers.md`). GPU runs go through the RunPod + R2 runner (`docs/gpu-runner.md`, `scripts/remote-sfm/`).
+- #24 next: import recovered camera poses back into the scene as photo-camera frusta.
 
-Next: M3 (workflow-grade authoring — first workflow pack), M3.5 (validate_scene), M4 (parts catalogue).
+Also queued: M3 (workflow-grade authoring — first workflow pack), M3.5 (validate_scene), M4 (parts catalogue).
 
 ## Dev
 
 ```
-cargo test -p scene-core
+cargo test --workspace
 cargo run -p scene-mcp   # stdio MCP server
 cargo run -p scene-api   # HTTP API on 127.0.0.1:8787 (sample scene seeded)
 cargo run -p scene-api --example write_fixture   # regenerate fixtures/sample.glb
+cargo run -p scene-frames -- info|blur|export <video|frames-dir> …
+cargo run -p scene-sfm -- probe|reconstruct|show …  # COLMAP backend
+cargo run -p scene-mcp --example demo_birdhouse     # scripted end-to-end demo
 
 # then open http://127.0.0.1:8787/viewer/
 # (scene-api serves viewer/ and fixtures/ itself; alternatively any static
@@ -94,7 +109,7 @@ pi mcp add scene-mcp \
   --cwd /path/to/scene-mcp \
   --env SCENE_API_URL=http://127.0.0.1:8787/api/scene \
   -- cargo run -q -p scene-mcp
-pi mcp list   # should show: connected, 21 tools
+pi mcp list   # should show: connected, 23 tools
 ```
 
 This writes a user-level entry to `~/.pi/agent/mcp.json` (available in every
