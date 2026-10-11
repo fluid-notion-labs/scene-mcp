@@ -398,7 +398,18 @@ function loadGlb(buffer, label) {
 // canvas-texture decal on the part's largest face (which for wall-style
 // diagrams is the face toward the camera); thin parts (edges/bars) get a
 // camera-facing sprite instead, since their largest face is unreadable.
-function labelTexture(text, aspect) {
+// Text color chosen per entity: contrast against the part's own material
+// color (from the GLB PBR material) — dark ink on light panels, bright
+// yellow on dark ones.
+function textColorFor(mesh) {
+  const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  const c = mat && mat.color;
+  if (!c) return "#ffd94f";
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  return lum > 0.45 ? "#20242a" : "#ffd94f";
+}
+
+function labelTexture(text, aspect, color) {
   const cw = 512;
   const ch = Math.max(64, Math.round(cw / aspect));
   const canvas = document.createElement("canvas");
@@ -413,9 +424,11 @@ function labelTexture(text, aspect) {
   }
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(0,0,0,0.9)";
-  ctx.shadowBlur = 6;
-  ctx.fillStyle = "#f0f0f0";
+  ctx.shadowColor = "rgba(0,0,0,0.95)";
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = color;
+  ctx.fillText(text, cw / 2, ch / 2);
+  ctx.shadowBlur = 3;
   ctx.fillText(text, cw / 2, ch / 2);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -439,21 +452,23 @@ function addLabels(model) {
     const faceW = sorted[0], faceH = Math.max(sorted[1], 1e-4);
     const minAxis = dims.indexOf(Math.min(...dims));
     const thin = faceW / faceH > 6;
-    // thin bars get a clamped aspect so the font doesn't shrink to nothing
-    const tex = labelTexture(text, thin ? Math.min(faceW / faceH, 10) : faceW / faceH);
     if (thin) {
-      // thin bar (edge/arrow): billboard sprite so it reads from anywhere.
-      // Width capped — a long edge must not get a bar-length-sized label.
-      const aspect = Math.min(faceW / faceH, 10);
-      const w = Math.min(faceW * 0.9, 2.5);
-      const h = Math.max(w / aspect, 0.12);
-      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-      const sprite = new THREE.Sprite(mat);
-      sprite.scale.set(w, h, 1);
-      sprite.position.copy(center);
-      sprite.renderOrder = 10;
-      obj.add(sprite);
+      // thin bar (edge/arrow): label plane centered on the bar, oriented
+      // WORLD-aligned (facing +Z, up +Y) by cancelling the parent's
+      // rotation — no camera-facing billboards. Width capped so a long
+      // edge doesn't get a bar-length-sized label.
+      const tex = labelTexture(text, 10, textColorFor(obj));
+      const w = Math.min(faceW * 0.8, 2.5);
+      const h = Math.max(w / 10, 0.12);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      plane.renderOrder = 10;
+      plane.position.copy(center);
+      plane.position.z += size.z / 2 + Math.max(w, h) * 0.01;
+      plane.quaternion.copy(obj.getWorldQuaternion(new THREE.Quaternion()).invert());
+      obj.add(plane);
     } else {
+      const tex = labelTexture(text, faceW / faceH, textColorFor(obj));
       // decal on the largest face (smallest-dimension axis, positive side)
       const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(faceW * 0.94, faceH * 0.94), mat);
