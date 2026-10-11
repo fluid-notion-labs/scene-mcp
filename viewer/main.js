@@ -394,6 +394,7 @@ function bindAccordion(headerId, bodyId, caretId, key, defaultOpen) {
   set(stored === null ? defaultOpen : stored === "1");
   return () => body.style.display === "block";
 }
+bindAccordion("acc-settings-header", "acc-settings-body", "acc-settings-caret", "viewer_settings_open", false);
 const photosOpen = bindAccordion("acc-photos-header", "acc-photos-body", "acc-photos-caret", "viewer_photos_open", true);
 bindAccordion("acc-videos-header", "acc-videos-body", "acc-videos-caret", "viewer_videos_open", false);
 if (photosOpen()) showPics();
@@ -446,20 +447,11 @@ document.addEventListener("click", (e) => {
   }
 });
 
-// --- scene tree panel -------------------------------------------------------
-// Hierarchical outliner built from the loaded GLB; shown by default.
+// --- scene tree ------------------------------------------------------------
+// Hierarchical outliner built from the loaded GLB; lives inside the
+// Overview pane as an accordion, open by default.
 // Clicking a row selects the node in 3D (box highlight + info panel).
-const treeEl = document.getElementById("tree");
-const treeBody = document.getElementById("tree-body");
-const treeCaret = document.getElementById("tree-caret");
-const setTreeOpen = (open) => {
-  treeBody.style.display = open ? "block" : "none";
-  treeCaret.textContent = open ? "▾" : "▸";
-  localStorage.setItem("viewer_tree_open", open ? "1" : "0");
-};
-document.getElementById("tree-header").onclick = () =>
-  setTreeOpen(treeBody.style.display !== "block");
-setTreeOpen(localStorage.getItem("viewer_tree_open") !== "0");
+bindAccordion("acc-tree-header", "acc-tree-body", "acc-tree-caret", "viewer_tree_open", true);
 
 let selectedNode = null;
 let selHelper = null;
