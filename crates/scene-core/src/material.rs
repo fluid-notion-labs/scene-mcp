@@ -69,6 +69,30 @@ impl MaterialKind {
     }
 }
 
+impl MaterialKind {
+    /// Presentation tint used by GLB export and clients (sRGB [r,g,b] 0-1).
+    /// Deliberately muted; values only need to be stable and
+    /// distinguishable between families.
+    pub fn base_color(self) -> [f32; 3] {
+        match self {
+            MaterialKind::Timber => [0.55, 0.40, 0.26],
+            MaterialKind::Steel => [0.60, 0.63, 0.68],
+            MaterialKind::MetalSheet => [0.45, 0.52, 0.60],
+            MaterialKind::FibreCement => [0.78, 0.78, 0.74],
+            MaterialKind::Plasterboard => [0.92, 0.92, 0.90],
+            MaterialKind::WoodPanel => [0.62, 0.48, 0.32],
+            MaterialKind::Insulation => [0.95, 0.85, 0.45],
+            MaterialKind::Membrane => [0.35, 0.38, 0.42],
+            MaterialKind::Concrete => [0.70, 0.70, 0.68],
+            MaterialKind::Masonry => [0.60, 0.45, 0.38],
+            MaterialKind::Aac => [0.88, 0.88, 0.84],
+            MaterialKind::Plastic => [0.30, 0.55, 0.70],
+            MaterialKind::Glass => [0.55, 0.75, 0.80],
+            MaterialKind::Other => [0.62, 0.62, 0.62],
+        }
+    }
+}
+
 impl fmt::Display for MaterialKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

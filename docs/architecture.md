@@ -118,6 +118,12 @@ Node `extras` carry:
 | `part`      | full `PartInfo` (serde JSON)                               |
 | `primitive` | parametric dimensions, e.g. `{kind:"box",size:[...]}`       |
 
+Every primitive also gets an explicit PBR material (`metallicFactor 0.0`,
+`roughnessFactor 0.9`): base color from the part's material family
+(`MaterialKind::base_color`, neutral gray without one). This is not
+optional — the glTF default for a material-less primitive is
+`metallicFactor 1.0`, which renders black under ambient-only light.
+
 **Import** (`import_glb`): parses with the read-oriented `gltf` crate
 (GLB with embedded blob only — external-buffer `.gltf` is rejected in v0).
 Own exports round trip fully: names, hierarchy, part metadata, `scene_id`,

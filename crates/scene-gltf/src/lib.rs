@@ -190,7 +190,31 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
 
     let mut buffer_state = BufferState { data: Vec::new(), views: Vec::new(), accessors: Vec::new() };
     let mut meshes: Vec<gltf_json::Mesh> = Vec::new();
+    let mut materials: Vec<gltf_json::Material> = Vec::new();
+    let mut material_index: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let mut nodes: Vec<gltf_json::scene::Node> = Vec::with_capacity(order.len());
+
+    // Material for a node: base color from its part material family, else
+    // neutral gray. Always written explicitly: the glTF default for an
+    // omitted material is metallicFactor 1.0, which renders black under
+    // ambient-only light (no environment map in viewers).
+    let mut mat_for = |node: &scene_core::arena::Node| -> u32 {
+        let (name, rgb) = node
+            .part
+            .as_ref()
+            .and_then(|p| p.material.as_ref().map(|m| (format!("{}", m.kind), m.kind.base_color())))
+            .unwrap_or_else(|| ("default".to_string(), [0.72f32, 0.72, 0.72]));
+        *material_index.entry(name.clone()).or_insert_with(|| {
+            let mut mat = gltf_json::Material::default();
+            mat.name = Some(name);
+            mat.pbr_metallic_roughness.base_color_factor =
+                gltf_json::material::PbrBaseColorFactor([rgb[0], rgb[1], rgb[2], 1.0]);
+            mat.pbr_metallic_roughness.metallic_factor = gltf_json::material::StrengthFactor(0.0);
+            mat.pbr_metallic_roughness.roughness_factor = gltf_json::material::StrengthFactor(0.9);
+            materials.push(mat);
+            (materials.len() - 1) as u32
+        })
+    };
 
     for &id in &order {
         let node = arena.get(id).expect("live node");
@@ -218,7 +242,7 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
                     extensions: None,
                     extras: None,
                     indices: Some(idx_acc),
-                    material: None,
+                    material: Some(Index::new(mat_for(node))),
                     mode: gltf_json::validation::Checked::Valid(gltf_json::mesh::Mode::Triangles),
                     targets: None,
                 }],
@@ -302,6 +326,7 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
     }];
     root.nodes = nodes;
     root.meshes = meshes;
+    root.materials = materials;
     root.accessors = buffer_state.accessors;
     root.buffer_views = buffer_state.views;
     root.buffers = vec![Buffer { byte_length: USize64(buffer_state.data.len() as u64), name: None, uri: None, extensions: None, extras: None }];
