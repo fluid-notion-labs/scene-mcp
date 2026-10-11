@@ -40,6 +40,19 @@ impl Primitive {
         matches!(self, Primitive::Box { .. } | Primitive::Cylinder { .. } | Primitive::Plane { .. })
     }
 
+    /// Cheap summary without materializing/cloning the mesh: vertex and
+    /// triangle counts. For parametric primitives the mesh is regenerated
+    /// (small); for imported meshes the stored buffers are only read.
+    pub fn mesh_summary(&self) -> (usize, usize) {
+        match self {
+            Primitive::Imported { mesh } => (mesh.vertex_count(), mesh.triangle_count()),
+            other => {
+                let mesh = other.mesh();
+                (mesh.vertex_count(), mesh.triangle_count())
+            }
+        }
+    }
+
     /// Accepts "box" | "cylinder" | "plane" for the MCP tool surface.
     pub fn kind_name(&self) -> &'static str {
         match self {

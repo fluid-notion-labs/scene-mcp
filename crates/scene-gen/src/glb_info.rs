@@ -89,13 +89,14 @@ fn glb_json(path: impl AsRef<Path>) -> Result<Value> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
         return Err(Error::Api("not a GLB file".into()));
     }
-    // chunk 0: length (u32 LE) + type (0x4E4F534A = JSON)
+    // GLB layout: 12-byte header, then chunks. Chunk = u32 length + u32
+    // type + data. Chunk 0 (JSON, type 0x4E4F534A) data starts at byte 20.
     let chunk_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-    if &bytes[20..24] != b"JSON" {
+    if &bytes[16..20] != b"JSON" {
         return Err(Error::Api("glb: first chunk is not JSON".into()));
     }
-    let end = (24 + chunk_len).min(bytes.len());
-    serde_json::from_slice(&bytes[24..end]).map_err(|e| Error::Api(format!("glb json: {e}")))
+    let end = (20 + chunk_len).min(bytes.len());
+    serde_json::from_slice(&bytes[20..end]).map_err(|e| Error::Api(format!("glb json: {e}")))
 }
 
 fn parse_vec3(v: &Value) -> Option<[f64; 3]> {

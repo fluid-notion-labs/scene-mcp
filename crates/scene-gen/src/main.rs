@@ -3,6 +3,7 @@
 //!
 //! Usage:
 //!   scene-gen probe [--backend tripo|meshy]
+//!   scene-gen inspect <file.glb> [--footprint WxD]
 //!   scene-gen massing <front> [<view2>...] [--backend B] [--out FILE]
 //!                     [--model-version V] [--no-texture]
 //!                     [--texture-quality standard|detailed|extreme]
@@ -49,6 +50,7 @@ fn main() {
 fn usage() -> String {
     "usage:
   scene-gen probe [--backend tripo|meshy]
+  scene-gen inspect <file.glb> [--footprint WxD]
   scene-gen massing <front> [<view2>...] [--backend tripo|meshy] [--out FILE]
                     [--model-version V] [--no-texture]
                     [--texture-quality standard|detailed|extreme]
@@ -69,6 +71,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             match backend.provider().probe() {
                 Availability::Available => println!("backend: available"),
                 Availability::Missing(reason) => println!("backend: missing ({reason})"),
+            }
+            Ok(())
+        }
+        "inspect" => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| -> Box<dyn std::error::Error> { usage().into() })?;
+            let mut footprint = None;
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--footprint" {
+                    let v = args.get(i + 1).cloned().ok_or("--footprint needs WxD")?;
+                    let (w, d) = v
+                        .split_once(['x', 'X'])
+                        .ok_or(format!("--footprint expects WxD, got {v}"))?;
+                    footprint = Some([w.parse()?, d.parse()?]);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            let dims = scene_gen::glb_info::glb_dims(path)?;
+            println!("dims: {:.3} x {:.3} x {:.3} (x,y,z)", dims[0], dims[1], dims[2]);
+            if let Some(fp) = footprint {
+                let s = scene_gen::glb_info::suggested_scale(dims, fp);
+                println!(
+                    "scale for {}x{}: [{:.4}, {:.4}, {:.4}]",
+                    fp[0], fp[1], s[0], s[1], s[2]
+                );
             }
             Ok(())
         }

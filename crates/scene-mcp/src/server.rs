@@ -16,6 +16,7 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::{logs, photos, push};
 use scene_core::{BomEntry, PartInfo, Primitive, Scene, SceneError, Transform, TreeNode};
@@ -308,8 +309,23 @@ impl SceneServer {
     fn get_node(&self, Parameters(p): Parameters<IdParams>) -> Result<CallToolResult, McpError> {
         let st = self.state.lock().unwrap();
         let node = st.scene.get_node(p.id).map_err(err)?;
+        // Never serialize the raw mesh blob (imported meshes can be huge); a
+        // summary keeps the response small and fast.
+        let mesh = node.mesh.as_ref().map(|prim| {
+            let (vertices, triangles) = prim.mesh_summary();
+            json!({ "kind": prim.kind_name(), "vertices": vertices, "triangles": triangles })
+        });
+        let body = json!({
+            "name": node.name,
+            "parent": node.parent,
+            "children": node.children,
+            "transform": node.transform,
+            "mesh": mesh,
+            "part": node.part,
+            "scene_id": node.scene_id,
+        });
         Ok(CallToolResult::success(vec![ContentBlock::text(
-            serde_json::to_string_pretty(node).unwrap(),
+            serde_json::to_string_pretty(&body).unwrap(),
         )]))
     }
 
