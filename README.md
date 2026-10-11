@@ -10,6 +10,7 @@ explorations repo (which symlinks this directory as `research/scene-mcp/scene-mc
 ## Docs
 
 - `features.md` — feature queue; the cursor marks current position.
+- Skill for AI agents: [fluid-notion-labs/scene-mcp-skill](https://github.com/fluid-notion-labs/scene-mcp-skill) (SKILL.md + references, follows the claude-skills convention).
 - `docs/architecture.md` — what is actually built: data model, id/extras
   scheme, GLB serialization flow, tool surface.
 - `docs/materials.md` — part materials model (kind + spec + treatment).
