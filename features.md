@@ -65,7 +65,13 @@ updated as features land; this file is not.
   label param; viewer renders labels as canvas-texture decals on the
   part's largest face, camera-facing sprite fallback for thin bars.
   Visible in the viewer on the contextual architecture demo.
-- [ ] 26. **Edges / arrows between parts.** ◀ HERE Connect diagram nodes:
+- [ ] 28. **Viewer settings panel + lighting controls.** ◀ HERE
+  Hamburger button top-left opens a settings panel: ambient-light
+  intensity slider (viewer adds an `AmbientLight`) and a toggle for the
+  directional light. Settings persist in localStorage.
+  Acceptance: the ambient slider visibly changes scene brightness; the
+  directional toggle and slider values persist across reloads.
+- [ ] 26. **Edges / arrows between parts.** Connect diagram nodes:
   parametric `edge` primitive (thin bar + arrowhead cone) from node A
   to node B (explicit endpoints or auto between node origins),
   rendered as line + arrowhead in the viewer. Acceptance: an edge

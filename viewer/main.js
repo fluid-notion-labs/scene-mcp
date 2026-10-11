@@ -224,6 +224,40 @@ const dir = new THREE.DirectionalLight(0xffffff, 1.6);
 dir.position.set(4, 8, 5);
 scene.add(dir);
 
+// --- settings panel (☰) ---------------------------------------------------
+// Ambient-light intensity + directional-light toggle, persisted in
+// localStorage. The ambient light exists so dim scenes stay readable.
+const ambient = new THREE.AmbientLight(0xffffff, parseFloat(localStorage.getItem("viewer_ambient") ?? "0.6"));
+scene.add(ambient);
+dir.visible = localStorage.getItem("viewer_directional") !== "0";
+
+const settingsEl = document.getElementById("settings");
+const ambientSlider = document.getElementById("set-ambient");
+const ambientVal = document.getElementById("set-ambient-val");
+const dirToggle = document.getElementById("set-directional");
+
+ambientSlider.value = ambient.intensity;
+ambientVal.textContent = ambient.intensity.toFixed(2);
+ambientSlider.oninput = () => {
+  ambient.intensity = parseFloat(ambientSlider.value);
+  ambientVal.textContent = ambient.intensity.toFixed(2);
+  localStorage.setItem("viewer_ambient", String(ambient.intensity));
+};
+dirToggle.checked = dir.visible;
+dirToggle.onchange = () => {
+  dir.visible = dirToggle.checked;
+  localStorage.setItem("viewer_directional", dir.visible ? "1" : "0");
+};
+
+const setPanel = (open) => {
+  settingsEl.style.display = open ? "block" : "none";
+  localStorage.setItem("viewer_settings", open ? "1" : "0");
+};
+document.getElementById("btn-settings").onclick = () =>
+  setPanel(settingsEl.style.display !== "block");
+document.getElementById("btn-settings-close").onclick = () => setPanel(false);
+settingsEl.style.display = localStorage.getItem("viewer_settings") === "1" ? "block" : "none";
+
 const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2c3138);
 scene.add(grid);
 

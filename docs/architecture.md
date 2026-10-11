@@ -247,7 +247,11 @@ live from scene-api: "Live" fetches `/api/scene.glb` and subscribes to
 `/api/events` (SSE), refetching the GLB on every scene change — so
 MCP-driven authoring appears in the browser as it happens.
 OrbitControls, hemisphere+directional light, grid, auto-framing camera on
-load. Clicking a mesh walks up the node chain and shows the first
+load. A ☰ settings panel (top-left) controls ambient-light intensity and
+the directional-light toggle, persisted in localStorage. Part labels
+(`extras.part.label`) render as canvas-texture decals on the part's
+largest face, with camera-facing sprites for thin parts. Clicking a mesh
+walks up the node chain and shows the first
 `userData` carrying glTF extras — node name, `scene_id`, `part` (part_id +
 notes). Console logging follows a level ladder (`?log=` / `localStorage`,
 default `info`); every entry that passes the filter is also batched-POSTed
