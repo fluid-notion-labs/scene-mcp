@@ -442,11 +442,14 @@ function addLabels(model) {
     // thin bars get a clamped aspect so the font doesn't shrink to nothing
     const tex = labelTexture(text, thin ? Math.min(faceW / faceH, 10) : faceW / faceH);
     if (thin) {
-      // thin bar (edge/arrow): billboard sprite so it reads from anywhere
+      // thin bar (edge/arrow): billboard sprite so it reads from anywhere.
+      // Width capped — a long edge must not get a bar-length-sized label.
       const aspect = Math.min(faceW / faceH, 10);
+      const w = Math.min(faceW * 0.9, 2.5);
+      const h = Math.max(w / aspect, 0.12);
       const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
       const sprite = new THREE.Sprite(mat);
-      sprite.scale.set(faceW * 0.9, faceW * 0.9 / aspect, 1);
+      sprite.scale.set(w, h, 1);
       sprite.position.copy(center);
       sprite.renderOrder = 10;
       obj.add(sprite);
@@ -506,8 +509,7 @@ document.getElementById("btn-sample").onclick = () =>
 
 const liveUrl = () => new URL("/api/scene.glb", baseUrl()).href;
 
-document.getElementById("btn-live").onclick = () => {
-  btnRefresh.style.display = "";
+function connectLive() {
   if (liveEvents) liveEvents.close();
   // SSE: scene-api sends a named "changed" event on every scene change;
   // each event re-fetches the GLB. Initial value arrives on subscribe.
@@ -526,17 +528,23 @@ document.getElementById("btn-live").onclick = () => {
     refreshPhotoBadge();
     refreshPhotoCams();
   });
-  refreshPhotoCams();
   liveEvents.onerror = (ev) => {
-    // EventSource reconnects by itself; only report if the connection
-    // actually closed (readyState CLOSED), not during auto-reconnect.
+    // EventSource reconnects by itself while readyState is CONNECTING;
+    // if it gave up entirely (CLOSED), retry on our own after a pause.
     if (liveEvents.readyState === EventSource.CLOSED) {
-      log("error", "SSE closed — press Live to reconnect");
-      setStatus("live connection lost — press Live to reconnect", true);
+      log("error", "SSE closed — reconnecting in 2s");
+      setStatus("live connection lost — reconnecting…", true);
+      setTimeout(connectLive, 2000);
     } else {
       log("debug", `SSE error (readyState ${liveEvents.readyState}), auto-reconnect pending`);
     }
   };
+}
+
+document.getElementById("btn-live").onclick = () => {
+  btnRefresh.style.display = "";
+  connectLive();
+  refreshPhotoCams();
   fetchGlb(liveUrl(), "live scene");
 };
 
