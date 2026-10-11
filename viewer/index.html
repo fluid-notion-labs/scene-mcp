@@ -50,6 +50,7 @@
     font-size: 12px; padding: 3px 8px; color: #ccc;
   }
   #projects-list { display: block; }
+  #projects-list .p-node { display: flex; align-items: center; gap: 4px; }
   #projects .p-dir { color: #888; }
   #projects .p-scene { cursor: pointer; border-radius: 4px; }
   #projects .p-scene:hover { background: #2b3037; color: #fff; }
@@ -164,7 +165,7 @@
     </div>
   </div>
 </div>
-<div id="projects"><div class="p-node p-dir">saved scenes</div><div id="projects-list" class="p-node p-dir">loading…</div><div class="p-note">click to view; open via <code>scene_open</code> in the MCP session to edit</div></div>
+<div id="projects"><div class="p-node p-dir">saved scenes</div><div id="projects-list">loading…</div><div class="p-note">click to view; open via <code>scene_open</code> in the MCP session to edit</div></div>
 <div id="drop">drop GLB to load</div>
 <canvas id="c"></canvas>
 <script type="importmap">
