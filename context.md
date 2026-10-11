@@ -1,101 +1,65 @@
-# Compacted context — session "does cloudflare containers have access to gpu"
+# Session context — 2026-10-11
 
-Source: `~/.pi/agent/sessions/--home-nick-projects-explorations-nursery-scene-mcp--/2026-10-10T04-48-15-882Z_01a12423-ea08-7175-b6b4-4113a08138f6.jsonl`
-(2026-10-10 04:48–05:27 UTC. Compacted manually 2026-10-10.)
+Snapshot of where things stand. Scratch notes, not committed (add to .gitignore if it bothers you).
 
-## What this session was
+## Repo state
 
-Two threads in one session: (1) a GPU/cloud-hosting question, (2) scoping the
-timelapse → SfM → camera-poses pipeline for this repo. The second is the one
-that matters going forward.
+- Branch `main` at `124fb29`. Working tree clean except this file.
+- `cargo test --workspace`: green (53 passed).
+- scene-api running on 127.0.0.1:8787; viewer connected.
 
-## Thread 1 — Cloudflare GPUs (answered, no follow-up needed)
+## Done this session (diagramming burst, ~10:58–11:40)
 
-- Cloudflare Containers has **no GPU access**. Cloudflare does not sell
-  raw/virtual GPU instances at all.
-- Cheapest/easiest GPU at Cloudflare = **Workers AI** (per-token managed
-  inference, limited model catalog, free daily allocation) — only fits if a
-  catalog model works.
-- Raw GPU (own container/runtime): RunPod / Vast.ai (~$0.20–0.40/hr
-  community 4090-class) cheapest for burst; Lambda Cloud ~$0.50–0.75/hr
-  A10/4090; Hetzner dedicated cheapest for always-on (~€100–200/mo);
-  AWS/GCP/Azure most expensive.
-- For the SfM workload the session settled on **Lambda Cloud, 1× A10 24GB
-  (~$0.60/hr)** — but note the visloc-rs decision below makes this
-  optional, since wgpu runs on any GPU (even CPU/Colab).
+- **Replanned the queue** (`9eaa9b6`): deferred the SfM/runpod entries,
+  queued diagramming as #25–27 ahead of the massing work.
+- **Shipped #25 — text labels on parts** (`63b5e9a`): `label` on `PartInfo`
+  (rides `extras.part`, GLB round trip tested), `set_part_info` label param;
+  viewer renders canvas-texture decals on the part's largest face, with a
+  camera-facing sprite fallback for thin bars.
+- **Shipped #28 — viewer settings panel** (`1aa4e34`, checked off `c4c9be0`):
+  ☰ hamburger top-left — ambient-light slider (0–3, default 0.6) +
+  directional-light toggle, persisted in localStorage.
+- **Fixed en route** (`d640257`): GLB export wrote glTF-default
+  metallicFactor 1.0 → rendered black under ambient-only light. Export now
+  writes explicit PBR materials (metallic 0) with per-family base colors.
+- **Viewer label polish** (`4bb431d`, `f3e8618`): capped edge-label sprite
+  size, SSE auto-reconnect after fatal close, world-aligned edge labels,
+  per-entity contrast text color.
+- **Fixtures**: labeled contextual architecture diagram (vertical, 9 nodes
+  + 9 edges, `3271a60`), then `ai-harness-memory` map fixture — local +
+  cloudflare architectures side by side (`124fb29`). Built by hand via MCP
+  tools (planes/boxes + edge bars), no labels-to-layout tooling yet.
 
-## Thread 2 — Timelapse → SfM pipeline (the real work)
+## Next up: cursor at #26
 
-### Goal
+- **#26 Edges/arrows between parts**: parametric `edge` primitive (thin bar
+  + arrowhead cone) from node A to node B — explicit endpoints or auto
+  between node origins. Viewer renders line + arrowhead. Acceptance: edge
+  between two labeled planes reads as an arrow; GLB round trip.
+- **#27** follows: diagram doc format (JSON, Mermaid-flavored) + MCP tool
+  `build_diagram`, accepting Mermaid flowchart text. First use: contextual
+  architecture (`research/context/architecture.md`).
+- The manual demos used plain edge bars — the arrowhead primitive is the
+  unshipped part of #26.
 
-User has a timelapse (video) of walking around a structure. End result:
-**SfM reconstruction + camera poses for N frames**, imported into this repo
-so the viewer shows the real walk-around path as camera frusta (upgrading
-feature #19's guessed poses to real ones).
+## Known issues / housekeeping
 
-### Key decisions
+- Untracked symlink `explorations -> ../../../explorations/` at repo root
+  (created during this session, purpose unclear — self-referential back to
+  the parent repo). Awaiting user decision: delete, ignore, or commit.
+- Viewer parse error on first refetch after `scene_new` (empty scene) —
+  seen in logs today as `RangeError: offset is outside the bounds of the
+  DataView`; recovers next version. Cause: refetch racing the GLB rewrite.
+- SSE drops every ~90 s (auto-reconnect covers it); stale MCP server
+  processes accumulate across reloads.
+- Phone videos/photos pull still pending user (adb ready, no device
+  attached; files can go to `~/Pictures/phone-pulls/`).
 
-1. **SfM = visloc-rs**, not COLMAP. `vendor/visloc-rs` (588 MB, shallow
-   clone from an earlier session) is pure Rust, GPU via **wgpu** (no CUDA
-   toolchain), benchmarked faster + more accurate than COLMAP on both
-   photo SfM (ETH3D: 3.46× faster, 3.50 vs 4.68 cm) and video SfM (EuRoC:
-   beats COLMAP CUDA on 8/8). Reads/writes COLMAP format, so nothing is
-   locked in. Entry points: `gsplat_photos` (poses + splat/mesh),
-   `unordered_sfm_demo` (poses + sparse cloud only).
-   ```
-   cargo run --release -p visloc-gsplat-train --features gpu,euroc \
-     --example gsplat_photos -- --images ./frames --out runs/structure
-   ```
-2. **visloc-rs has no video input** (no mp4/ffmpeg anywhere in it) — so the
-   frame-grabber step below is exactly the gap to fill, and it lives in
-   this repo.
-3. **Frame grabber (#22)**: new crate `crates/scene-frames`. Opens the video
-   once, in-memory LRU of decoded frames around the current index;
-   `get_frame(i)` — cache hit instant, miss seeks to nearest preceding
-   keyframe and decodes forward, backfills ±N. Plus keep/drop selection,
-   blur-score ranking (drop motion-blurred frames before SfM), bulk JPG
-   export. CLI-first; MCP tools later if stepping-through happens from a
-   session. Local, no GPU.
-4. **Provider architecture (#23)**: COLMAP etc. planned as swappable
-   backends behind a `SfmProvider` API in a `crates/scene-sfm`. Documented
-   in `docs/sfm-providers.md` (capability matrix):
-   - visloc-rs — covers everything (SfM, localization 98.96% @ 2.9 mm,
-     sparse/dense, 3DGS) — **default**
-   - COLMAP — full coverage incl. dense MVS, no splats
-   - GLOMAP — global SfM speed only (COLMAP front-end)
-   - hloc — best photo localization
-   - Meshroom/AliceVision, ODM — best dense mesh/ortho
-   Escalation ladder if visloc fails a scene: GLOMAP → COLMAP → hloc.
+## Parked (deferred by 9eaa9b6, not forgotten)
 
-### Artifacts produced (committed)
-
-- `features.md` — queued **#22** (scene-frames frame grabber), **#23**
-  (SfM run over frame set via scene-sfm provider), **#24** (import
-  recovered poses as photo cameras) — commit `68aa64b`.
-- `docs/sfm-providers.md` — provider assay + matrix + API plan; #23
-  rewritten around it — commit `206df13`.
-- `vendor/` — shallow clones added (gitignored): `colmap`, `glomap`,
-  `Hierarchical-Localization` (reference reading only, not dependencies;
-  visloc-rs was already there).
-- Existing scratch: `tmp/house_sfm*` (focal-scan runs), `tmp/sfm_spike/`
-  (synthetic overlapping images + ground-truth poses,
-  `tmp/sfm_spike/out/{cameras,images,points3D}.txt` in COLMAP text
-  format), `tmp/photos-*` (real photo sets).
-
-### Where it stopped
-
-Session ended stalled: after "lets look at sfm+camera-pos now" (explored
-tmp/ fixtures) the user asked about **reconstructing materials from the SfM
-mesh bag, and whether SfM does features** — the model returned empty
-responses and never answered. That question is **open**. (The "does SfM do
-features" part: yes — feature detection/matching is the core of SfM; the
-unanswered part is using mesh + imagery to recover per-part materials.)
-
-## Next steps
-
-1. Answer the materials-reconstruction question (open from the end of the
-   session).
-2. Scaffold `crates/scene-frames` (#22) — per queue, though cursor is at
-   #21 (spatial features); user was deciding whether to jump ahead.
-3. Build `crates/scene-sfm` provider API (#23) around visloc-rs default.
-4. Pose import into the viewer (#24).
+- **#29 generative massing**: user's building 10 × 12 m footprint;
+  hyperlapse video `tmp/walkaround-20261010.mp4` (8 s, 241 frames, 1080×1920).
+  `tmp/frames-walkaround/` is BAD (torn first/last frames) — re-extract with
+  `scene-frames` and verify before use. Meshy ~30 credits/run, one shot.
+  Tripo backend ready, no API key yet (~3× cheaper).
+- SfM (visloc-rs) experiments: see `docs/sfm-experiments-2026-10-10.md`.
