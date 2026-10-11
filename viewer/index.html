@@ -60,55 +60,30 @@
     align-items: center; justify-content: center;
     font-size: 18px; pointer-events: none;
   }
-  #pics {
-    position: fixed; top: 44px; left: 8px; z-index: 15;
-    background: rgba(20, 23, 26, .95); border: 1px solid #333;
-    border-radius: 6px; padding: 8px; max-width: 340px; max-height: 70vh;
-    overflow-y: auto; display: none;
-  }
-  #pics h3 { font-size: 12px; font-weight: normal; color: #888; margin: 0 0 6px;
-    display: flex; align-items: center; justify-content: space-between; }
-  #pics .del {
+  /* overview pane: photos & videos accordions */
+  .acc { border-top: 1px solid #333; margin-top: 6px; }
+  .acc-header h3 { display: flex; align-items: center; gap: 6px; }
+  .acc-body { padding: 0 10px 8px; max-height: 45vh; overflow-y: auto; }
+  button.clear { background: #2b3037; border: 1px solid #444; color: #aaa;
+    font-size: 11px; padding: 2px 8px; border-radius: 4px; cursor: pointer; }
+  button.clear:hover { background: #3a2020; color: #ff6b6b; border-color: #553333; }
+  button:disabled { opacity: .35; cursor: default; }
+  button:disabled:hover { background: #2b3037; }
+  #ov-photos .del, #ov-videos .del {
     position: absolute; top: 2px; left: 2px; z-index: 2;
     background: rgba(20,23,26,.75); border: none; color: #ccc; cursor: pointer;
     font-size: 13px; padding: 2px 6px; border-radius: 4px;
   }
-  #pics .del:hover { background: #3a2020; color: #ff6b6b; }
-  #pics .clear { background: #2b3037; border: 1px solid #444; color: #aaa;
-    font-size: 11px; padding: 2px 8px; border-radius: 4px; cursor: pointer; }
-  #pics .clear:hover { background: #3a2020; color: #ff6b6b; border-color: #553333; }
-  #pics .photo { position: relative; }
-  #pics .photo { margin-bottom: 8px; }
-  #pics img { display: block; max-width: 300px; max-height: 200px;
+  #ov-photos .del:hover, #ov-videos .del:hover { background: #3a2020; color: #ff6b6b; }
+  #ov-photos .photo, #ov-videos .photo { position: relative; margin-bottom: 8px; }
+  #ov-photos img { display: block; max-width: 240px; max-height: 180px;
     border-radius: 4px; cursor: zoom-in; }
-  #pics .pname { font-size: 11px; color: #999; margin-top: 2px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #pics .pname .cam { color: #7db8ff; }
-  #pics .empty { color: #888; font-size: 12px; }
-  #pics .progress { color: #aaa; font-size: 12px; }
-  #vids {
-    position: fixed; top: 44px; left: 8px; z-index: 15;
-    background: rgba(20, 23, 26, .95); border: 1px solid #333;
-    border-radius: 6px; padding: 8px; max-width: 340px; max-height: 70vh;
-    overflow-y: auto; display: none;
-  }
-  #vids h3 { font-size: 12px; font-weight: normal; color: #888; margin: 0 0 6px;
-    display: flex; align-items: center; justify-content: space-between; }
-  #vids .del {
-    position: absolute; top: 2px; left: 2px; z-index: 2;
-    background: rgba(20,23,26,.75); border: none; color: #ccc; cursor: pointer;
-    font-size: 13px; padding: 2px 6px; border-radius: 4px;
-  }
-  #vids .del:hover { background: #3a2020; color: #ff6b6b; }
-  #vids .clear { background: #2b3037; border: 1px solid #444; color: #aaa;
-    font-size: 11px; padding: 2px 8px; border-radius: 4px; cursor: pointer; }
-  #vids .clear:hover { background: #3a2020; color: #ff6b6b; border-color: #553333; }
-  #vids .photo { position: relative; margin-bottom: 8px; }
-  #vids video { display: block; width: 300px; max-height: 220px; border-radius: 4px;
+  #ov-videos video { display: block; width: 240px; max-height: 180px; border-radius: 4px;
     background: #000; }
-  #vids .pname { font-size: 11px; color: #999; margin-top: 2px;
+  #ov-photos .pname, #ov-videos .pname { font-size: 11px; color: #999; margin-top: 2px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #vids .empty { color: #888; font-size: 12px; }
+  #ov-photos .pname .cam { color: #7db8ff; }
+  #ov-photos .empty, #ov-videos .empty { color: #888; font-size: 12px; }
   #toast {
     position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
     z-index: 30; background: rgba(40, 44, 50, .95); color: #eee;
@@ -117,10 +92,10 @@
     pointer-events: none;
   }
   #toast.show { opacity: 1; }
-  #settings {
+  #overview {
     position: fixed; top: 44px; left: 8px; z-index: 15;
     background: rgba(20, 23, 26, .95); border: 1px solid #333;
-    border-radius: 6px; width: 240px; display: none;
+    border-radius: 6px; width: 280px; display: none;
   }
   .panel-header {
     display: flex; align-items: center; justify-content: space-between;
@@ -131,10 +106,10 @@
   .panel-header .caret { color: #777; margin-left: 6px; }
   .panel-header h3 { font-size: 12px; font-weight: normal; color: #888; margin: 0;
     display: flex; align-items: center; gap: 6px; }
-  #settings-body { padding: 0 12px 10px; }
-  #settings .set-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
-  #settings input[type=range] { flex: 1; }
-  #settings .val { color: #888; width: 36px; text-align: right; }
+  #overview-body { padding: 8px 12px 10px; }
+  #overview .set-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+  #overview input[type=range] { flex: 1; }
+  #overview .val { color: #888; width: 36px; text-align: right; }
   #tree {
     position: fixed; left: 8px; bottom: 44px; z-index: 14;
     background: rgba(20, 23, 26, .95); border: 1px solid #333;
@@ -160,30 +135,33 @@
 </head>
 <body>
 <div id="bar">
+  <button id="btn-overview" title="Overview: display settings, photos, videos">☰</button>
   <button id="btn-projects" title="Saved scenes">Projects ▾</button>
-  <button id="btn-settings" title="Settings">☰</button>
-  <label class="file">Open GLB… <input id="file" type="file" accept=".glb" hidden></label>
-  <button id="btn-sample">Sample</button>
-  <button id="btn-live">Live</button>
+  <label class="file">Open Model <input id="file" type="file" accept=".glb" hidden></label>
+  <label class="file" title="Upload photos & videos for reconstruction (SfM)">SFM <input id="sfm" type="file" accept="image/*,video/*" multiple hidden></label>
+  <button id="btn-cams" title="Photo camera poses (coming later)" disabled>📐 Cameras</button>
   <button id="btn-refresh" title="Re-fetch from API server" style="display:none">↻</button>
-  <label class="file" title="Upload reference photos (multi-select, drag-drop, paste)">📷 Picture <input id="photo" type="file" accept="image/*" multiple hidden></label>
-  <button id="btn-pics" title="Uploaded reference photos">Pictures</button>
-  <label class="file" title="Upload a timelapse / walk-around video for the SfM pipeline">🎬 Video <input id="video" type="file" accept="video/*" hidden></label>
-  <button id="btn-vids" title="Uploaded videos">Videos</button>
-  <button id="btn-cams" title="Show/hide the camera poses the agent guessed for each photo (frustum + image)">📐 Cameras</button>
   <input id="api-url" value="" placeholder="api base (blank = this server)" title="scene-api base URL — blank when served by scene-api itself">
   <span style="color:#666">drag &amp; drop a .glb anywhere</span>
 </div>
 <div id="status"></div>
 <div id="info"></div>
 <div id="toast"></div>
-<div id="pics"><h3>Reference photos <button class="clear" id="btn-clear-pics">Clear all</button></h3><div id="pics-list" class="empty">loading…</div></div>
-<div id="vids"><h3>Videos <button class="clear" id="btn-clear-vids">Clear all</button></h3><div id="vids-list" class="empty">no videos</div></div>
-<div id="settings">
-  <div class="panel-header" id="settings-header"><h3>Settings</h3><span><span class="caret" id="settings-caret">▾</span><button class="clear" id="btn-settings-close">✕</button></span></div>
-  <div id="settings-body">
-    <label class="set-row">Ambient <input id="set-ambient" type="range" min="0" max="3" step="0.05"><span class="val" id="set-ambient-val"></span></label>
-    <label class="set-row"><input id="set-directional" type="checkbox"> Directional light</label>
+<div id="overview">
+  <div class="panel-header" id="overview-header"><h3>Overview</h3><span><span class="caret" id="overview-caret">▾</span><button class="clear" id="btn-overview-close">✕</button></span></div>
+  <div id="overview-body">
+    <div style="padding: 0 2px">
+      <label class="set-row">Ambient <input id="set-ambient" type="range" min="0" max="3" step="0.05"><span class="val" id="set-ambient-val"></span></label>
+      <label class="set-row"><input id="set-directional" type="checkbox"> Directional light</label>
+    </div>
+    <div class="acc" id="ov-photos">
+      <div class="panel-header acc-header" id="acc-photos-header"><h3>Photos <span id="photos-count" style="color:#666"></span></h3><span><span class="caret" id="acc-photos-caret">▾</span><button class="clear" id="btn-clear-pics">Clear all</button></span></div>
+      <div class="acc-body" id="acc-photos-body"><div id="pics-list" class="empty">loading…</div></div>
+    </div>
+    <div class="acc" id="ov-videos">
+      <div class="panel-header acc-header" id="acc-videos-header"><h3>Videos <span id="videos-count" style="color:#666"></span></h3><span><span class="caret" id="acc-videos-caret">▾</span><button class="clear" id="btn-clear-vids">Clear all</button></span></div>
+      <div class="acc-body" id="acc-videos-body"><div id="vids-list" class="empty">no videos</div></div>
+    </div>
   </div>
 </div>
 <div id="tree">

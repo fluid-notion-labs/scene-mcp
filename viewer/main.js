@@ -53,11 +53,10 @@ function flushLogs() {
     body: JSON.stringify({ entries: batch }),
   }).catch((e) => console.debug(`[viewer] log relay failed: ${e.message}`));
 }
-// --- reference photos -----------------------------------------------------
-// "📷 Picture" uploads an image to scene-api (/api/photos); the agent can
-// view it via the get_viewer_photo MCP tool. "Pictures" toggles a popup
-// listing the uploaded photos.
-const picsPopup = document.getElementById("pics");
+// --- reference photos & videos -------------------------------------------
+// The SFM button uploads images (/api/photos) and videos (/api/videos);
+// both listings live in the Overview pane as accordions. The agent reads
+// photos via the get_viewer_photo MCP tool.
 const picsList = document.getElementById("pics-list");
 
 const photosUrl = (path) => `${baseUrl()}${path}`;
@@ -67,17 +66,13 @@ function refreshPhotoBadge() {
     .then((r) => r.json())
     .then((j) => {
       const n = j.photos.length;
-      document.getElementById("btn-pics").textContent =
-        n ? `Pictures (${n})` : "Pictures";
+      const el = document.getElementById("photos-count");
+      if (el) el.textContent = n ? `(${n})` : "";
+      const body = document.getElementById("acc-photos-body");
+      if (body && body.style.display === "block") showPics();
     })
     .catch(() => {});
 }
-
-document.getElementById("photo").addEventListener("change", (e) => {
-  const files = [...e.target.files];
-  e.target.value = "";
-  uploadPhotos(files);
-});
 
 function toast(msg, ms = 2600) {
   const el = document.getElementById("toast");
@@ -117,14 +112,13 @@ async function uploadPhotos(files) {
   toast(`${ok} photo${ok === 1 ? "" : "s"} uploaded`);
   refreshPhotoBadge();
   refreshPhotoCams();
-  if (picsPopup.style.display === "block") showPics();
+  showPics();
 }
 
 // --- reference videos ------------------------------------------------------
-// "🎬 Video" uploads a timelapse/walk-around video to scene-api
-// (/api/videos, raw bytes, filename as ?name=). The Videos popup lists
-// them with inline playback; the SfM pipeline (#22–#24) consumes them.
-const vidsPopup = document.getElementById("vids");
+// Videos upload to scene-api (/api/videos, raw bytes, filename as ?name=);
+// the Videos accordion in the Overview pane lists them with inline
+// playback; the SfM pipeline (#22–#24) consumes them.
 const vidsList = document.getElementById("vids-list");
 
 const videosUrl = (path) => `${baseUrl()}${path}`;
@@ -134,17 +128,13 @@ function refreshVideoBadge() {
     .then((r) => r.json())
     .then((j) => {
       const n = j.videos.length;
-      document.getElementById("btn-vids").textContent =
-        n ? `Videos (${n})` : "Videos";
+      const el = document.getElementById("videos-count");
+      if (el) el.textContent = n ? `(${n})` : "";
+      const body = document.getElementById("acc-videos-body");
+      if (body && body.style.display === "block") showVids();
     })
     .catch(() => {});
 }
-
-document.getElementById("video").addEventListener("change", (e) => {
-  const files = [...e.target.files];
-  e.target.value = "";
-  uploadVideos(files);
-});
 
 // Upload videos one by one (sequential, so failures are per-file).
 // Body is the raw file; the filename goes in the ?name= query because
@@ -169,13 +159,12 @@ async function uploadVideos(files) {
   log("info", `videos: ${ok}/${vids.length} uploaded`);
   toast(`${ok} video${ok === 1 ? "" : "s"} uploaded`);
   refreshVideoBadge();
-  if (vidsPopup.style.display === "block") showVids();
+  showVids();
 }
 
 async function showVids() {
   vidsList.className = "empty";
   vidsList.textContent = "loading…";
-  vidsPopup.style.display = "block";
   try {
     const j = await (await fetch(videosUrl("/api/videos"))).json();
     if (!j.videos.length) {
@@ -223,11 +212,6 @@ async function showVids() {
   }
 }
 
-document.getElementById("btn-vids").onclick = () => {
-  if (vidsPopup.style.display === "block") vidsPopup.style.display = "none";
-  else showVids();
-};
-
 document.getElementById("btn-clear-vids").onclick = async () => {
   try {
     await fetch(videosUrl("/api/videos"), { method: "DELETE" });
@@ -251,7 +235,6 @@ addEventListener("paste", (e) => {
 async function showPics() {
   picsList.className = "empty";
   picsList.textContent = "loading…";
-  picsPopup.style.display = "block";
   try {
     const j = await (await fetch(photosUrl("/api/photos"))).json();
     if (!j.photos.length) {
@@ -312,13 +295,15 @@ document.getElementById("btn-clear-pics").onclick = async () => {
   }
 };
 
-document.getElementById("btn-pics").onclick = () => {
-  if (picsPopup.style.display === "block") picsPopup.style.display = "none";
-  else showPics();
-};
+// SFM upload: one file input for photos and videos, routed by type.
+document.getElementById("sfm").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  uploadPhotos(files);
+  uploadVideos(files);
+});
 
 log("info", `viewer ${VERSION} started (log level ${logLevel})`);
-refreshPhotoBadge();
 
 const statusEl = document.getElementById("status");
 const infoEl = document.getElementById("info");
@@ -344,16 +329,16 @@ const dir = new THREE.DirectionalLight(0xffffff, 1.6);
 dir.position.set(4, 8, 5);
 scene.add(dir);
 
-// --- settings panel (☰) ---------------------------------------------------
+// --- overview panel (☰) --------------------------------------------------
 // Ambient-light intensity + directional-light toggle, persisted in
 // localStorage. The ambient light exists so dim scenes stay readable.
 const ambient = new THREE.AmbientLight(0xffffff, parseFloat(localStorage.getItem("viewer_ambient") ?? "0.6"));
 scene.add(ambient);
 dir.visible = localStorage.getItem("viewer_directional") !== "0";
 
-const settingsEl = document.getElementById("settings");
-const settingsBody = document.getElementById("settings-body");
-const settingsCaret = document.getElementById("settings-caret");
+const overviewEl = document.getElementById("overview");
+const overviewBody = document.getElementById("overview-body");
+const overviewCaret = document.getElementById("overview-caret");
 const ambientSlider = document.getElementById("set-ambient");
 const ambientVal = document.getElementById("set-ambient-val");
 const dirToggle = document.getElementById("set-directional");
@@ -371,26 +356,47 @@ dirToggle.onchange = () => {
   localStorage.setItem("viewer_directional", dir.visible ? "1" : "0");
 };
 
-const setPanel = (open) => {
-  settingsEl.style.display = open ? "block" : "none";
-  localStorage.setItem("viewer_settings_open", open ? "1" : "0");
+const setOverview = (open) => {
+  overviewEl.style.display = open ? "block" : "none";
+  localStorage.setItem("viewer_overview_open", open ? "1" : "0");
 };
-document.getElementById("btn-settings").onclick = () =>
-  setPanel(settingsEl.style.display !== "block");
-document.getElementById("btn-settings-close").onclick = () => setPanel(false);
-settingsEl.style.display = localStorage.getItem("viewer_settings_open") === "1" ? "block" : "none";
+document.getElementById("btn-overview").onclick = () =>
+  setOverview(overviewEl.style.display !== "block");
+document.getElementById("btn-overview-close").onclick = () => setOverview(false);
+overviewEl.style.display = localStorage.getItem("viewer_overview_open") === "1" ? "block" : "none";
 
 // accordion body: click the header to collapse/expand, state persisted
-const setSettingsBody = (open) => {
-  settingsBody.style.display = open ? "block" : "none";
-  settingsCaret.textContent = open ? "▾" : "▸";
-  localStorage.setItem("viewer_settings_body", open ? "1" : "0");
+const setOverviewBody = (open) => {
+  overviewBody.style.display = open ? "block" : "none";
+  overviewCaret.textContent = open ? "▾" : "▸";
+  localStorage.setItem("viewer_overview_body", open ? "1" : "0");
 };
-document.getElementById("settings-header").onclick = (e) => {
-  if (e.target.id === "btn-settings-close") return;
-  setSettingsBody(settingsBody.style.display !== "block");
+document.getElementById("overview-header").onclick = (e) => {
+  if (e.target.tagName === "BUTTON") return;
+  setOverviewBody(overviewBody.style.display !== "block");
 };
-setSettingsBody(localStorage.getItem("viewer_settings_body") !== "0");
+setOverviewBody(localStorage.getItem("viewer_overview_body") !== "0");
+
+// Photos/Videos accordion sections inside the overview
+function bindAccordion(headerId, bodyId, caretId, key, defaultOpen) {
+  const body = document.getElementById(bodyId);
+  const caret = document.getElementById(caretId);
+  const set = (open) => {
+    body.style.display = open ? "block" : "none";
+    caret.textContent = open ? "▾" : "▸";
+    localStorage.setItem(key, open ? "1" : "0");
+  };
+  document.getElementById(headerId).onclick = (e) => {
+    if (e.target.tagName === "BUTTON") return;
+    set(body.style.display !== "block");
+  };
+  const stored = localStorage.getItem(key);
+  set(stored === null ? defaultOpen : stored === "1");
+  return () => body.style.display === "block";
+}
+const photosOpen = bindAccordion("acc-photos-header", "acc-photos-body", "acc-photos-caret", "viewer_photos_open", true);
+bindAccordion("acc-videos-header", "acc-videos-body", "acc-videos-caret", "viewer_videos_open", false);
+if (photosOpen()) showPics();
 
 // --- projects popup ----------------------------------------------------
 // Saved scenes listed by scene-api (/api/projects) as a hierarchical tree;
@@ -790,9 +796,6 @@ document.getElementById("file").addEventListener("change", async (e) => {
   loadGlb(await file.arrayBuffer(), file.name);
 });
 
-document.getElementById("btn-sample").onclick = () =>
-  fetchGlb(new URL("../fixtures/sample.glb", location).href, "sample");
-
 const liveUrl = () => new URL("/api/scene.glb", baseUrl()).href;
 
 function connectLive() {
@@ -817,7 +820,7 @@ function connectLive() {
   liveEvents.addEventListener("videos", (ev) => {
     log("info", `SSE videos (rev ${ev.data}) → refreshing video list`);
     refreshVideoBadge();
-    if (vidsPopup.style.display === "block") showVids();
+    showVids();
   });
   liveEvents.onerror = (ev) => {
     // EventSource reconnects by itself while readyState is CONNECTING;
@@ -832,12 +835,13 @@ function connectLive() {
   };
 }
 
-document.getElementById("btn-live").onclick = () => {
-  btnRefresh.style.display = "";
-  connectLive();
-  refreshPhotoCams();
-  fetchGlb(liveUrl(), "live scene");
-};
+// Live by default: connect on startup (scene-api must be running; the
+// auto-reconnect handles it coming up later). Open Model and Projects
+// remain available for offline viewing.
+btnRefresh.style.display = "";
+connectLive();
+refreshPhotoCams();
+fetchGlb(liveUrl(), "live scene");
 
 btnRefresh.onclick = () => fetchGlb(liveUrl(), "live scene");
 
