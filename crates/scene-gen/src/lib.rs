@@ -18,6 +18,7 @@
 pub mod error;
 pub mod glb_info;
 pub mod meshy;
+pub mod sweep;
 pub mod tripo;
 
 use std::path::PathBuf;
