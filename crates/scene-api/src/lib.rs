@@ -50,6 +50,15 @@ pub struct AppState {
     scan: Arc<ScanState>,
 }
 
+/// Voxel grid from the most recent voxels-mode run, so layout mode can
+/// reuse it instead of rescanning.
+struct CachedVoxels {
+    result: scene_core::voxels::VoxelResult,
+    footprint: Option<String>,
+    voxel: f64,
+    step: f64,
+}
+
 /// State of the at-most-one background scan started via POST /api/scan.
 pub struct ScanState {
     pub running: std::sync::atomic::AtomicBool,
@@ -59,6 +68,8 @@ pub struct ScanState {
     pub stop: std::sync::atomic::AtomicBool,
     pub mode: Mutex<String>,
     pub progress: Mutex<String>,
+    /// Voxel grid cache for layout mode.
+    last_voxels: Mutex<Option<CachedVoxels>>,
 }
 
 impl Default for ScanState {
@@ -69,6 +80,7 @@ impl Default for ScanState {
             stop: std::sync::atomic::AtomicBool::new(false),
             mode: Mutex::new(String::new()),
             progress: Mutex::new(String::new()),
+            last_voxels: Mutex::new(None),
         }
     }
 }
@@ -776,13 +788,29 @@ struct ScanRequest {
     sleep_ms: Option<u64>,
     /// Pause in ms per sweep step while visualizing (walls mode, default 200).
     pause_ms: Option<u64>,
+    /// Layout algorithm (layout mode; currently only "planslice").
+    algo: Option<String>,
+    /// Roof height in metres above the floor (layout mode, default 3.0).
+    roof_h: Option<f64>,
+    /// Minimum wall segment length in metres (layout mode, default 1.0).
+    min_len: Option<f64>,
 }
 
 async fn scan_status(State(state): State<AppState>) -> Response {
+    let cached = state.scan.last_voxels.lock().expect("scan voxels").as_ref().map(|v| {
+        serde_json::json!({
+            "voxel": v.voxel,
+            "step": v.step,
+            "footprint": v.footprint,
+            "dims": v.result.dims,
+            "solid": v.result.solid,
+        })
+    });
     let body = serde_json::json!({
         "running": state.scan.running.load(std::sync::atomic::Ordering::Relaxed),
         "mode": *state.scan.mode.lock().expect("scan mode"),
         "progress": *state.scan.progress.lock().expect("scan progress"),
+        "voxels": cached,
     });
     ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
@@ -825,8 +853,14 @@ async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
         Ok(req) => req,
         Err(e) => return bad_request(e),
     };
-    if req.mode != "voxels" && req.mode != "walls" {
-        return bad_request("mode must be \"voxels\" or \"walls\"");
+    if req.mode != "voxels" && req.mode != "walls" && req.mode != "layout" {
+        return bad_request("mode must be \"voxels\", \"walls\" or \"layout\"");
+    }
+    if req.mode == "layout" {
+        let algo = req.algo.as_deref().unwrap_or("planslice");
+        if algo != "planslice" {
+            return bad_request(format!("unknown layout algorithm: {algo}"));
+        }
     }
     if !std::path::Path::new(&req.path).is_file() {
         return bad_request(format!("not a file: {}", req.path));
@@ -848,7 +882,11 @@ async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
     let task_state = state.clone();
     let task_req = req.clone();
     tokio::task::spawn_blocking(move || {
-        let res = run_scan(&task_req, &task_state);
+        // A panic inside a scan must still clear the running flag.
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_scan(&task_req, &task_state)
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("scan panicked")));
         task_state
             .scan
             .running
@@ -935,9 +973,124 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
             let result =
                 scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), Some(&state.scan.cancel))?;
             publish(&boxes);
+            *state.scan.last_voxels.lock().expect("scan voxels") = Some(CachedVoxels {
+                result: result.clone(),
+                footprint: req.footprint.clone(),
+                voxel: params.voxel,
+                step: params.step,
+            });
             Ok(format!(
                 "{} voxels, {} solid",
                 result.tested, result.solid
+            ))
+        }
+        "layout" => {
+            let roof_h = req.roof_h.unwrap_or(3.0);
+            let min_len = req.min_len.unwrap_or(1.0);
+            let vox = req.voxel.unwrap_or(0.25);
+            let step = req.step.unwrap_or(vox);
+
+            // Reuse the cached voxel grid when footprint and resolution
+            // match; otherwise scan quietly (no live visualization).
+            let cached_ok = state
+                .scan
+                .last_voxels
+                .lock()
+                .expect("scan voxels")
+                .as_ref()
+                .map_or(false, |c| {
+                    c.footprint == req.footprint
+                        && (c.voxel - vox).abs() < 1e-9
+                        && (c.step - step).abs() < 1e-9
+                });
+            let vresult = if cached_ok {
+                state
+                    .scan
+                    .last_voxels
+                    .lock()
+                    .expect("scan voxels")
+                    .as_ref()
+                    .unwrap()
+                    .result
+                    .clone()
+            } else {
+                set_progress("scanning voxels");
+                let params = scene_core::voxels::VoxelParams { voxel: vox, step };
+                let r = scene_core::voxels::voxel_scan(
+                    &scene,
+                    scale,
+                    &params,
+                    None,
+                    Some(&state.scan.cancel),
+                )?;
+                *state.scan.last_voxels.lock().expect("scan voxels") = Some(CachedVoxels {
+                    result: r.clone(),
+                    footprint: req.footprint.clone(),
+                    voxel: vox,
+                    step,
+                });
+                r
+            };
+
+            set_progress("extracting walls");
+            let grid = vresult.to_grid();
+            let params = scene_core::layout::LayoutParams {
+                band_min: 0.3,
+                band_max: roof_h,
+                min_len,
+                opening_min: 0.6,
+                min_top: (roof_h - 1.0).max(1.0),
+                door_max: 2.0,
+            };
+            let layout = scene_core::layout::extract(&grid, &params);
+
+            // Segment boxes in raw model coordinates (divide by scale).
+            let seg_annotation = |s: &scene_core::layout::WallSegment| {
+                let (run, cross) = if s.axis == 0 { (0usize, 2usize) } else { (2usize, 0usize) };
+                let mut c = [0.0f32; 3];
+                let mut sz = [0.0f32; 3];
+                c[run] = ((s.lo + s.hi) / 2.0 / scale[run]) as f32;
+                sz[run] = ((s.hi - s.lo) / scale[run]) as f32;
+                c[cross] = ((s.offset_lo + s.offset_hi) / 2.0 / scale[cross]) as f32;
+                sz[cross] = ((s.offset_hi - s.offset_lo) / scale[cross]) as f32;
+                c[1] = ((s.base + s.top) / 2.0 / scale[1]) as f32;
+                sz[1] = ((s.top - s.base) / scale[1]) as f32;
+                Annotation {
+                    id: format!("wall-{}-{:?}", s.axis, c),
+                    center: c,
+                    size: sz,
+                    color: Some(if s.axis == 0 { "#46d17a".into() } else { "#35d6e0".into() }),
+                    label: None,
+                }
+            };
+            let mut boxes: Vec<Annotation> = Vec::new();
+            for s in &layout.segments {
+                boxes.push(seg_annotation(s));
+                for (i, o) in s.openings.iter().enumerate() {
+                    let (run, cross) = if s.axis == 0 { (0usize, 2usize) } else { (2usize, 0usize) };
+                    let mut c = [0.0f32; 3];
+                    let mut sz = [0.0f32; 3];
+                    c[run] = ((o.start + o.end) / 2.0 / scale[run]) as f32;
+                    sz[run] = ((o.end - o.start) / scale[run]) as f32;
+                    c[cross] = ((s.offset_lo + s.offset_hi) / 2.0 / scale[cross]) as f32;
+                    sz[cross] = ((s.offset_hi - s.offset_lo) / scale[cross] * 1.3) as f32;
+                    c[1] = ((o.sill + o.top) / 2.0 / scale[1]) as f32;
+                    sz[1] = ((o.top - o.sill) / scale[1]) as f32;
+                    boxes.push(Annotation {
+                        id: format!("open-{}-{i}-{:?}", s.axis, c),
+                        center: c,
+                        size: sz,
+                        color: Some("#ff5252".into()),
+                        label: None,
+                    });
+                }
+            }
+            publish(&boxes);
+            let walls = layout.segments.len();
+            let opens: usize = layout.segments.iter().map(|s| s.openings.len()).sum();
+            let vdims = vresult.dims;
+            Ok(format!(
+                "{walls} walls, {opens} openings (voxels {vdims:?} @ {vox} m)"
             ))
         }
         "walls" => {

@@ -161,7 +161,7 @@
     <div class="acc" id="ov-scan">
       <div class="panel-header acc-header" id="acc-scan-header"><h3>🔬 Scan</h3><span class="caret" id="acc-scan-caret">▸</span></div>
       <div class="acc-body" id="acc-scan-body" style="display:none">
-        <label class="set-row">Mode <select id="scan-mode"><option value="voxels">Voxels</option><option value="walls">Walls</option></select></label>
+        <label class="set-row">Mode <select id="scan-mode"><option value="voxels">Voxels</option><option value="walls">Walls</option><option value="layout">Layout</option></select></label>
         <label class="set-row">Model <input id="scan-path" type="text" placeholder="work/…glb" style="flex:1;min-width:0"></label>
         <label class="set-row">Footprint <input id="scan-footprint" type="text" value="10x12" style="width:70px" title="WxD metres; blank = raw"></label>
         <div id="scan-voxel-params">
@@ -171,6 +171,12 @@
         </div>
         <div id="scan-walls-params" style="display:none">
           <label class="set-row">Pause <input id="scan-pause" type="number" value="200" min="0" step="25" style="width:70px"> ms</label>
+        </div>
+        <div id="scan-layout-params" style="display:none">
+          <label class="set-row">Algorithm <select id="scan-algo"><option value="planslice">Plan-slice run-length</option></select></label>
+          <label class="set-row">Roof height <input id="scan-roof" type="number" value="3" min="0.5" step="0.1" style="width:70px"> m</label>
+          <label class="set-row">Min wall <input id="scan-minlen" type="number" value="1" min="0.1" step="0.1" style="width:70px"> m</label>
+          <div id="scan-voxels-note" style="color:#888;font-size:11px">no cached voxels yet — Run scans them first</div>
         </div>
         <div class="set-row" style="gap:8px">
           <button class="clear" id="btn-scan-run">▶ Run</button>

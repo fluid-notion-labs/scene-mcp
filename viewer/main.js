@@ -407,7 +407,68 @@ scanMode.onchange = () => {
     scanMode.value === "voxels" ? "block" : "none";
   document.getElementById("scan-walls-params").style.display =
     scanMode.value === "walls" ? "block" : "none";
+  document.getElementById("scan-layout-params").style.display =
+    scanMode.value === "layout" ? "block" : "none";
+  updateRoofPlane();
 };
+
+// --- roof height plane (layout mode) ---------------------------------------
+// A translucent horizontal plane at the roof height over the loaded
+// model, so the user can see (and tune) where walls end.
+let roofPlane = null;
+
+function updateRoofPlane() {
+  if (roofPlane) {
+    scene.remove(roofPlane);
+    roofPlane.geometry.dispose();
+    roofPlane.material.dispose();
+    roofPlane = null;
+  }
+  if (scanMode.value !== "layout" || !root) return;
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  // Raw-to-real height scale, same formula as scene-core's
+  // suggested_scale: sy = sqrt(sx * sz) from the footprint inputs.
+  let sy = 1;
+  const fp = document.getElementById("scan-footprint").value.trim();
+  const m = fp.match(/([\d.]+)\s*x\s*([\d.]+)/i);
+  if (m && size.x > 1e-6 && size.z > 1e-6) {
+    sy = Math.sqrt((parseFloat(m[1]) / size.x) * (parseFloat(m[2]) / size.z));
+  }
+  const roofH = parseFloat(document.getElementById("scan-roof").value) || 3;
+  const geo = new THREE.PlaneGeometry(size.x * 1.05, size.z * 1.05);
+  roofPlane = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    color: 0xff8c42, transparent: true, opacity: 0.22,
+    side: THREE.DoubleSide, depthWrite: false,
+  }));
+  roofPlane.rotation.x = -Math.PI / 2;
+  roofPlane.position.set(
+    (box.min.x + box.max.x) / 2,
+    box.min.y + roofH / sy,
+    (box.min.z + box.max.z) / 2
+  );
+  scene.add(roofPlane);
+}
+
+document.getElementById("scan-roof").addEventListener("input", updateRoofPlane);
+document.getElementById("scan-footprint").addEventListener("input", () => {
+  if (scanMode.value === "layout") updateRoofPlane();
+});
+
+// Voxels cache hint for layout mode.
+function updateVoxelsNote(s) {
+  const note = document.getElementById("scan-voxels-note");
+  if (!note) return;
+  if (s && s.voxels) {
+    note.textContent = `cached voxels: ${s.voxels.voxel} m grid, ${s.voxels.solid} solid — Run reuses them`;
+  } else {
+    note.textContent = "no cached voxels yet — Run scans them first";
+  }
+}
+function refreshVoxelsNote() {
+  fetch(`${baseUrl()}/api/scan`).then(r => r.json()).then(updateVoxelsNote).catch(() => {});
+}
+refreshVoxelsNote();
 
 // Track the last same-origin model URL so the path field prefills from
 // whatever the user is currently looking at.
@@ -422,7 +483,9 @@ fetchGlb = async function (url, label) {
       if (pathInput && !pathInput.value) pathInput.value = lastModelPath;
     }
   } catch { /* non-URL */ }
-  return _fetchGlb(url, label);
+  const r = await _fetchGlb(url, label);
+  updateRoofPlane(); // new model → re-place the roof plane
+  return r;
 };
 
 async function pollScan() {
@@ -431,6 +494,7 @@ async function pollScan() {
     const s = await res.json();
     scanStatus.textContent = s.running ? `running: ${s.mode} — ${s.progress}` : (s.progress || "idle");
     scanStatus.style.color = s.running ? "#ffd94f" : "#888";
+    updateVoxelsNote(s);
     if (!s.running && scanPoll) {
       clearInterval(scanPoll);
       scanPoll = null;
@@ -454,6 +518,10 @@ document.getElementById("btn-scan-run").onclick = async () => {
     body.voxel = parseFloat(document.getElementById("scan-voxel").value) || 0.5;
     body.step = parseFloat(document.getElementById("scan-step").value) || body.voxel;
     body.sleep_ms = parseInt(document.getElementById("scan-sleep").value, 10) || 0;
+  } else if (scanMode.value === "layout") {
+    body.algo = document.getElementById("scan-algo").value;
+    body.roof_h = parseFloat(document.getElementById("scan-roof").value) || 3;
+    body.min_len = parseFloat(document.getElementById("scan-minlen").value) || 1;
   } else {
     body.pause_ms = parseInt(document.getElementById("scan-pause").value, 10);
   }

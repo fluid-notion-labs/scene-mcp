@@ -39,6 +39,7 @@ pub enum VoxelEvent {
     Voxel { index: [usize; 3], center: [f32; 3], size: [f32; 3], solid: bool },
 }
 
+#[derive(Clone)]
 pub struct VoxelResult {
     /// Grid dimensions (x, y, z) in voxel steps.
     pub dims: [usize; 3],

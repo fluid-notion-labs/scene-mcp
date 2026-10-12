@@ -126,16 +126,194 @@ struct RawSegment {
     b_hi: usize,
 }
 
+/// Flood-fill air from the grid boundary; air cells that are never
+/// reached are enclosed interior air. A leaky shell (open door in the
+/// mesh) drains the interior, so callers should fall back when the
+/// result is implausibly small.
+fn interior_air(grid: &Grid) -> Vec<bool> {
+    let [nx, ny, nz] = grid.dims;
+    let n = nx * ny * nz;
+    let mut interior = vec![true; n]; // true = candidate interior air
+    let mut stack: Vec<usize> = Vec::new();
+    let idx = |x: usize, y: usize, z: usize| (x * ny + y) * nz + z;
+    // Seed: boundary air cells.
+    for x in 0..nx {
+        for y in 0..ny {
+            for z in 0..nz {
+                let boundary = x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1;
+                if boundary && !grid.get(x, y, z) {
+                    let i = idx(x, y, z);
+                    interior[i] = false;
+                    stack.push(i);
+                }
+            }
+        }
+    }
+    while let Some(i) = stack.pop() {
+        let x = i / (ny * nz);
+        let rem = i % (ny * nz);
+        let y = rem / nz;
+        let z = rem % nz;
+        for (dx, dy, dz) in [
+            (1usize, 0usize, 0usize),
+            (usize::MAX, 0, 0),
+            (0, 1, 0),
+            (0, usize::MAX, 0),
+            (0, 0, 1),
+            (0, 0, usize::MAX),
+        ] {
+            let (nx2, ny2, nz2) = (
+                x.wrapping_add(dx),
+                y.wrapping_add(dy),
+                z.wrapping_add(dz),
+            );
+            if nx2 >= nx || ny2 >= ny || nz2 >= nz {
+                continue;
+            }
+            let j = idx(nx2, ny2, nz2);
+            if interior[j] && !grid.get(nx2, ny2, nz2) {
+                interior[j] = false;
+                stack.push(j);
+            }
+        }
+    }
+    // Solid cells are never visited by the flood; they must not count as
+    // interior air.
+    for (i, s) in grid.solid.iter().enumerate() {
+        if *s {
+            interior[i] = false;
+        }
+    }
+    interior
+}
+
+/// Restrict the grid to the building envelope: solid cells adjacent to
+/// enclosed interior air. Falls back to the input grid when the shell is
+/// leaky (interior drained) so outdoor clutter then simply remains.
+/// Connected components of a bool mask (6-neighbourhood); returns the
+/// mask reduced to its largest component.
+fn largest_component(mask: &[bool], grid: &Grid) -> Vec<bool> {
+    let [nx, ny, nz] = grid.dims;
+    let n = mask.len();
+    let mut comp = vec![usize::MAX; n];
+    let mut best_id = usize::MAX;
+    let mut best_size = 0usize;
+    let mut id = 0usize;
+    for start in 0..n {
+        if !mask[start] || comp[start] != usize::MAX {
+            continue;
+        }
+        let mut size = 0usize;
+        let mut stack = vec![start];
+        comp[start] = id;
+        while let Some(i) = stack.pop() {
+            size += 1;
+            let x = i / (ny * nz);
+            let rem = i % (ny * nz);
+            let y = rem / nz;
+            let z = rem % nz;
+            for (dx, dy, dz) in [
+                (1usize, 0usize, 0usize),
+                (usize::MAX, 0, 0),
+                (0, 1, 0),
+                (0, usize::MAX, 0),
+                (0, 0, 1),
+                (0, 0, usize::MAX),
+            ] {
+                let (x2, y2, z2) = (
+                    x.wrapping_add(dx),
+                    y.wrapping_add(dy),
+                    z.wrapping_add(dz),
+                );
+                if x2 >= nx || y2 >= ny || z2 >= nz {
+                    continue;
+                }
+                let j = (x2 * ny + y2) * nz + z2;
+                if mask[j] && comp[j] == usize::MAX {
+                    comp[j] = id;
+                    stack.push(j);
+                }
+            }
+        }
+        if size > best_size {
+            best_size = size;
+            best_id = id;
+        }
+        id += 1;
+    }
+    mask.iter()
+        .enumerate()
+        .map(|(i, &m)| m && comp[i] == best_id)
+        .collect()
+}
+
+fn envelope_grid(grid: &Grid) -> Grid {
+    // Only the largest enclosed air pocket counts as the house interior;
+    // smaller pockets (e.g. a fenced-in yard) would drag in their
+    // surroundings.
+    let interior = largest_component(&interior_air(grid), grid);
+    let n_interior = interior.iter().filter(|&&b| b).count();
+    let n_air = grid
+        .solid
+        .iter()
+        .filter(|&&s| !s)
+        .count();
+    if (n_interior as f64) < 0.05 * n_air as f64 {
+        return grid.clone();
+    }
+    let [nx, ny, nz] = grid.dims;
+    let mut solid = vec![false; grid.solid.len()];
+    let idx = |x: usize, y: usize, z: usize| (x * ny + y) * nz + z;
+    for x in 0..nx {
+        for y in 0..ny {
+            for z in 0..nz {
+                if !grid.get(x, y, z) {
+                    continue;
+                }
+                let adjacent_interior = [
+                    (1usize, 0usize, 0usize),
+                    (usize::MAX, 0, 0),
+                    (0, 1, 0),
+                    (0, usize::MAX, 0),
+                    (0, 0, 1),
+                    (0, 0, usize::MAX),
+                ]
+                .iter()
+                .any(|&(dx, dy, dz)| {
+                    let (nx2, ny2, nz2) = (
+                        x.wrapping_add(dx),
+                        y.wrapping_add(dy),
+                        z.wrapping_add(dz),
+                    );
+                    nx2 < nx && ny2 < ny && nz2 < nz && interior[idx(nx2, ny2, nz2)]
+                });
+                if adjacent_interior {
+                    solid[idx(x, y, z)] = true;
+                }
+            }
+        }
+    }
+    Grid {
+        origin: grid.origin,
+        dims: grid.dims,
+        step: grid.step,
+        solid,
+    }
+}
+
 /// Extract wall segments from a voxel grid.
 ///
-/// Pipeline: plan maps on both axes, run detection, collinear grouping,
-/// collinear merge (recovers floor-to-ceiling gaps as door openings),
-/// then removal of end-on duplicates (a wall seen from its end also
-/// shows up as a short run on the other axis).
+/// Pipeline: restrict to the building envelope (interior flood-fill —
+/// kills trees, fences and other outdoor clutter), plan maps on both
+/// axes, run detection, collinear grouping, collinear merge (recovers
+/// floor-to-ceiling gaps as door openings), then removal of end-on
+/// duplicates (a wall seen from its end also shows up as a short run on
+/// the other axis).
 pub fn extract(grid: &Grid, p: &LayoutParams) -> Layout {
     if grid.dims.iter().any(|&d| d == 0) {
         return Layout::default();
     }
+    let grid = &envelope_grid(grid);
 
     let mut segments = Vec::new();
     for axis in [0usize, 2] {
@@ -445,6 +623,11 @@ fn finish_segment(
             continue;
         }
         let first_empty = band[g0];
+        // A trailing gap (empty to the band top) has no header — skip it
+        // before indexing past the band.
+        if g0 + glen >= band.len() {
+            continue;
+        }
         let first_solid_after = band[g0 + glen];
         // Solid below and above the gap — otherwise it is not a door or
         // window but an edge or a top gap.
@@ -534,6 +717,16 @@ mod tests {
                 }
             }
         }
+        // Floor: y 0, the whole footprint, and ceiling: y 6..8 — the
+        // box is closed so the room interior stays enclosed for the
+        // flood fill.
+        for x in 0..nx {
+            for z in 0..nz {
+                for y in std::iter::once(0usize).chain(6..8) {
+                    set(x, y, z);
+                }
+            }
+        }
         // Door gap in the south wall: carve x 8..10, y 1..4 (keep y 0).
         // (Not set above, so nothing to remove — build walls with the gap.)
         // Redo: clear the carved cells.
@@ -587,6 +780,127 @@ mod tests {
             layout.segments.iter().any(|s| s.axis == 2),
             "no Z-running walls in {:?}",
             layout.segments
+        );
+    }
+
+    #[test]
+    fn dbg_interior() {
+        let mut grid = sample_grid();
+        let ny = grid.dims[1];
+        let nz = grid.dims[2];
+        for x in 8..10 {
+            for y in 1..4 {
+                for z in [0usize, 1] {
+                    grid.solid[(x * ny + y) * nz + z] = true;
+                }
+            }
+        }
+        // sanity: the shell is closed?
+        let solid_count: usize = grid.solid.iter().filter(|&&s| s).count();
+        println!("solid total {solid_count}");
+        // check the ceiling row
+        for y in 0..grid.dims[1] {
+            let n: usize = (0..grid.dims[0]).map(|x| (0..grid.dims[2]).filter(|&z| grid.solid[(x * ny + y) * grid.dims[2] + z]).count()).sum();
+            println!("row y={y}: solid={n}");
+        }
+        let interior = interior_air(&grid);
+        let n: usize = interior.iter().filter(|&&b| b).count();
+        println!("interior air cells: {n}");
+        for y in 0..grid.dims[1] {
+            let n: usize = (0..grid.dims[0]).map(|x| (0..grid.dims[2]).filter(|&z| interior[(x * ny + y) * nz + z]).count()).sum();
+            println!("interior row y={y}: {n}");
+        }
+    }
+
+    #[test]
+    fn dbg_env_dump() {
+        let mut grid = sample_grid();
+        let ny = grid.dims[1];
+        let nz = grid.dims[2];
+        // close the door like the failing test does
+        for x in 8..10 {
+            for y in 1..4 {
+                for z in [0usize, 1] {
+                    grid.solid[(x * ny + y) * nz + z] = true;
+                }
+            }
+        }
+        let interior = interior_air(&grid);
+        let n_int: usize = interior.iter().filter(|&&b| b).count();
+        println!("interior air: {n_int}");
+        // which rows have interior air, and which solid cells are dropped
+        for y in 0..grid.dims[1] {
+            let mut air = 0usize;
+            let mut dropped = 0usize;
+            for x in 0..grid.dims[0] { for z in 0..nz {
+                let i = (x * ny + y) * nz + z;
+                if interior[i] { air += 1; }
+                else if grid.solid[i] { dropped += 1; }
+            }}
+            println!("row y={y}: interior_air={air} solid_dropped={dropped}");
+        }
+    }
+
+    #[test]
+    fn interior_air_fills_closed_box() {
+        let mut grid = sample_grid();
+        // Close the door: the shell must be watertight for the flood to
+        // keep the room interior enclosed.
+        let ny = grid.dims[1];
+        let nz = grid.dims[2];
+        for x in 8..10 {
+            for y in 1..4 {
+                for z in [0usize, 1] {
+                    grid.solid[(x * ny + y) * nz + z] = true;
+                }
+            }
+        }
+        let interior = interior_air(&grid);
+        let n: usize = interior.iter().filter(|&&b| b).count();
+        // Room interior ~ (20-4) x (20-4) x 6 rows = 1536 cells; be lenient.
+        assert!(n > 500, "interior too small: {n}");
+        // And the envelope keeps exactly the shell: no outdoor clutter exists
+        // in the sample, so envelope == sample.
+        let env = envelope_grid(&grid);
+        let wall_cells: usize = env.solid.iter().filter(|&&s| s).count();
+        let raw_cells: usize = grid.solid.iter().filter(|&&s| s).count();
+        // The envelope keeps only cells touching the interior; the outer
+        // face of walls (all-solid neighbourhood) legitimately drops. The
+        // inner layer (x=1, next to the room) must survive.
+        assert!(wall_cells <= raw_cells, "envelope not a subset");
+        // Mid-room depth avoids corner cells, whose neighbourhood is all
+        // solid and which legitimately drop.
+        let inner_kept = (1..5).all(|y| (2..18).all(|z| env.get(1, y, z)));
+        assert!(inner_kept, "envelope dropped the inner wall layer");
+    }
+
+    #[test]
+    fn trailing_band_gap_does_not_panic() {
+        // A wall whose columns stop below the band top: the largest gap
+        // per column is trailing (no header). Must be skipped, not index
+        // past the band.
+        let mut grid = sample_grid();
+        // Carve the top of the north wall at x cells 4..6 (y 4..5).
+        for x in 4..6 {
+            for y in 4..6 {
+                for z in [18usize, 19] {
+                    grid.solid[(x * grid.dims[1] + y) * grid.dims[2] + z] = false;
+                }
+            }
+        }
+        let p = LayoutParams::default();
+        let layout = extract(&grid, &p); // must not panic
+        // The carved section should not produce an opening there (no
+        // header above the gap within the band).
+        let north = layout
+            .segments
+            .iter()
+            .find(|s| s.axis == 0 && s.offset_lo >= 9.0)
+            .expect("north wall missing");
+        assert!(
+            !north.openings.iter().any(|o| o.start > 1.5 && o.end < 3.5),
+            "bogus opening from trailing gap: {:?}",
+            north.openings
         );
     }
 
