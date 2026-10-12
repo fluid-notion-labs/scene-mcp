@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::arena::{Node, NodeArena, NodeId, ROOT};
+use crate::feature::SpatialFeature;
 use crate::part::PartInfo;
 use crate::primitive::Primitive;
 use crate::transform::Transform;
@@ -102,6 +103,19 @@ impl Scene {
 
     pub fn set_part_info(&mut self, id: NodeId, part: Option<PartInfo>) -> Result<(), SceneError> {
         self.arena.get_mut(id).ok_or(SceneError::NotFound(id))?.part = part;
+        Ok(())
+    }
+
+    /// Replace the spatial features on a node's part. A node without part
+    /// info gets a default one (empty part_id — BOM skips those), so
+    /// features can be attached before a part is fully specified.
+    pub fn set_part_features(
+        &mut self,
+        id: NodeId,
+        features: Vec<SpatialFeature>,
+    ) -> Result<(), SceneError> {
+        let node = self.arena.get_mut(id).ok_or(SceneError::NotFound(id))?;
+        node.part.get_or_insert_with(PartInfo::default).features = features;
         Ok(())
     }
 

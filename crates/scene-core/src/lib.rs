@@ -6,6 +6,7 @@
 
 pub mod arena;
 pub mod error;
+pub mod feature;
 pub mod material;
 pub mod mesh;
 pub mod part;
@@ -16,6 +17,7 @@ pub mod transform;
 
 pub use arena::{Node, NodeArena, NodeId, ROOT};
 pub use error::SceneError;
+pub use feature::{FeatureRole, SpatialFeature};
 pub use mesh::MeshData;
 pub use material::{Material, MaterialKind};
 pub use part::PartInfo;

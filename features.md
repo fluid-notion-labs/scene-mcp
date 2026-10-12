@@ -51,14 +51,20 @@ updated as features land; this file is not.
   families). Acceptance: material survives GLB round trip; BOM groups by
   part_id as before and surfaces the material when consistent.
 
-- [ ] 21. **Spatial features (semantic planes on parts).**
-  `SpatialFeature { id, role, plane rect in local space, meta }` on
-  `PartInfo` (`features` field, same extras blob); role vocabulary:
-  fix/attach/bear/support/seal/align/service (docs/materials.md §1); framing
-  working set per docs/materials.md §2. Tools: `set_part_features` /
-  `get_part_features` (or folded into `set_part_info`); viewer renders
-  features as translucent role-coloured plane overlays with a toggle.
-  Acceptance: features survive GLB round trip; visible in viewer.
+- [x] 21. **Spatial features (semantic planes on parts).**
+  Shipped: `SpatialFeature { id, role, origin, normal, u, size, note,
+  spacing_mm }` on `PartInfo.features` (same extras blob); the height axis
+  v is derived (normal × u) so a stored triple can never skew, and the
+  constructor normalises/orthogonalises inputs. Role vocabulary:
+  fix/attach/bear/support/seal/align/service. Tools: `set_part_features`
+  (full replace, validates via core) and `get_part_features`
+  (text table + JSON introspection); `get_node` carries features through
+  `part`; `set_part_info` preserves existing features. Viewer renders
+  overlays as translucent role-coloured planes with edge outlines,
+  📋 Features toggle, roles in the click info panel.
+  Tests: scene-core unit tests, GLB round-trip test,
+  `tests/demo_features.py` (full MCP round trip incl. rejections and
+  set_part_info preservation).
 
 - [x] 25. **Text labels on parts (diagram nodes).** Shipped: `label` on
   `PartInfo` (rides `extras.part`, GLB round trip tested), `set_part_info`

@@ -1,3 +1,4 @@
+use crate::feature::SpatialFeature;
 use crate::material::Material;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,10 @@ pub struct PartInfo {
     /// always set) and `notes` (hover-only detail).
     pub label: Option<String>,
     pub notes: Option<String>,
+    /// Semantic plane regions on this part (docs/materials.md §1–2).
+    /// Never solid geometry — viewer overlays and validation rules.
+    #[serde(default)]
+    pub features: Vec<SpatialFeature>,
 }
 
 /// Nominal size in metres (l, w, h), matching how the item is sold.
@@ -36,6 +41,7 @@ pub struct NominalDimensions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feature::FeatureRole;
     use crate::material::{Material, MaterialKind};
 
     #[test]
@@ -54,6 +60,17 @@ mod tests {
             ),
             label: Some("Stud".into()),
             notes: None,
+            features: vec![SpatialFeature::new(
+                "fix.head",
+                crate::feature::FeatureRole::Fix,
+                [0.0, 2.4, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.09, 0.045],
+                Some("2 skew nails".into()),
+                None,
+            )
+            .unwrap()],
         };
         let back: PartInfo = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(p, back);

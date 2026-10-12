@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VERSION = "0.11-photo-cams"; // bump when main.js changes so stale tabs are obvious
+const VERSION = "0.12-features"; // bump when main.js changes so stale tabs are obvious
 
 // Log levels: error < warn < info < debug < trace, mirroring RUST_LOG.
 // Select with ?log=debug (per load) or localStorage.viewer_log (sticky);
@@ -590,6 +590,85 @@ btnCams.onclick = () => {
 photoCamRoot.visible = showPhotoCams;
 updateCamsButton();
 
+// --- spatial feature overlays (extras.part.features) ----------------------
+// Semantic plane regions on parts (feature #21): a rectangle in the node's
+// local space with a role — fix/attach/bear/support/seal/align/service.
+// Rendered as translucent role-coloured planes with edge outlines, never as
+// solid geometry. Toggle: 📋 Features button.
+const ROLE_COLORS = {
+  fix: 0xff5a5a,       // fasteners — red
+  attach: 0x4d8dff,    // another part bonds here — blue
+  bear: 0xb06cff,      // load transfer — purple
+  support: 0x46d17a,   // edges need backing — green
+  seal: 0x35d6e0,      // sealed/taped junctions — cyan
+  align: 0xffd94f,     // setting-out — yellow
+  service: 0x9aa3ad,   // keep-clear — gray
+};
+const featureOverlays = []; // per-mesh overlay groups from the last load
+let showFeatures = localStorage.getItem("viewer_features") !== "0";
+
+const btnFeatures = document.getElementById("btn-features");
+function updateFeaturesButton() {
+  btnFeatures.textContent = showFeatures ? "📋 Features ✓" : "📋 Features";
+  btnFeatures.style.background = showFeatures ? "#2b4a37" : "";
+}
+btnFeatures.onclick = () => {
+  showFeatures = !showFeatures;
+  localStorage.setItem("viewer_features", showFeatures ? "1" : "0");
+  applyFeatureVisibility();
+  updateFeaturesButton();
+  log("info", `feature overlays ${showFeatures ? "shown" : "hidden"}`);
+};
+function applyFeatureVisibility() {
+  for (const g of featureOverlays) g.visible = showFeatures;
+}
+updateFeaturesButton();
+
+function addFeatureOverlays(model) {
+  model.updateMatrixWorld(true);
+  let count = 0;
+  model.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const features = obj.userData?.part?.features;
+    if (!Array.isArray(features) || !features.length) return;
+    const group = new THREE.Group();
+    group.userData.featureOverlay = true;
+    for (const f of features) {
+      // PlaneGeometry(w,h) spans local X (width) and Y (height), facing +Z.
+      // Map X->u, Y->v (= normal x u), Z->normal, place at origin — all in
+      // the mesh's local space, so the overlay moves with the part.
+      const n = new THREE.Vector3(...f.normal).normalize();
+      let u = new THREE.Vector3(...(f.u || [1, 0, 0])).normalize();
+      if (u.cross(n).lengthSq() < 1e-8) u.set(1, 0, 0).projectOnPlane(n).normalize();
+      u = u.clone().sub(n.clone().multiplyScalar(u.dot(n))).normalize();
+      const v = n.clone().cross(u);
+      const [w, h] = f.size || [0.1, 0.1];
+      const color = ROLE_COLORS[f.role] ?? 0xcccccc;
+      const plane = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, h),
+        new THREE.MeshBasicMaterial({
+          color, transparent: true, opacity: 0.28,
+          side: THREE.DoubleSide, depthWrite: false,
+        })
+      );
+      plane.renderOrder = 9;
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(plane.geometry),
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 })
+      );
+      plane.add(edges);
+      plane.applyMatrix4(new THREE.Matrix4().makeBasis(u, v, n)
+        .setPosition(new THREE.Vector3(...f.origin)));
+      group.add(plane);
+      count++;
+    }
+    group.visible = showFeatures;
+    obj.add(group);
+    featureOverlays.push(group);
+  });
+  return count;
+}
+
 async function refreshPhotoCams() {
   let j;
   try {
@@ -692,13 +771,16 @@ function loadGlb(buffer, label) {
   log("debug", `${label}: parsing ${buffer.byteLength} bytes`);
   new GLTFLoader().parse(buffer, "", (gltf) => {
     clearModel();
+    featureOverlays.length = 0;
     root = gltf.scene;
     scene.add(root);
     buildTreePanel(root);
     const n = addLabels(root);
+    const nf = addFeatureOverlays(root);
     frame(root);
     setStatus(`${label} — ${gltf.scene.children.length} root node(s)`);
     if (n) log("debug", `${label}: rendered ${n} part label(s)`);
+    if (nf) log("debug", `${label}: rendered ${nf} feature overlay(s)`);
   }, (err) => setStatus(`parse error: ${err}`, true));
 }
 
@@ -916,7 +998,10 @@ function showNodeInfo(obj) {
         (u.scene_id !== undefined ? `<br>scene_id: ${u.scene_id}` : "") +
         (u.part ? `<br>part: ${u.part.part_id}` +
           (u.part.label ? `<br>label: ${u.part.label}` : "") +
-          (u.part.notes ? `<br><span style="color:#999">${u.part.notes}</span>` : "") : "");
+          (u.part.notes ? `<br><span style="color:#999">${u.part.notes}</span>` : "") +
+          (u.part.features?.length
+            ? `<br><span style="color:#999">features: ${u.part.features.map((f) => `${f.id} (${f.role})`).join(", ")}</span>`
+            : "") : "");
       infoEl.style.display = "block";
       return;
     }

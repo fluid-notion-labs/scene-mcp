@@ -66,9 +66,25 @@ the same core operations.
   `spec` string and optional `treatment`; see `docs/materials.md`),
   optional `label` (short display text the viewer renders on the part
   itself — diagram node labels, signage; distinct from the tree `name`
-  and hover-only `notes`), `notes`.
+  and hover-only `notes`), `notes`, `features` (semantic plane regions,
+  below).
 - **Transforms** — `glam`-backed TRS: translation `[x,y,z]`, rotation
   quaternion `[x,y,z,w]`, scale.
+- **`SpatialFeature`** (`crates/scene-core/src/feature.rs`) — a rectangle
+  in the part's local space (metres, Y-up) with a semantic role:
+  `fix` (fasteners go here), `attach` (another part fastens/bonds here),
+  `bear` (load-transfer surface), `support` (edge/void needs backing),
+  `seal` (junction to seal/tape), `align` (setting-out reference),
+  `service` (keep-clear zone). Fields: `id` (stable within the part,
+  e.g. "fix.head"), `role`, `origin` (plane centre), `normal` (unit facing),
+  `u` (unit width axis — orthogonalised against normal on construction),
+  `size` [width, height] along u/v, optional `note` and `spacing_mm`.
+  The height axis is always derived (`v = normal × u`), so a stored triple
+  can never skew. Features are metadata only — never solid geometry; the
+  viewer renders them as translucent role-coloured plane overlays
+  (📋 Features toggle) and later `validate_scene` (#7) will check them.
+  Rides `extras.part` like all part metadata; vocabulary and the framing
+  working set live in `docs/materials.md` §1–2.
 
 ### Id scheme
 
@@ -146,8 +162,10 @@ from serde+`schemars` param types), plus the tree as a resource:
   `add_primitive(kind, dimensions, name, parent?, position?)`,
   `set_transform(id, translation?/rotation?/scale?)`, `rename(id, name)`,
   `reparent(id, parent?)` (refuses cycles), `delete(id)`
-- **Parts** — `set_part_info(id, fields, material {kind, spec, treatment?}?)`,
-  `bill_of_materials(root?)` (includes material per entry)
+- **Parts** — `set_part_info(id, fields, material {kind, spec, treatment?}?)`
+  (preserves existing features), `bill_of_materials(root?)` (includes
+  material per entry), `set_part_features(id, features)` (full replace,
+  validated), `get_part_features(id)` (text table + JSON)
 - **Serialization** — `export_glb(path?)`, `import_glb(path, parent?)`
 
 `scene_new`/`scene_open` accept arbitrary filesystem paths — fine for local
@@ -285,6 +303,13 @@ scene-api's photo store.
 
 The 🎬 Video button uploads a timelapse/walk-around video — raw bytes in
 the body, filename in the `?name=` query — to the video store below.
+
+Spatial features (`extras.part.features`) render as translucent
+role-coloured plane overlays with edge outlines, built in the node's local
+space from origin/normal/u/size (v derived), toggled by the 📋 Features
+button (state in `localStorage`); role colors: fix red, attach blue,
+bear purple, support green, seal cyan, align yellow, service gray. The
+click info panel lists a part's features as `id (role)`.
 
 ### Video store
 

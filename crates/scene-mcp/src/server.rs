@@ -19,7 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{logs, photos, prep, push};
-use scene_core::{BomEntry, PartInfo, Primitive, Scene, SceneError, Transform, TreeNode};
+use scene_core::{
+    BomEntry, FeatureRole, PartInfo, Primitive, Scene, SceneError, SpatialFeature, Transform,
+    TreeNode,
+};
 
 /// Params types — serde Deserialize + JsonSchema, so rmcp generates the
 /// input schemas for us.
@@ -139,6 +142,37 @@ pub struct MaterialParams {
     pub spec: String,
     /// Treatment/finish: "H2F", "galvanised", "fire-rated".
     pub treatment: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FeatureParams {
+    /// Stable id within the part, e.g. "fix.head", "attach.lining".
+    pub id: String,
+    /// Semantic role: fix (fasteners go here), attach (another part
+    /// fastens/bonds to this face), bear (load-transfer surface),
+    /// support (edge/void must be backed), seal (junction to seal/tape),
+    /// align (setting-out reference), service (keep-clear zone).
+    pub role: String,
+    /// Centre of the plane, node-local metres [x, y, z].
+    pub origin: [f32; 3],
+    /// Plane facing (unit normal), node-local axes [x, y, z].
+    pub normal: [f32; 3],
+    /// Width axis direction, node-local [x, y, z]. Orthogonalised against
+    /// normal; the height axis is derived (normal × u).
+    pub u: [f32; 3],
+    /// Rectangle size [width, height] along u/v, metres.
+    pub size: [f32; 2],
+    /// Free-text note, e.g. "2 skew nails".
+    pub note: Option<String>,
+    /// Fastener/fix spacing in millimetres (validation fodder).
+    pub spacing_mm: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetPartFeaturesParams {
+    pub id: u32,
+    /// The full replacement list of features for this part.
+    pub features: Vec<FeatureParams>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -604,7 +638,20 @@ impl SceneServer {
         &self,
         Parameters(p): Parameters<SetPartInfoParams>,
     ) -> Result<CallToolResult, McpError> {
+        // set_part_info is a full replace, but spatial features are managed
+        // by set_part_features — keep whatever is already on the node.
+        let existing_features = self
+            .state
+            .lock()
+            .unwrap()
+            .scene
+            .get_node(p.id)
+            .ok()
+            .and_then(|n| n.part.as_ref())
+            .map(|part| part.features.clone())
+            .unwrap_or_default();
         let part = PartInfo {
+            features: existing_features,
             part_id: p.part_id.clone(),
             category: p.category.clone(),
             sku: p.sku.clone(),
@@ -640,6 +687,71 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Part '{}' set on id={}", p.part_id, p.id
         ))]))
+    }
+
+    #[tool(description = "Replace the spatial features (semantic plane regions) on a node's part: id, role (fix | attach | bear | support | seal | align | service), origin [x,y,z] node-local metres, normal [x,y,z], width axis u [x,y,z], size [width,height] along u/v, optional note and spacing_mm. The whole list is replaced each call. Planes are never rendered as solid geometry — the viewer shows them as translucent role-coloured overlays.")]
+    fn set_part_features(
+        &self,
+        Parameters(p): Parameters<SetPartFeaturesParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let mut features = Vec::with_capacity(p.features.len());
+        for f in &p.features {
+            let role = FeatureRole::parse(&f.role)
+                .ok_or_else(|| McpError::invalid_params(format!("unknown feature role: {} (expected fix | attach | bear | support | seal | align | service)", f.role), None))?;
+            features.push(
+                SpatialFeature::new(
+                    &f.id,
+                    role,
+                    f.origin,
+                    f.normal,
+                    f.u,
+                    f.size,
+                    f.note.clone(),
+                    f.spacing_mm,
+                )
+                .map_err(|e| McpError::invalid_params(format!("feature '{}': {e}", f.id), None))?,
+            );
+        }
+        let mut st = self.state.lock().unwrap();
+        st.scene.set_part_features(p.id, features).map_err(err)?;
+        push::scene(&st.scene);
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "{} feature(s) set on id={}",
+            p.features.len(), p.id
+        ))]))
+    }
+
+    #[tool(description = "Introspect the spatial features attached to a node's part: id, role, plane (origin/normal/u, size), note, spacing. Returns a text table plus JSON. Empty result means the node has no features yet — set them with set_part_features.")]
+    fn get_part_features(
+        &self,
+        Parameters(p): Parameters<IdParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let st = self.state.lock().unwrap();
+        let node = st.scene.get_node(p.id).map_err(err)?;
+        let features = node
+            .part
+            .as_ref()
+            .map(|part| part.features.as_slice())
+            .unwrap_or(&[]);
+        if features.is_empty() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                format!("No spatial features on id={p_id}.", p_id = p.id),
+            )]));
+        }
+        let mut text = String::from("id | role | origin | normal | size (u x v) | note\n");
+        for f in features {
+            text.push_str(&format!(
+                "{} | {} | ({:.3}, {:.3}, {:.3}) | ({:.2}, {:.2}, {:.2}) | {:.3} x {:.3} | {}\n",
+                f.id,
+                f.role,
+                f.origin[0], f.origin[1], f.origin[2],
+                f.normal[0], f.normal[1], f.normal[2],
+                f.size[0], f.size[1],
+                f.note.as_deref().unwrap_or("-"),
+            ));
+        }
+        text.push_str(&serde_json::to_string_pretty(features).unwrap());
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(description = "Aggregate bill of materials over a subtree (or the whole scene): part_id, quantity, unit, material, node count.")]
@@ -834,7 +946,10 @@ impl ServerHandler for SceneServer {
         .with_instructions(
             "3D scene authoring server. Build scenes with create_group and \
              add_primitive, tag nodes with set_part_info, aggregate with \
-             bill_of_materials, export with export_glb. Metres, Y-up.",
+             bill_of_materials, export with export_glb. Metres, Y-up. \
+             Attach semantic plane regions to parts with set_part_features \
+             (roles: fix/attach/bear/support/seal/align/service) and read \
+             them back with get_part_features.",
         )
     }
 

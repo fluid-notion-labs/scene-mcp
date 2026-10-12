@@ -2,6 +2,7 @@
 //! an export/import round trip; parametric meshes survive as geometry.
 
 use scene_core::{Material, MaterialKind, PartInfo, Primitive, Scene, Transform, TreeNode};
+// (FeatureRole/SpatialFeature are imported in the test that needs them.)
 use scene_gltf::export_glb;
 
 fn stud_wall() -> Scene {
@@ -122,6 +123,57 @@ fn second_round_trip_keeps_stable_ids() {
         .map(|&id| twice.arena.get(id).unwrap().scene_id)
         .collect();
     assert_eq!(ids1, ids2, "stable ids must survive a second round trip");
+}
+
+#[test]
+fn spatial_features_survive_round_trip() {
+    // Feature #21 acceptance: features ride extras.part and come back.
+    use scene_core::{FeatureRole, SpatialFeature};
+    let mut scene = Scene::new();
+    let stud = scene
+        .add_primitive("Stud", Primitive::Box { size: [0.045, 0.09, 2.4] }, None, None)
+        .unwrap();
+    let features = vec![
+        SpatialFeature::new(
+            "fix.head",
+            FeatureRole::Fix,
+            [0.0, 1.2, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.09, 0.045],
+            Some("2 skew nails".into()),
+            Some(300.0),
+        )
+        .unwrap(),
+        SpatialFeature::new(
+            "attach.lining",
+            FeatureRole::Attach,
+            [0.0, 1.2, 0.045],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [0.09, 2.4],
+            None,
+            None,
+        )
+        .unwrap(),
+    ];
+    scene.set_part_features(stud, features.clone()).unwrap();
+
+    let dir = std::env::temp_dir().join("scene-gltf-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("features_round_trip.glb");
+    export_glb(&scene, &path).unwrap();
+    let imported = scene_gltf::import_glb(&path).unwrap();
+
+    let got = imported
+        .arena
+        .subtree_ids(scene_core::ROOT)
+        .iter()
+        .find_map(|&id| imported.arena.get(id).unwrap().part.as_ref())
+        .expect("part info after import")
+        .features
+        .clone();
+    assert_eq!(got, features, "features must survive the GLB round trip");
 }
 
 #[test]

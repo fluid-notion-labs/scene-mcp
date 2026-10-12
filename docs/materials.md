@@ -1,8 +1,9 @@
 # Materials & spatial features (design)
 
-**Status: design, not built.** This is the model that feeds feature #20
-(materials) and #21 (spatial features) in `features.md`; the implementation
-order is decided there when the cursor reaches those items.
+**Status: materials (#20) and spatial features (#21) shipped.** Sections 1–2
+below are implemented in `crates/scene-core/src/material.rs` and
+`feature.rs` (implementation notes in `docs/architecture.md`); §3 remains
+the seed for the parts catalogue (#10, not built).
 
 Two concepts, both extensions of the existing `PartInfo` data model:
 
@@ -40,10 +41,12 @@ struct SpatialFeature {
     // Rectangle in the node's local space:
     origin: [f32; 3],       // centre of the plane, local metres
     normal: [f32; 3],       // unit normal (plane's facing)
-    u: [f32; 3],            // local width axis
-    v: [f32; 3],            // local height axis
+    u: [f32; 3],            // local width axis (orthogonalised on input)
+                            // v is derived as normal × u — never stored,
+                            // so the basis can't skew
     size: [f32; 2],         // [width, height] along u/v
-    meta: FeatureMeta,      // spacing rules, setbacks, note
+    note: Option<String>,   // "2 skew nails", setbacks, etc.
+    spacing_mm: Option<f64>, // fastener spacing, for validate_scene (#7)
 }
 ```
 
@@ -219,12 +222,14 @@ geometry, profiles, or is surface-only).
 - `Material` becomes an optional field on `PartInfo` (next to `category`),
   serialised into the `part` extras blob on export — no new glTF surface.
 - `SpatialFeature`s go in a `features: Vec<SpatialFeature>` on `PartInfo`,
-  also inside the `part` extras blob. The viewer already parses `extras.part`;
-  it renders features as translucent plane overlays with a toggle (like the
-  📐 Cameras button), coloured per role.
-- Tools: extend `set_part_info` (or a new `set_part_features`) to attach
-  features; `validate_scene` (#7) reads them: studs at 450 centres via
-  `align.gauge`, sheet support via `support`, bearing via `bear`.
+  also inside the `part` extras blob. The viewer parses `extras.part` and
+  renders features as translucent role-coloured plane overlays with edge
+  outlines, toggled by the 📋 Features button.
+- Tools: `set_part_features` (full replace, validated) and
+  `get_part_features` (text table + JSON) shipped; `set_part_info`
+  preserves existing features. `validate_scene` (#7) will read them:
+  studs at 450 centres via `align.gauge`, sheet support via `support`,
+  bearing via `bear`.
 - The material list above (§3) is the seed for the parts catalogue (#10) —
   every ✅ row becomes catalogue entries with AU sizes as defaults
   (2400×1200 sheets, 90×45 MGP10 studs, R6.0 ceiling batts).
