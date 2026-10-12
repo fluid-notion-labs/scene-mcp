@@ -23,6 +23,7 @@ use std::process::exit;
 
 use scene_gen::{Availability, GenOptions, GenProvider, GenInput};
 use scene_core::sweep;
+use scene_gen::probe;
 use scene_gen::meshy::MeshyProvider;
 use scene_gen::tripo::TripoProvider;
 
@@ -54,6 +55,8 @@ fn usage() -> String {
   scene-gen inspect <file.glb> [--footprint WxD]
   scene-gen sweep <file.glb> [--slabs N] [--footprint WxD] [--axis y|x|z]
                   [--threshold f]
+  scene-gen walls <file.glb> [--footprint WxD] [--step 0.2]
+                  [--band 0.5,2.5] [--margin 2.0]
   scene-gen massing <front> [<view2>...] [--backend tripo|meshy] [--out FILE]
                     [--model-version V] [--no-texture]
                     [--texture-quality standard|detailed|extreme]
@@ -118,6 +121,50 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 None => ([1.0; 3], false),
             };
             print!("{}", sweep::report(&tris, axis, slabs, threshold, scale, scaled));
+            Ok(())
+        }
+        "walls" => {
+            let file = args
+                .get(1)
+                .ok_or_else(|| -> Box<dyn std::error::Error> { usage().into() })?;
+            let mut footprint: Option<[f64; 2]> = None;
+            let mut step = 0.25f64;
+            let mut hstep = 0.25f64;
+            let mut hlo = 0.3f64;
+            let mut hhi = 3.0f64;
+            let mut margin = 4.0f64;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--footprint" => {
+                        let v = args.get(i + 1).cloned().ok_or("--footprint needs WxD")?;
+                        let (w, d) = v.split_once(['x', 'X']).ok_or(format!("--footprint expects WxD, got {v}"))?;
+                        footprint = Some([w.parse()?, d.parse()?]);
+                        i += 2;
+                    }
+                    "--step" => { step = args.get(i + 1).cloned().ok_or("--step needs f")?.parse()?; i += 2; }
+                    "--hstep" => { hstep = args.get(i + 1).cloned().ok_or("--hstep needs f")?.parse()?; i += 2; }
+                    "--hlo" => { hlo = args.get(i + 1).cloned().ok_or("--hlo needs f")?.parse()?; i += 2; }
+                    "--hhi" => { hhi = args.get(i + 1).cloned().ok_or("--hhi needs f")?.parse()?; i += 2; }
+                    "--margin" => { margin = args.get(i + 1).cloned().ok_or("--margin needs f")?.parse()?; i += 2; }
+                    other => return Err(format!("unknown flag {other}").into()),
+                }
+            }
+            let scene = scene_gltf::import_glb(std::path::Path::new(file))?;
+            let tris = sweep::triangles(&scene)?;
+            if tris.is_empty() {
+                return Err("no mesh triangles".into());
+            }
+            let scale = match footprint {
+                Some(fp) => {
+                    let (mins, maxs) = sweep::bbox(&tris);
+                    let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                    sweep::suggested_scale(dims, fp)
+                }
+                None => [1.0; 3],
+            };
+            let scans = probe::scan(&scene, scale, step, hstep, hlo, hhi, margin)?;
+            print!("{}", probe::report(&scans, step, hstep, 0.25));
             Ok(())
         }
         "inspect" => {
