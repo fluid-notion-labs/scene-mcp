@@ -13,6 +13,8 @@
 //! Progress is reported through `ScanEvent`s (one per probe column) so
 //! callers can visualise the scan as it runs.
 
+use std::sync::atomic::AtomicBool;
+
 use crate::{Scene, sweep::triangles};
 
 #[derive(Clone, Copy)]
@@ -196,10 +198,14 @@ pub fn scan(
     scale: [f64; 3],
     p: &ScanParams,
     mut events: Option<&mut dyn FnMut(&ScanEvent)>,
+    cancel: Option<&AtomicBool>,
 ) -> anyhow::Result<Vec<SideScan>> {
     let tris = triangles(scene)?;
     if tris.is_empty() {
         anyhow::bail!("no mesh triangles");
+    }
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        anyhow::bail!("scan cancelled");
     }
     let mut mins = [f64::INFINITY; 3];
     let mut maxs = [f64::NEG_INFINITY; 3];
@@ -234,8 +240,8 @@ pub fn scan(
             let face = if side_char == '-' { mins[a] } else { maxs[a] };
             let sc = scan_side(
                 &boxes, &tris, &cands, scale, a, b, side_char, face, mins, maxs, p,
-                events.as_deref_mut(),
-            );
+                events.as_deref_mut(), cancel,
+            )?;
             // Extract planes and report them (only meaningful ones).
             if let Some(cb) = events.as_deref_mut() {
                 for plane in extract_planes(&sc, p, 4, 4) {
@@ -310,7 +316,8 @@ fn scan_side<F>(
     maxs: [f64; 3],
     p: &ScanParams,
     mut events: Option<&mut F>,
-) -> SideScan
+    cancel: Option<&AtomicBool>,
+) -> anyhow::Result<SideScan>
 where
     F: FnMut(&ScanEvent) + ?Sized,
 {
@@ -348,6 +355,9 @@ where
     for h in 0..n_h {
         let cylo = (mins[1] + p.hlo + h as f64 * p.hstep) as f32;
         let cyhi = (mins[1] + p.hlo + (h + 1) as f64 * p.hstep) as f32;
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            anyhow::bail!("scan cancelled");
+        }
         for s in 0..n_strips {
             // Progress event: current probe column position.
             if let Some(cb) = &mut events {
@@ -416,7 +426,7 @@ where
             }
         }
     }
-    SideScan { side, n_h, n_strips, hits }
+    Ok(SideScan { side, n_h, n_strips, hits })
 }
 
 /// Clip a convex polygon (triangle) against a half-space: keep points with

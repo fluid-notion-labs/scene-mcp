@@ -13,6 +13,8 @@
 //! callers can visualize the sweep. Layers build bottom-up, and within a
 //! layer the sweep walks x then z — like a printer.
 
+use std::sync::atomic::AtomicBool;
+
 use crate::scan::clip_half;
 use crate::sweep::triangles;
 use crate::Scene;
@@ -55,8 +57,12 @@ pub fn voxel_scan(
     scale: [f64; 3],
     p: &VoxelParams,
     mut events: Option<&mut dyn FnMut(&VoxelEvent)>,
+    cancel: Option<&AtomicBool>,
 ) -> anyhow::Result<VoxelResult> {
     let tris = triangles(scene)?;
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        anyhow::bail!("scan cancelled");
+    }
     if tris.is_empty() {
         anyhow::bail!("no mesh triangles");
     }
@@ -112,6 +118,9 @@ pub fn voxel_scan(
     let mut tested = 0usize;
     let mut solid = 0usize;
     for y in 0..dims[1] {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            anyhow::bail!("scan cancelled");
+        }
         for x in 0..dims[0] {
             for z in 0..dims[2] {
                 let cy = mins[1] + (y as f32 + 0.5) * step;

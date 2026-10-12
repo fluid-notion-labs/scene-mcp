@@ -395,6 +395,97 @@ function bindAccordion(headerId, bodyId, caretId, key, defaultOpen) {
   return () => body.style.display === "block";
 }
 bindAccordion("acc-settings-header", "acc-settings-body", "acc-settings-caret", "viewer_settings_open", false);
+bindAccordion("acc-scan-header", "acc-scan-body", "acc-scan-caret", "viewer_scan_open", false);
+
+// --- scan panel (user-initiated scans via scene-api /api/scan) -------------
+const scanMode = document.getElementById("scan-mode");
+const scanStatus = document.getElementById("scan-status");
+let scanPoll = null;
+
+scanMode.onchange = () => {
+  document.getElementById("scan-voxel-params").style.display =
+    scanMode.value === "voxels" ? "block" : "none";
+  document.getElementById("scan-walls-params").style.display =
+    scanMode.value === "walls" ? "block" : "none";
+};
+
+// Track the last same-origin model URL so the path field prefills from
+// whatever the user is currently looking at.
+let lastModelPath = "";
+const _fetchGlb = fetchGlb;
+fetchGlb = async function (url, label) {
+  try {
+    const u = new URL(url, location.href);
+    if (u.origin === location.origin && /\/api\/scene\.glb$/.test(u.pathname) === false) {
+      lastModelPath = decodeURIComponent(u.pathname.replace(/^\//, ""));
+      const pathInput = document.getElementById("scan-path");
+      if (pathInput && !pathInput.value) pathInput.value = lastModelPath;
+    }
+  } catch { /* non-URL */ }
+  return _fetchGlb(url, label);
+};
+
+async function pollScan() {
+  try {
+    const res = await fetch(`${baseUrl()}/api/scan`);
+    const s = await res.json();
+    scanStatus.textContent = s.running ? `running: ${s.mode} — ${s.progress}` : (s.progress || "idle");
+    scanStatus.style.color = s.running ? "#ffd94f" : "#888";
+    if (!s.running && scanPoll) {
+      clearInterval(scanPoll);
+      scanPoll = null;
+    }
+  } catch (e) {
+    scanStatus.textContent = `status failed: ${e.message}`;
+  }
+}
+
+document.getElementById("btn-scan-run").onclick = async () => {
+  const body = {
+    path: document.getElementById("scan-path").value.trim(),
+    mode: scanMode.value,
+    footprint: document.getElementById("scan-footprint").value.trim() || null,
+  };
+  if (!body.path) {
+    scanStatus.textContent = "no model path";
+    return;
+  }
+  if (scanMode.value === "voxels") {
+    body.voxel = parseFloat(document.getElementById("scan-voxel").value) || 0.5;
+    body.step = parseFloat(document.getElementById("scan-step").value) || body.voxel;
+    body.sleep_ms = parseInt(document.getElementById("scan-sleep").value, 10) || 0;
+  } else {
+    body.pause_ms = parseInt(document.getElementById("scan-pause").value, 10);
+  }
+  try {
+    const res = await fetch(`${baseUrl()}/api/scan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      scanStatus.textContent = `start failed: ${res.status} ${await res.text()}`;
+      return;
+    }
+    scanStatus.textContent = "starting…";
+    if (!scanPoll) scanPoll = setInterval(pollScan, 1000);
+    pollScan();
+  } catch (e) {
+    scanStatus.textContent = `start failed: ${e.message}`;
+  }
+};
+
+document.getElementById("btn-scan-stop").onclick = async () => {
+  await fetch(`${baseUrl()}/api/scan`, { method: "DELETE" });
+  scanStatus.textContent = "stop requested…";
+};
+
+document.getElementById("btn-scan-clear").onclick = async () => {
+  await fetch(`${baseUrl()}/api/annotations`, { method: "DELETE" });
+};
+
+setInterval(() => { if (scanPoll) pollScan(); }, 5000); // safety net
+pollScan(); // initial status
 const photosOpen = bindAccordion("acc-photos-header", "acc-photos-body", "acc-photos-caret", "viewer_photos_open", true);
 bindAccordion("acc-videos-header", "acc-videos-body", "acc-videos-caret", "viewer_videos_open", false);
 bindAccordion("acc-debug-header", "acc-debug-body", "acc-debug-caret", "viewer_debug_open", false);

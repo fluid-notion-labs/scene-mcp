@@ -164,7 +164,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 None => [1.0; 3],
             };
             let params = scene_core::scan::ScanParams { step, hstep, hlo, hhi, margin };
-            let scans = scene_core::scan::scan(&scene, scale, &params, None)?;
+            let scans = scene_core::scan::scan(&scene, scale, &params, None, None)?;
             print!("{}", scene_core::scan::report(&scans, &params, 0.25));
             Ok(())
         }

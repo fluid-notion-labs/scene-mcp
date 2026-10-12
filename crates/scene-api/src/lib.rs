@@ -46,6 +46,27 @@ pub struct AppState {
     annotations: Arc<Mutex<Vec<Annotation>>>,
     /// Bumped when annotations change; SSE clients re-fetch the list.
     annotation_rev: Arc<tokio::sync::watch::Sender<u64>>,
+    /// User-initiated scan runner state (viewer Scan panel).
+    scan: Arc<ScanState>,
+}
+
+/// State of the at-most-one background scan started via POST /api/scan.
+pub struct ScanState {
+    pub running: std::sync::atomic::AtomicBool,
+    pub cancel: std::sync::atomic::AtomicBool,
+    pub mode: Mutex<String>,
+    pub progress: Mutex<String>,
+}
+
+impl Default for ScanState {
+    fn default() -> Self {
+        ScanState {
+            running: std::sync::atomic::AtomicBool::new(false),
+            cancel: std::sync::atomic::AtomicBool::new(false),
+            mode: Mutex::new(String::new()),
+            progress: Mutex::new(String::new()),
+        }
+    }
 }
 
 /// A translucent overlay box in scene coordinates, drawn by the viewer.
@@ -399,6 +420,7 @@ impl Default for AppState {
             photos: Default::default(),
             videos: Default::default(),
             annotations: Default::default(),
+            scan: Default::default(),
         }
     }
 }
@@ -421,6 +443,7 @@ impl AppState {
             photos: Default::default(),
             videos: Default::default(),
             annotations: Default::default(),
+            scan: Default::default(),
         }
     }
 }
@@ -527,6 +550,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/annotations",
             get(list_annotations).post(put_annotations).delete(clear_annotations),
+        )
+        .route(
+            "/api/scan",
+            get(scan_status).post(scan_start).delete(scan_stop),
         )
         .route(
             "/api/photos",
@@ -720,6 +747,250 @@ async fn clear_annotations(State(state): State<AppState>) -> Response {
     let rev = *state.annotation_rev.borrow() + 1;
     let _ = state.annotation_rev.send(rev);
     ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+// --- user-initiated scans (viewer Scan panel) -------------------------------
+
+#[derive(Clone, Deserialize)]
+struct ScanRequest {
+    /// Model file to scan, relative to the server cwd (e.g.
+    /// "work/decimated/building-v2-welded-mat.glb").
+    path: String,
+    /// "voxels" or "walls".
+    mode: String,
+    /// Scale to real dimensions, e.g. "10x12" (width x depth, metres).
+    footprint: Option<String>,
+    /// Voxel edge length in metres (voxels mode, default 0.5).
+    voxel: Option<f64>,
+    /// Spacing between voxel centers (voxels mode, default = voxel).
+    step: Option<f64>,
+    /// Pause in ms after each solid voxel while visualizing (default 25).
+    sleep_ms: Option<u64>,
+    /// Pause in ms per sweep step while visualizing (walls mode, default 200).
+    pause_ms: Option<u64>,
+}
+
+async fn scan_status(State(state): State<AppState>) -> Response {
+    let body = serde_json::json!({
+        "running": state.scan.running.load(std::sync::atomic::Ordering::Relaxed),
+        "mode": *state.scan.mode.lock().expect("scan mode"),
+        "progress": *state.scan.progress.lock().expect("scan progress"),
+    });
+    ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+async fn scan_stop(State(state): State<AppState>) -> Response {
+    state
+        .scan
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
+    if state.scan.running.load(std::sync::atomic::Ordering::Relaxed) {
+        return (
+            StatusCode::CONFLICT,
+            "a scan is already running",
+        )
+            .into_response();
+    }
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let req: ScanRequest = match serde_json::from_slice(&body) {
+        Ok(req) => req,
+        Err(e) => return bad_request(e),
+    };
+    if req.mode != "voxels" && req.mode != "walls" {
+        return bad_request("mode must be \"voxels\" or \"walls\"");
+    }
+    if !std::path::Path::new(&req.path).is_file() {
+        return bad_request(format!("not a file: {}", req.path));
+    }
+    state
+        .scan
+        .running
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    state
+        .scan
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    *state.scan.mode.lock().expect("scan mode") = req.mode.clone();
+    *state.scan.progress.lock().expect("scan progress") = "starting".into();
+    let task_state = state.clone();
+    let task_req = req.clone();
+    tokio::task::spawn_blocking(move || {
+        let res = run_scan(&task_req, &task_state);
+        task_state
+            .scan
+            .running
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let msg = match res {
+            Ok(summary) => format!("done: {summary}"),
+            Err(e) => format!("failed: {e}"),
+        };
+        *task_state.scan.progress.lock().expect("scan progress") = msg;
+    });
+    ([(header::CONTENT_TYPE, "application/json")], "\"started\"".to_string()).into_response()
+}
+
+/// The background scan body: import the GLB, run the chosen algorithm
+/// with visualization callbacks that publish into the annotation store.
+fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
+    use std::sync::atomic::Ordering;
+    let publish = |list: &[Annotation]| {
+        *state.annotations.lock().expect("annotation lock") = list.to_vec();
+        let rev = *state.annotation_rev.borrow() + 1;
+        let _ = state.annotation_rev.send(rev);
+    };
+    let cancelled = || state.scan.cancel.load(Ordering::Relaxed);
+    let set_progress = |s: &str| *state.scan.progress.lock().expect("scan progress") = s.to_string();
+
+    let scene = scene_gltf::import_glb(std::path::Path::new(&req.path))?;
+    let tris = scene_core::sweep::triangles(&scene)?;
+    if tris.is_empty() {
+        anyhow::bail!("no mesh triangles");
+    }
+    let scale: [f64; 3] = match &req.footprint {
+        Some(fp) => {
+            let (w, d) = fp
+                .split_once(['x', 'X'])
+                .ok_or_else(|| anyhow::anyhow!("footprint expects WxD, got {fp}"))?;
+            let w: f64 = w.trim().parse()?;
+            let d: f64 = d.trim().parse()?;
+            let (mins, maxs) = scene_core::sweep::bbox(&tris);
+            let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+            scene_core::sweep::suggested_scale(dims, [w, d])
+        }
+        None => [1.0; 3],
+    };
+    let div = |v: &[f32; 3]| {
+        [
+            (v[0] as f64 / scale[0]) as f32,
+            (v[1] as f64 / scale[1]) as f32,
+            (v[2] as f64 / scale[2]) as f32,
+        ]
+    };
+    match req.mode.as_str() {
+        "voxels" => {
+            let params = scene_core::voxels::VoxelParams {
+                voxel: req.voxel.unwrap_or(0.5),
+                step: req.step.unwrap_or_else(|| req.voxel.unwrap_or(0.5)),
+            };
+            let sleep = std::time::Duration::from_millis(req.sleep_ms.unwrap_or(25));
+            let mut boxes: Vec<Annotation> = Vec::new();
+            let mut last_post = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            let mut n_solid = 0usize;
+            let mut cb = |ev: &scene_core::voxels::VoxelEvent| {
+                let scene_core::voxels::VoxelEvent::Voxel { index, center, size, solid } = ev;
+                if cancelled() {
+                    return; // the scan loop checks the flag per layer
+                }
+                if !*solid {
+                    return;
+                }
+                n_solid += 1;
+                boxes.push(Annotation {
+                    id: format!("vox-{}-{}-{}", index[0], index[1], index[2]),
+                    center: div(center),
+                    size: div(size),
+                    color: Some("#ffd94f".into()),
+                    label: None,
+                });
+                if last_post.elapsed() >= std::time::Duration::from_millis(15) {
+                    last_post = std::time::Instant::now();
+                    set_progress(&format!("layer {}, {n_solid} solid", index[1]));
+                    std::thread::sleep(sleep);
+                    publish(&boxes);
+                }
+            };
+            let result =
+                scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), Some(&state.scan.cancel))?;
+            publish(&boxes);
+            Ok(format!(
+                "{} voxels, {} solid",
+                result.tested, result.solid
+            ))
+        }
+        "walls" => {
+            let params = scene_core::scan::ScanParams {
+                step: 0.25,
+                hstep: 0.25,
+                hlo: 0.3,
+                hhi: 3.0,
+                margin: 4.0,
+            };
+            let pause = std::time::Duration::from_millis(req.pause_ms.unwrap_or(200));
+            let (bmin, _) = scene_core::sweep::bbox(&tris);
+            let band_y0 = bmin[1] * scale[1] + params.hlo;
+            let band_y1 = bmin[1] * scale[1] + params.hhi;
+            let mut planes: Vec<Annotation> = Vec::new();
+            let mut last_side = String::new();
+            let mut last_move = f64::NEG_INFINITY;
+            let mut cb = |ev: &scene_core::scan::ScanEvent| {
+                use scene_core::scan::ScanEvent;
+                if cancelled() {
+                    return; // the scan loop checks the flag per row
+                }
+                match ev {
+                    ScanEvent::Probe { side, center, size } => {
+                        let axis = if side.starts_with('x') { 2 } else { 0 };
+                        if *side != last_side {
+                            last_side = side.clone();
+                            last_move = f64::NEG_INFINITY;
+                            set_progress(&format!("scanning side {side}"));
+                        }
+                        let cur = center[axis] as f64;
+                        if cur <= last_move + 1e-6 {
+                            return;
+                        }
+                        last_move = cur;
+                        std::thread::sleep(pause);
+                        let mut c = div(center);
+                        let mut s = div(size);
+                        c[1] = ((band_y0 + band_y1) / 2.0 / scale[1]) as f32;
+                        s[1] = ((band_y1 - band_y0) / scale[1]) as f32;
+                        let mut list = planes.clone();
+                        list.push(Annotation {
+                            id: "probe".into(),
+                            center: c,
+                            size: s,
+                            color: Some("#ffd94f".into()),
+                            label: None,
+                        });
+                        publish(&list);
+                    }
+                    ScanEvent::Plane { side, center, size, .. } => {
+                        let color = match side.as_str() {
+                            "x-" => "#ff6b6b",
+                            "x+" => "#4d8dff",
+                            "z-" => "#46d17a",
+                            _ => "#35d6e0",
+                        };
+                        planes.push(Annotation {
+                            id: format!("plane-{side}-{}", planes.len()),
+                            center: div(center),
+                            size: div(size),
+                            color: Some(color.into()),
+                            label: None,
+                        });
+                    }
+                }
+            };
+            let scans =
+                scene_core::scan::scan(&scene, scale, &params, Some(&mut cb), Some(&state.scan.cancel))?;
+            publish(&planes);
+            let summary = scans
+                .iter()
+                .map(|sc| format!("{}: {} cells hit", sc.side, sc.hits.iter().flatten().count()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Ok(summary)
+        }
+        _ => anyhow::bail!("unknown mode"),
+    }
 }
 
 async fn list_photos(State(state): State<AppState>) -> Response {

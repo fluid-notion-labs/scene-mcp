@@ -158,6 +158,28 @@
         <label class="set-row"><input id="set-directional" type="checkbox"> Directional light</label>
       </div>
     </div>
+    <div class="acc" id="ov-scan">
+      <div class="panel-header acc-header" id="acc-scan-header"><h3>🔬 Scan</h3><span class="caret" id="acc-scan-caret">▸</span></div>
+      <div class="acc-body" id="acc-scan-body" style="display:none">
+        <label class="set-row">Mode <select id="scan-mode"><option value="voxels">Voxels</option><option value="walls">Walls</option></select></label>
+        <label class="set-row">Model <input id="scan-path" type="text" placeholder="work/…glb" style="flex:1;min-width:0"></label>
+        <label class="set-row">Footprint <input id="scan-footprint" type="text" value="10x12" style="width:70px" title="WxD metres; blank = raw"></label>
+        <div id="scan-voxel-params">
+          <label class="set-row">Voxel <input id="scan-voxel" type="number" value="0.5" min="0.05" step="0.05" style="width:70px"> m</label>
+          <label class="set-row">Step <input id="scan-step" type="number" value="0.5" min="0.05" step="0.05" style="width:70px"> m</label>
+          <label class="set-row">Sleep <input id="scan-sleep" type="number" value="25" min="0" step="5" style="width:70px"> ms</label>
+        </div>
+        <div id="scan-walls-params" style="display:none">
+          <label class="set-row">Pause <input id="scan-pause" type="number" value="200" min="0" step="25" style="width:70px"> ms</label>
+        </div>
+        <div class="set-row" style="gap:8px">
+          <button class="clear" id="btn-scan-run">▶ Run</button>
+          <button class="clear" id="btn-scan-stop">■ Stop</button>
+          <button class="clear" id="btn-scan-clear">Clear boxes</button>
+        </div>
+        <div id="scan-status" style="color:#888;font-size:12px">idle</div>
+      </div>
+    </div>
     <div class="acc" id="ov-tree">
       <div class="panel-header acc-header" id="acc-tree-header"><h3>Scene</h3><span class="caret" id="acc-tree-caret">▾</span></div>
       <div class="acc-body" id="acc-tree-body"><div id="tree-content" class="empty">no scene loaded</div></div>

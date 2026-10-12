@@ -1005,7 +1005,7 @@ impl SceneServer {
                 }
             }
         };
-        let scans = scene_core::scan::scan(&scene, scale, &params, Some(&mut cb))
+        let scans = scene_core::scan::scan(&scene, scale, &params, Some(&mut cb), None)
             .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("scan failed: {e}")))?;
         // Leave the found planes on screen (drop the probe box).
         if let Some(base) = &base {
@@ -1084,7 +1084,7 @@ impl SceneServer {
                 }
             }
         };
-        let result = scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb))
+        let result = scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), None)
             .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("voxel scan failed: {e}")))?;
         // Final post with the complete solid set.
         if let Some(base) = &base {
