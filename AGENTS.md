@@ -6,23 +6,35 @@ research doc `research/scene-mcp/README.md` (parent explorations repo).
 What is actually built: `docs/architecture.md`. Known issues:
 `research/2026-10-09-review.md`.
 
-Dev:
+Dev (port split + MCP config in `docs/dev-setup.md`):
 
 Scratch work (generated test data, experiments, downloads) goes in
 `./tmp/` at the repo root — gitignored, never committed.
 
 
 
-`scene-api` serves the static files itself: with it running, the viewer is
-at http://127.0.0.1:8787/viewer/ and `/fixtures/` is reachable — no extra
-static server needed. Only if scene-api is not running, serve the repo
-root with `serve-directory` (Rust, already in `~/.cargo/bin`) — not
-`python3 -m http.server`.
+Two checkouts of this codebase exist, working different features; servers
+don't clash (full story: `docs/dev-setup.md`):
+
+- **This repo (`scene-mcp-materials`)** — HTTP/viewer on **8788**:
+  `SCENE_API_ADDR=127.0.0.1:8788 cargo run -p scene-api`; viewer at
+  http://127.0.0.1:8788/viewer/. MCP sessions here use `.pi/mcp.json`,
+  which overrides the user-level server with this checkout's `scene-mcp`
+  and `SCENE_API_URL=http://127.0.0.1:8788/api/scene`.
+- **`nursery/scene-mcp` (sibling checkout)** — owns **8787** and the
+  user-level `~/.pi/agent/mcp.json`. Never push scenes to 8787 from here.
+
+`scene-api` serves the static files itself: with it running, `/fixtures/`
+and `/work/` are reachable — no extra static server needed. Only if
+scene-api is not running, serve the repo root with `serve-directory`
+(Rust, already in `~/.cargo/bin`) — not `python3 -m http.server`.
+Background processes started from an agent shell must use `setsid` or
+they are killed when the shell exits.
 
 ```
 cargo test --workspace
-cargo run -p scene-mcp        # stdio MCP server
-cargo run -p scene-api        # HTTP API + static viewer/ and fixtures/ on 127.0.0.1:8787
+cargo run -p scene-mcp        # stdio MCP server (pushes to SCENE_API_URL, default 8788 here)
+SCENE_API_ADDR=127.0.0.1:8788 cargo run -p scene-api  # HTTP API + viewer/ on 8788 (8787 = sibling repo)
 serve-directory -l -p 8000 .  # fallback static server (scene-api down)
 ```
 
