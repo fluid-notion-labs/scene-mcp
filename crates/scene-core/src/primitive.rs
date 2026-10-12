@@ -13,6 +13,9 @@ pub enum Primitive {
     Cylinder { radius: f32, height: f32, segments: u32 },
     /// Flat rectangle on the XZ plane (normal +Y), centred at origin.
     Plane { width: f32, depth: f32 },
+    /// Corrugated metal sheet (Custom Orb profile): wave across the width,
+    /// corrugations along the length, thickness = peak-to-peak profile depth.
+    CorrugatedSheet { width: f32, length: f32, thickness: f32 },
     /// Opaque imported geometry (e.g. from a Blender GLB). Not editable in
     /// v0, but preserved verbatim on round trips.
     Imported { mesh: MeshData },
@@ -30,6 +33,9 @@ impl Primitive {
                 MeshData::cylinder_mesh(*radius, *height, *segments)
             }
             Primitive::Plane { width, depth } => MeshData::plane_mesh(*width, *depth),
+            Primitive::CorrugatedSheet { width, length, thickness } => {
+                MeshData::corrugated_sheet_mesh(*width, *length, *thickness)
+            }
             Primitive::Imported { mesh } => mesh.clone(),
         }
     }
@@ -37,7 +43,13 @@ impl Primitive {
     /// True when dimensions are baked into the generated mesh, so node
     /// scale must stay identity (scaling would double-apply).
     pub fn is_parametric(&self) -> bool {
-        matches!(self, Primitive::Box { .. } | Primitive::Cylinder { .. } | Primitive::Plane { .. })
+        matches!(
+            self,
+            Primitive::Box { .. }
+                | Primitive::Cylinder { .. }
+                | Primitive::Plane { .. }
+                | Primitive::CorrugatedSheet { .. }
+        )
     }
 
     /// Cheap summary without materializing/cloning the mesh: vertex and
@@ -53,12 +65,14 @@ impl Primitive {
         }
     }
 
-    /// Accepts "box" | "cylinder" | "plane" for the MCP tool surface.
+    /// Accepts "box" | "cylinder" | "plane" | "corrugated-sheet" for the
+    /// MCP tool surface.
     pub fn kind_name(&self) -> &'static str {
         match self {
             Primitive::Box { .. } => "box",
             Primitive::Cylinder { .. } => "cylinder",
             Primitive::Plane { .. } => "plane",
+            Primitive::CorrugatedSheet { .. } => "corrugated-sheet",
             Primitive::Imported { .. } => "imported",
         }
     }
@@ -72,5 +86,9 @@ mod tests {
     fn kind_names_round_trip() {
         assert_eq!(Primitive::Box { size: [1.0; 3] }.kind_name(), "box");
         assert_eq!(Primitive::Imported { mesh: MeshData::default() }.kind_name(), "imported");
+        assert_eq!(
+            Primitive::CorrugatedSheet { width: 0.762, length: 1.8, thickness: 0.018 }.kind_name(),
+            "corrugated-sheet"
+        );
     }
 }

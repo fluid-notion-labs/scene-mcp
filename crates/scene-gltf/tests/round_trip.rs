@@ -209,3 +209,58 @@ fn cylinder_glb_has_matching_position_and_normal_counts() {
         }
     }
 }
+
+#[test]
+fn corrugated_sheet_round_trips_parametric() {
+    // The corrugated-sheet primitive must survive export/import as a
+    // parametric node (extras.primitive), and its GLB geometry must be
+    // valid (NORMAL count matches POSITION count).
+    let mut scene = Scene::new();
+    let sheet = scene
+        .add_primitive(
+            "Roof sheet",
+            Primitive::CorrugatedSheet { width: 0.762, length: 1.8, thickness: 0.018 },
+            None,
+            Some(Transform::at(glam::vec3(0.0, 2.5, 0.0))),
+        )
+        .unwrap();
+    scene
+        .set_part_info(
+            sheet,
+            Some(PartInfo {
+                part_id: "colorbond-sheet-0762".into(),
+                material: Some(Material::new(MaterialKind::MetalSheet, "0.42 BMT Colorbond")),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+
+    let dir = std::env::temp_dir().join("scene-gltf-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("corrugated.glb");
+    export_glb(&scene, &path).unwrap();
+
+    let scene_in = scene_gltf::import_glb(&path).unwrap();
+    assert_eq!(scene_in.arena.len(), 2); // root + sheet
+    let mesh = scene_in
+        .arena
+        .subtree_ids(scene_core::ROOT)
+        .into_iter()
+        .filter_map(|id| scene_in.arena.get(id).map(|nd| nd.mesh.clone()))
+        .find(|m| m.is_some())
+        .unwrap();
+    assert_eq!(
+        mesh,
+        Some(Primitive::CorrugatedSheet { width: 0.762, length: 1.8, thickness: 0.018 })
+    );
+
+    let (document, buffers, _images) = gltf::import(&path).unwrap();
+    for mesh in document.meshes() {
+        for primitive in mesh.primitives() {
+            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+            let positions = reader.read_positions().unwrap().count();
+            let normals = reader.read_normals().unwrap().count();
+            assert_eq!(positions, normals, "NORMAL count must match POSITION count");
+        }
+    }
+}

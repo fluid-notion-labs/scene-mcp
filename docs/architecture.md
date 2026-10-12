@@ -51,7 +51,10 @@ the same core operations.
   and `scene_id: Option<NodeId>` (stable id restored from a previous
   export; None for brand-new nodes).
 - **`Primitive`** — `Box { size }`, `Cylinder { radius, height, segments }`
-  (default 32), `Plane { width, depth }`, or `Imported { mesh }` for
+  (default 32), `Plane { width, depth }`,
+  `CorrugatedSheet { width, length, thickness }` (Custom Orb profile: sine
+  wave across the width, ribs along the length, thickness = peak-to-peak
+  profile depth, 76.2 mm pitch), or `Imported { mesh }` for
   foreign geometry, which is preserved verbatim but not editable in v0.
   Dimensions are baked into vertices by `Primitive::mesh()`; `set_transform`
   and `add_primitive` **reject** non-identity scale on parametric nodes

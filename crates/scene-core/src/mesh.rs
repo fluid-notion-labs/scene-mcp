@@ -127,6 +127,88 @@ impl MeshData {
             indices: vec![0, 1, 2, 0, 2, 3],
         }
     }
+
+    /// Corrugated metal sheet (Custom Orb profile): sine wave across the
+    /// width (X), corrugations running along the length (Z); `thickness`
+    /// is the peak-to-peak depth of the profile in Y. Centred on origin.
+    /// The sheet is a solid: top and bottom wave surfaces plus the four
+    /// closed ends, so it shades correctly from any angle.
+    pub fn corrugated_sheet_mesh(width: f32, length: f32, thickness: f32) -> MeshData {
+        /// Custom Orb rib pitch, metres.
+        const PITCH: f32 = 0.0762;
+        const SAMPLES_PER_PERIOD: usize = 10;
+        let amp = thickness / 2.0;
+        let periods = (width / PITCH).max(1.0);
+        let n = ((periods * SAMPLES_PER_PERIOD as f32) as usize).clamp(8, 200);
+        let hw = width / 2.0;
+        let hl = length / 2.0;
+
+        // Centreline of the sheet across X (index i -> x, y offset).
+        let profile: Vec<f32> = (0..=n)
+            .map(|i| {
+                let x = -hw + width * i as f32 / n as f32;
+                amp * (std::f32::consts::TAU * (x + hw) / PITCH).sin()
+            })
+            .collect();
+
+        // Rails: 0 top z-, 1 top z+, 2 bottom z+, 3 bottom z-.
+        let rail = |r: usize, i: usize| -> [f32; 3] {
+            let y = profile[i] + if r < 2 { amp } else { -amp };
+            let z = if r == 0 || r == 3 { -hl } else { hl };
+            [-hw + width * i as f32 / n as f32, y, z]
+        };
+
+        let mut md = MeshData::default();
+        // Push one triangle with a flat normal, oriented CCW so the
+        // geometric normal points along `outward` (each triangle gets its
+        // own vertices; these meshes are small and flat shading is fine).
+        let mut face = |a: [f32; 3], b: [f32; 3], c: [f32; 3], outward: [f32; 3]| {
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let mut n = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let dot = n[0] * outward[0] + n[1] * outward[1] + n[2] * outward[2];
+            if dot < 0.0 {
+                n = [-n[0], -n[1], -n[2]];
+            }
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            let n = if len > 1e-9 { [n[0] / len, n[1] / len, n[2] / len] } else { outward };
+            let (a, b, c) = if dot < 0.0 { (a, c, b) } else { (a, b, c) };
+            let base = md.vertex_count() as u32;
+            for (k, v) in [a, b, c].into_iter().enumerate() {
+                md.positions.extend_from_slice(&v);
+                md.normals.extend_from_slice(&n);
+                md.indices.push(base + k as u32);
+            }
+        };
+
+        // Top wave surface, then bottom (block order, so the triangle list
+        // groups by facing).
+        for i in 0..n {
+            face(rail(0, i), rail(0, i + 1), rail(1, i + 1), [0.0, 1.0, 0.0]);
+            face(rail(0, i), rail(1, i + 1), rail(1, i), [0.0, 1.0, 0.0]);
+        }
+        for i in 0..n {
+            face(rail(3, i), rail(3, i + 1), rail(2, i + 1), [0.0, -1.0, 0.0]);
+            face(rail(3, i), rail(2, i + 1), rail(2, i), [0.0, -1.0, 0.0]);
+        }
+        // Side edges at x = ±width/2.
+        for (i, outward) in [(0usize, [-1.0f32, 0.0, 0.0]), (n, [1.0, 0.0, 0.0])] {
+            face(rail(0, i), rail(1, i), rail(2, i), outward);
+            face(rail(0, i), rail(2, i), rail(3, i), outward);
+        }
+        // End caps at z = ±length/2 (the cross-section band).
+        for i in 0..n {
+            face(rail(1, i), rail(1, i + 1), rail(2, i + 1), [0.0, 0.0, 1.0]);
+            face(rail(1, i), rail(2, i + 1), rail(2, i), [0.0, 0.0, 1.0]);
+            face(rail(0, i), rail(0, i + 1), rail(3, i + 1), [0.0, 0.0, -1.0]);
+            face(rail(0, i), rail(3, i + 1), rail(3, i), [0.0, 0.0, -1.0]);
+        }
+        md
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +240,52 @@ mod tests {
     fn cylinder_few_segments_is_fine() {
         let md = MeshData::cylinder_mesh(1.0, 1.0, 3);
         assert!(!degenerate(&md));
+    }
+
+    #[test]
+    fn corrugated_sheet_is_watertight_and_upward() {
+        let md = MeshData::corrugated_sheet_mesh(0.762, 1.8, 0.018);
+        assert!(!degenerate(&md));
+        // One corrugation period spans PITCH; 0.762 m is exactly 10 periods,
+        // so n = 100 profile samples: top 2n + bottom 2n + sides 4 + caps 4n.
+        let n = 100usize;
+        assert_eq!(md.triangle_count(), 8 * n + 4);
+        // Every triangle has its own 3 vertices; the stored flat normal must
+        // agree with the geometric winding.
+        let tris = md.triangle_count();
+        for t in 0..tris {
+            let (i0, i1, i2) = (t * 9, t * 9 + 3, t * 9 + 6);
+            let a = [md.positions[i0], md.positions[i0 + 1], md.positions[i0 + 2]];
+            let nrm = [md.normals[i0], md.normals[i0 + 1], md.normals[i0 + 2]];
+            let b = [md.positions[i1], md.positions[i1 + 1], md.positions[i1 + 2]];
+            let c = [md.positions[i2], md.positions[i2 + 1], md.positions[i2 + 2]];
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let geo = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            assert!(
+                geo[0] * nrm[0] + geo[1] * nrm[1] + geo[2] * nrm[2] > 0.0,
+                "tri {t}: normal disagrees with winding"
+            );
+        }
+        // Push order: top block (2n tris, normal.y > 0), then bottom block
+        // (2n tris, normal.y < 0).
+        for t in 0..2 * n {
+            assert!(md.normals[t * 9 + 1] > 0.0, "top tri {t}");
+        }
+        for t in 2 * n..4 * n {
+            assert!(md.normals[t * 9 + 1] < 0.0, "bottom tri {t}");
+        }
+        // Extents: wave peaks/valleys stay within ±thickness (sample points
+        // may land just shy of the exact sine peak, hence the tolerance).
+        let ys: Vec<f32> = md.positions.chunks(3).map(|p| p[1]).collect();
+        let ymax = ys.iter().cloned().fold(f32::MIN, f32::max);
+        let ymin = ys.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(ymax > 0.017 && ymax <= 0.018 + 1e-3, "ymax {ymax}");
+        assert!(ymin < -0.017 && ymin >= -0.018 - 1e-3, "ymin {ymin}");
     }
 
     #[test]

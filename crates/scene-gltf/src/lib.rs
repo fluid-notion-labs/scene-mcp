@@ -199,18 +199,27 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
     // omitted material is metallicFactor 1.0, which renders black under
     // ambient-only light (no environment map in viewers).
     let mut mat_for = |node: &scene_core::arena::Node| -> u32 {
-        let (name, rgb) = node
-            .part
-            .as_ref()
-            .and_then(|p| p.material.as_ref().map(|m| (format!("{}", m.kind), m.kind.base_color())))
+        let material = node.part.as_ref().and_then(|p| p.material.as_ref());
+        let (name, rgb) = material
+            .map(|m| (format!("{}", m.kind), m.kind.base_color()))
             .unwrap_or_else(|| ("default".to_string(), [0.72f32, 0.72, 0.72]));
+        // Glass renders translucent: BLEND alpha mode with a semi-transparent
+        // base colour alpha.
+        let is_glass = material.is_some_and(|m| m.kind == scene_core::MaterialKind::Glass);
         *material_index.entry(name.clone()).or_insert_with(|| {
             let mut mat = gltf_json::Material::default();
             mat.name = Some(name);
-            mat.pbr_metallic_roughness.base_color_factor =
-                gltf_json::material::PbrBaseColorFactor([rgb[0], rgb[1], rgb[2], 1.0]);
+            mat.pbr_metallic_roughness.base_color_factor = gltf_json::material::PbrBaseColorFactor([
+                rgb[0],
+                rgb[1],
+                rgb[2],
+                if is_glass { 0.3 } else { 1.0 },
+            ]);
             mat.pbr_metallic_roughness.metallic_factor = gltf_json::material::StrengthFactor(0.0);
-            mat.pbr_metallic_roughness.roughness_factor = gltf_json::material::StrengthFactor(0.9);
+            mat.pbr_metallic_roughness.roughness_factor = gltf_json::material::StrengthFactor(if is_glass { 0.1 } else { 0.9 });
+            if is_glass {
+                mat.alpha_mode = Checked::Valid(gltf_json::material::AlphaMode::Blend);
+            }
             materials.push(mat);
             (materials.len() - 1) as u32
         })
@@ -277,6 +286,12 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
             }
             Some(Primitive::Plane { width, depth }) => {
                 extras["primitive"] = json!({ "kind": "plane", "width": width, "depth": depth })
+            }
+            Some(Primitive::CorrugatedSheet { width, length, thickness }) => {
+                extras["primitive"] = json!({
+                    "kind": "corrugated-sheet", "width": width,
+                    "length": length, "thickness": thickness
+                })
             }
             Some(Primitive::Imported { .. }) | None => {}
         }
@@ -419,6 +434,11 @@ fn primitive_from_extras(value: &serde_json::Value) -> Option<Primitive> {
         "plane" => Some(Primitive::Plane {
             width: map.get("width")?.as_f64()? as f32,
             depth: map.get("depth")?.as_f64()? as f32,
+        }),
+        "corrugated-sheet" => Some(Primitive::CorrugatedSheet {
+            width: map.get("width")?.as_f64()? as f32,
+            length: map.get("length")?.as_f64()? as f32,
+            thickness: map.get("thickness")?.as_f64()? as f32,
         }),
         _ => None,
     }

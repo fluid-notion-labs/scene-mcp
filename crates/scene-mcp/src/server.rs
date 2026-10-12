@@ -549,7 +549,7 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Created group '{}' id={}", p.name, id))]))
     }
 
-    #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]. Metres, Y-up.")]
+    #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]; corrugated-sheet: [width,length,thickness]. Metres, Y-up.")]
     fn add_primitive(
         &self,
         Parameters(p): Parameters<AddPrimitiveParams>,
@@ -565,6 +565,10 @@ impl SceneServer {
             "plane" => {
                 let d = dim2(&p.dimensions, "plane needs [width, depth]")?;
                 Primitive::Plane { width: d.0, depth: d.1 }
+            }
+            "corrugated-sheet" => {
+                let d = dim3(&p.dimensions, "corrugated-sheet needs [width, length, thickness]")?;
+                Primitive::CorrugatedSheet { width: d[0], length: d[1], thickness: d[2] }
             }
             other => return Err(err(SceneError::UnknownKind(other.into()))),
         };
