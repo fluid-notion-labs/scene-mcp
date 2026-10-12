@@ -46,6 +46,22 @@ pub struct VoxelResult {
     pub tested: usize,
     /// Mesh bbox in the scaled frame (min, max).
     pub bbox: ([f64; 3], [f64; 3]),
+    /// Occupancy mask, index = (x * dims[1] + y) * dims[2] + z.
+    pub mask: Vec<bool>,
+    /// Spacing between voxel centres in the scaled frame.
+    pub step: f64,
+}
+
+impl VoxelResult {
+    /// Convert to the occupancy grid the layout extractor consumes.
+    pub fn to_grid(&self) -> crate::layout::Grid {
+        crate::layout::Grid {
+            origin: self.bbox.0,
+            dims: self.dims,
+            step: self.step,
+            solid: self.mask.clone(),
+        }
+    }
 }
 
 /// Sweep the whole mesh bbox with voxels and classify each one.
@@ -117,6 +133,7 @@ pub fn voxel_scan(
     let mut scratch: Vec<[f32; 3]> = Vec::with_capacity(16);
     let mut tested = 0usize;
     let mut solid = 0usize;
+    let mut mask = vec![false; dims[0] * dims[1] * dims[2]];
     for y in 0..dims[1] {
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
             anyhow::bail!("scan cancelled");
@@ -153,6 +170,7 @@ pub fn voxel_scan(
                 tested += 1;
                 if hit {
                     solid += 1;
+                    mask[(x * dims[1] + y) * dims[2] + z] = true;
                 }
                 if let Some(cb) = events.as_deref_mut() {
                     cb(&VoxelEvent::Voxel { index: [x, y, z], center, size, solid: hit });
@@ -163,7 +181,7 @@ pub fn voxel_scan(
 
     let mins_f = [mins[0] as f64, mins[1] as f64, mins[2] as f64];
     let maxs_f = [maxs[0] as f64, maxs[1] as f64, maxs[2] as f64];
-    Ok(VoxelResult { dims, solid, tested, bbox: (mins_f, maxs_f) })
+    Ok(VoxelResult { dims, solid, tested, bbox: (mins_f, maxs_f), mask, step: step as f64 })
 }
 
 /// Human-readable voxel scan report.

@@ -8,6 +8,7 @@ pub mod arena;
 pub mod error;
 pub mod scan;
 pub mod feature;
+pub mod layout;
 pub mod material;
 pub mod mesh;
 pub mod part;
