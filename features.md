@@ -271,36 +271,46 @@ user-approved scope discussion)
   default), header toggles the body, both states persist in
   localStorage.
 - [ ] 24. **Pose import into the scene.** *Deferred 2026-10-11 — SfM
-  path paused; generative massing (#29) is the active path.* Parse the
+  path paused; generative massing (#29) is the active path.* ◀ HERE
+  (boneyard #35 shipped; next actionable queue work is #26/#27 or M3.)
+  Parse the
   COLMAP-format SfM
   output (images.bin/cameras.bin/points3D.bin) and register each
   registered frame as a photo camera with its *real* recovered pose,
   reusing the #19 viewer frusta rendering; optionally import the
   sparse point cloud as a viewer overlay. Acceptance: a real-timelapse
   run shows the camera path as frusta in the viewer.
-- [ ] 35. **Boneyard — real-world geometry per material family.** Each
+- [x] 35. **Boneyard — real-world geometry per material family.** Each
   of the 14 families gets a representative sample in its real-world
-  form, built one by one into `work/boneyard.glb`. Shapes only —
-  realistic PBR is out of scope for now (glass transparency excepted,
-  it is geometry-visible). ◀ HERE
-  - [ ] 35a. timber — 90×45 pine stud (pale pine box).
-  - [ ] 35b. steel — TRUECORE C-stud: web + flanges (thin boxes),
+  form, built into `work/boneyard.glb`. Shapes only — realistic PBR is
+  out of scope for now (glass transparency excepted, it is
+  geometry-visible). Shipped: 35a stud box; 35b C-stud group (web +
+  flanges); 35c `corrugated-sheet` primitive (Custom Orb profile,
+  new); 35d 4-plank weatherboard overlap; 35e 2400×1200×13 sheet;
+  35f ply sheet; 35g R6.0 batt; 35h foil roll (rotated cylinder) +
+  unrolled run; 35i 100 mm slab; 35j 6-brick stretcher stack with
+  joints; 35k Hebel panel; 35l 90 mm PVC downpipe (rotated cylinder);
+  35m glass pane (alphaMode BLEND added to export; opaque until the
+  running servers are rebuilt and the scene re-saved); 35n render
+  block. BOM groups all 14 families.
+  - [x] 35a. timber — 90×45 pine stud (pale pine box).
+  - [x] 35b. steel — TRUECORE C-stud: web + flanges (thin boxes),
         galvanised.
-  - [ ] 35c. metal-sheet — corrugated Colorbond sheet (new
+  - [x] 35c. metal-sheet — corrugated Colorbond sheet (new
         `corrugated-sheet` primitive).
-  - [ ] 35d. fibre-cement — HardiePlank weatherboard stack / flat
+  - [x] 35d. fibre-cement — HardiePlank weatherboard stack / flat
         sheet.
-  - [ ] 35e. plasterboard — large thin white wall sheet.
-  - [ ] 35f. wood-panel — structural ply sheet.
-  - [ ] 35g. insulation — thick R6.0 glasswool batt.
-  - [ ] 35h. membrane — foil sarking roll/sheet.
-  - [ ] 35i. concrete — waffle slab + column?
-  - [ ] 35j. masonry — small brick stack with mortar joints.
-  - [ ] 35k. aac — Hebel PowerPanel block.
-  - [ ] 35l. plastic — PVC downpipe (cylinder) + elbow?
-  - [ ] 35m. glass — glazing pane, transparent (needs alphaMode BLEND
+  - [x] 35e. plasterboard — large thin white wall sheet.
+  - [x] 35f. wood-panel — structural ply sheet.
+  - [x] 35g. insulation — thick R6.0 glasswool batt.
+  - [x] 35h. membrane — foil sarking roll/sheet.
+  - [x] 35i. concrete — waffle slab + column?
+  - [x] 35j. masonry — small brick stack with mortar joints.
+  - [x] 35k. aac — Hebel PowerPanel block.
+  - [x] 35l. plastic — PVC downpipe (cylinder) + elbow?
+  - [x] 35m. glass — glazing pane, transparent (needs alphaMode BLEND
         in export).
-  - [ ] 35n. other — render-coated masonry block.
+  - [x] 35n. other — render-coated masonry block.
   Acceptance: each family recognisable as its real-world product in the
   viewer; new primitives unit-tested and GLB round-trip clean.
 - [x] 34. **Bbox sweep mesh analysis.** *Requested 2026-10-12 (out of
