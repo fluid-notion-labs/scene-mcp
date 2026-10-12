@@ -397,7 +397,47 @@ function bindAccordion(headerId, bodyId, caretId, key, defaultOpen) {
 bindAccordion("acc-settings-header", "acc-settings-body", "acc-settings-caret", "viewer_settings_open", false);
 const photosOpen = bindAccordion("acc-photos-header", "acc-photos-body", "acc-photos-caret", "viewer_photos_open", true);
 bindAccordion("acc-videos-header", "acc-videos-body", "acc-videos-caret", "viewer_videos_open", false);
+bindAccordion("acc-debug-header", "acc-debug-body", "acc-debug-caret", "viewer_debug_open", false);
 if (photosOpen()) showPics();
+showDebug();
+
+// --- debug images -----------------------------------------------------------
+// Detection results uploaded as "debug-*" photos: the original with bounding
+// boxes and target labels drawn on. Listed at the bottom of the Overview.
+function showDebug() {
+  const list = document.getElementById("debug-list");
+  const count = document.getElementById("debug-count");
+  if (!list) return;
+  fetch(photosUrl("/api/photos"))
+    .then((r) => r.json())
+    .then((j) => {
+      const debugs = j.photos.filter((p) => p.name.startsWith("debug"));
+      if (count) count.textContent = debugs.length ? `(${debugs.length})` : "";
+      if (!debugs.length) {
+        list.className = "empty";
+        list.textContent = "no debug images";
+        return;
+      }
+      list.className = "";
+      list.innerHTML = "";
+      for (const p of debugs) {
+        const div = document.createElement("div");
+        div.className = "photo";
+        const img = document.createElement("img");
+        img.src = photosUrl(`/api/photos/${p.id}`);
+        img.alt = p.name;
+        img.title = `${p.name} — click to open full size`;
+        img.onclick = () => window.open(img.src, "_blank");
+        const name = document.createElement("div");
+        name.className = "pname";
+        name.textContent = p.name;
+        div.appendChild(img);
+        div.appendChild(name);
+        list.appendChild(div);
+      }
+    })
+    .catch(() => {});
+}
 
 // --- projects popup ----------------------------------------------------
 // Saved scenes listed by scene-api (/api/projects) as a hierarchical tree;
@@ -808,6 +848,7 @@ function connectLive() {
     log("info", `SSE photos (rev ${ev.data}) → refreshing photo overlays`);
     refreshPhotoBadge();
     refreshPhotoCams();
+    showDebug();
   });
   liveEvents.addEventListener("videos", (ev) => {
     log("info", `SSE videos (rev ${ev.data}) → refreshing video list`);
