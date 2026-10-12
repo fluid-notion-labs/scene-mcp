@@ -14,6 +14,7 @@ explorations repo (which symlinks this directory as `research/scene-mcp/scene-mc
 - `docs/architecture.md` — what is actually built: data model, id/extras
   scheme, GLB serialization flow, tool surface.
 - `docs/materials.md` — part materials model (kind + spec + treatment).
+- `docs/bevy-viewer.md` — run guide for the native Bevy desktop viewer.
 - `docs/sfm-providers.md` — SfM provider survey and backend roles.
 - `docs/gpu-runner.md` — RunPod + R2 GPU runner design.
 - `docs/sfm-experiments-2026-10-10.md` — first live SfM run findings.
