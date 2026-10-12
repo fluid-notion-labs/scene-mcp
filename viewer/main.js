@@ -484,6 +484,17 @@ fetchGlb = async function (url, label) {
     }
   } catch { /* non-URL */ }
   const r = await _fetchGlb(url, label);
+  // Persist the last successfully loaded model so a page refresh
+  // restores it instead of falling back to the live scene.
+  try {
+    const u = new URL(url, location.href);
+    if (u.origin === location.origin && root) {
+      localStorage.setItem("viewer_last_model", JSON.stringify({
+        url: u.pathname + u.search,
+        label,
+      }));
+    }
+  } catch { /* non-URL */ }
   updateRoofPlane(); // new model → re-place the roof plane
   return r;
 };
@@ -1208,7 +1219,23 @@ function connectLive() {
 btnRefresh.style.display = "";
 connectLive();
 refreshPhotoCams();
-fetchGlb(liveUrl(), "live scene");
+// Restore the last project/model the user was viewing; fall back to the
+// live scene if nothing is stored or it no longer loads.
+(function restoreLastModel() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem("viewer_last_model") || "null"); } catch { }
+  if (saved && saved.url) {
+    const target = new URL(saved.url, location.href).href;
+    fetch(target, { method: "HEAD" })
+      .then((r) => {
+        if (r.ok) fetchGlb(target, saved.label || saved.url);
+        else fetchGlb(liveUrl(), "live scene");
+      })
+      .catch(() => fetchGlb(liveUrl(), "live scene"));
+  } else {
+    fetchGlb(liveUrl(), "live scene");
+  }
+})();
 
 btnRefresh.onclick = () => fetchGlb(liveUrl(), "live scene");
 
