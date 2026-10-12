@@ -55,6 +55,17 @@
   #projects .p-scene { cursor: pointer; border-radius: 4px; }
   #projects .p-scene:hover { background: #2b3037; color: #fff; }
   #projects .p-note { color: #666; font-size: 10px; padding: 6px 8px; }
+  #projects .p-node .tomb-x {
+    margin-left: auto; padding: 0 6px; cursor: pointer;
+    color: #888; font-size: 12px;
+  }
+  #projects .p-node .tomb-x:hover { color: #ff6b6b; }
+  #projects .p-node.tombstoned .p-label {
+    text-decoration: line-through; color: #666;
+  }
+  #projects .p-node.tombstoned { cursor: default; }
+  #projects .p-node.tombstoned .tomb-x { opacity: .35; cursor: default; }
+  #btn-edit.active { color: #ffd94f; border-color: #665522; background: #332e1e; }
   #drop {
     position: fixed; inset: 0; z-index: 20; display: none;
     background: rgba(0,0,0,.6);
@@ -137,6 +148,7 @@
 <div id="bar">
   <button id="btn-overview" title="Overview: display settings, photos, videos">☰</button>
   <button id="btn-projects" title="Saved scenes">Projects ▾</button>
+  <button id="btn-edit" title="Edit mode: tombstone projects" style="color:#aaa">✎ Edit</button>
   <label class="file">Open Model <input id="file" type="file" accept=".glb" hidden></label>
   <label class="file" title="Upload photos & videos for reconstruction (SfM)">SFM <input id="sfm" type="file" accept="image/*,video/*" multiple hidden></label>
   <button id="btn-cams" title="Photo camera poses (coming later)" disabled>📐 Cameras</button>
