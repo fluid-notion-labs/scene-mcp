@@ -421,7 +421,7 @@ where
 
 /// Clip a convex polygon (triangle) against a half-space: keep points with
 /// coordinate <= bound if `keep_le`, else >= bound. Sutherland-Hodgman.
-fn clip_half(poly: &mut Vec<[f32; 3]>, axis: usize, keep_le: bool, bound: f32) {
+pub(crate) fn clip_half(poly: &mut Vec<[f32; 3]>, axis: usize, keep_le: bool, bound: f32) {
     if poly.is_empty() {
         return;
     }

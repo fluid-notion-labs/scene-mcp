@@ -42,6 +42,24 @@ pub struct AppState {
     logs: Arc<Mutex<LogBuffer>>,
     photos: Arc<Mutex<PhotoStore>>,
     videos: Arc<Mutex<VideoStore>>,
+    /// Transient overlay boxes (e.g. wall-scan probe/plane visualization).
+    annotations: Arc<Mutex<Vec<Annotation>>>,
+    /// Bumped when annotations change; SSE clients re-fetch the list.
+    annotation_rev: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+/// A translucent overlay box in scene coordinates, drawn by the viewer.
+/// Short-lived by design: tools overwrite the whole list each update.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: String,
+    pub center: [f32; 3],
+    pub size: [f32; 3],
+    /// CSS color for the wireframe, default yellow.
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 /// Ring buffer of browser-viewer log entries. The viewer POSTs its
@@ -370,14 +388,17 @@ impl Default for AppState {
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         let (photo_rev, _) = tokio::sync::watch::channel(0);
         let (video_rev, _) = tokio::sync::watch::channel(0);
+        let (annotation_rev, _) = tokio::sync::watch::channel(0);
         AppState {
             scene: Default::default(),
             version: Arc::new(version),
             photo_rev: Arc::new(photo_rev),
             video_rev: Arc::new(video_rev),
+            annotation_rev: Arc::new(annotation_rev),
             logs,
             photos: Default::default(),
             videos: Default::default(),
+            annotations: Default::default(),
         }
     }
 }
@@ -389,14 +410,17 @@ impl AppState {
         let (version_tx, _) = tokio::sync::watch::channel(0);
         let (photo_tx, _) = tokio::sync::watch::channel(0);
         let (video_tx, _) = tokio::sync::watch::channel(0);
+        let (annotation_tx, _) = tokio::sync::watch::channel(0);
         AppState {
             scene: Arc::new(RwLock::new(scene)),
             version: Arc::new(version_tx),
             photo_rev: Arc::new(photo_tx),
             video_rev: Arc::new(video_tx),
+            annotation_rev: Arc::new(annotation_tx),
             logs,
             photos: Default::default(),
             videos: Default::default(),
+            annotations: Default::default(),
         }
     }
 }
@@ -500,6 +524,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scene", put(put_scene).post(put_scene))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
+        .route(
+            "/api/annotations",
+            get(list_annotations).post(put_annotations).delete(clear_annotations),
+        )
         .route(
             "/api/photos",
             get(list_photos).post(post_photo).delete(clear_photos),
@@ -662,6 +690,36 @@ struct PhotoMeta {
     bytes: usize,
     ts_ms: u64,
     camera: Option<PhotoCamera>,
+}
+
+// --- annotations (transient overlay boxes) ---------------------------------
+
+async fn list_annotations(State(state): State<AppState>) -> Response {
+    let body = state.annotations.lock().expect("annotation lock").clone();
+    ([(header::CONTENT_TYPE, "application/json")], serde_json::to_string(&body).unwrap_or_else(|_| "[]".into())).into_response()
+}
+
+/// POST replaces the whole annotation list (the tool owns the set).
+async fn put_annotations(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let list: Vec<Annotation> = match serde_json::from_slice(&body) {
+        Ok(list) => list,
+        Err(e) => return bad_request(e),
+    };
+    *state.annotations.lock().expect("annotation lock") = list;
+    let rev = *state.annotation_rev.borrow() + 1;
+    let _ = state.annotation_rev.send(rev);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+async fn clear_annotations(State(state): State<AppState>) -> Response {
+    state.annotations.lock().expect("annotation lock").clear();
+    let rev = *state.annotation_rev.borrow() + 1;
+    let _ = state.annotation_rev.send(rev);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
 }
 
 async fn list_photos(State(state): State<AppState>) -> Response {
@@ -878,7 +936,9 @@ async fn events(State(state): State<AppState>) -> Response {
         .map(|p| format!("event: photos\ndata: {p}\n\n"));
     let videos = tokio_stream::wrappers::WatchStream::new(state.video_rev.subscribe())
         .map(|v| format!("event: videos\ndata: {v}\n\n"));
-    let stream = tokio_stream::StreamExt::merge(changed, photos).merge(videos);
+    let annotations = tokio_stream::wrappers::WatchStream::new(state.annotation_rev.subscribe())
+        .map(|v| format!("event: annotations\ndata: {v}\n\n"));
+    let stream = tokio_stream::StreamExt::merge(changed, photos).merge(videos).merge(annotations);
     let body = Body::from_stream(stream.map(|s| Ok::<_, Infallible>(bytes::Bytes::from(s))));
     (
         [

@@ -15,6 +15,7 @@ pub mod primitive;
 pub mod scene;
 pub mod sweep;
 pub mod transform;
+pub mod voxels;
 
 pub use arena::{Node, NodeArena, NodeId, ROOT};
 pub use error::SceneError;

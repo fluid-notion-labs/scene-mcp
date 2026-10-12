@@ -42,6 +42,11 @@ pub fn http_put_json(url: &str, body: &[u8]) -> Result<Vec<u8>, String> {
     request_bytes("PUT", url, Some(("application/json", body)))
 }
 
+/// POST with a JSON body.
+pub fn http_post_json(url: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    request_bytes("POST", url, Some(("application/json", body)))
+}
+
 /// DELETE with no body.
 pub fn http_delete(url: &str) -> Result<Vec<u8>, String> {
     request_bytes("DELETE", url, None)

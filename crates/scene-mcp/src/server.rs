@@ -238,6 +238,31 @@ pub struct ScanWallsParams {
     pub hhi: Option<f64>,
     /// How deep to probe inward from the bbox face (metres, default 4.0).
     pub margin: Option<f64>,
+    /// Show the scan in the viewer: yellow wireframe box at the current
+    /// probe position (throttled), plane boxes as sides complete. Boxes
+    /// are drawn in the GLB's raw coordinate frame so they line up with
+    /// the un-scaled model. Left visible after the scan; POST [] clears.
+    pub visualize: Option<bool>,
+    /// Pause per sweep step in ms when visualizing (default 200). 0 = run
+    /// as fast as possible.
+    pub pause_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VoxelScanParams {
+    /// GLB file to analyse (e.g. work/decimated/building-v2-welded-mat.glb).
+    pub path: String,
+    /// Scale to real dimensions, e.g. "10x12" (width x depth, metres).
+    pub footprint: Option<String>,
+    /// Voxel edge length in metres (default 0.5).
+    pub voxel: Option<f64>,
+    /// Spacing between voxel centers in metres (default = voxel).
+    pub step: Option<f64>,
+    /// Pause in ms after each solid voxel is found while visualizing
+    /// (default 25; 0 = run without visualization pauses).
+    pub sleep_ms: Option<u64>,
+    /// Include per-layer solid counts in the report.
+    pub debug: Option<bool>,
 }
 
 
@@ -914,13 +939,169 @@ impl SceneServer {
             hhi: p.hhi.unwrap_or(3.0),
             margin: p.margin.unwrap_or(4.0),
         };
-        let scans = scene_core::scan::scan(&scene, scale, &params, None)
+        // Visualization: yellow probe box at the current column (throttled
+        // to ~4 Hz), plane boxes as sides complete. Coordinates are
+        // divided by the scale so boxes line up with the raw GLB the
+        // viewer displays.
+        let base = if p.visualize.unwrap_or(false) { crate::http::api_base() } else { None };
+        let mut planes: Vec<serde_json::Value> = Vec::new();
+        let pause = std::time::Duration::from_millis(p.pause_ms.unwrap_or(200));
+        // Sweep visualization state: a full-height yellow bar that marches
+        // along the current wall, one strip per step with a deliberate
+        // pause so the sweep is watchable. The bar's height covers the
+        // whole scan band, computed from the mesh bbox + hlo/hhi.
+        let (bmin, _) = scene_core::sweep::bbox(&tris);
+        let band_y0 = bmin[1] * scale[1] + params.hlo;
+        let band_y1 = bmin[1] * scale[1] + params.hhi;
+        let mut last_side = String::new();
+        let mut last_move = f64::NEG_INFINITY;
+        let mut cb = |ev: &scene_core::scan::ScanEvent| {
+            use scene_core::scan::ScanEvent;
+            let Some(base) = &base else { return };
+            let div = |v: &[f32; 3]| {
+                [v[0] as f64 / scale[0], v[1] as f64 / scale[1], v[2] as f64 / scale[2]]
+            };
+            match ev {
+                ScanEvent::Probe { side, center, size } => {
+                    // Moving axis: along z for x sides, along x for z sides.
+                    let axis = if side.starts_with('x') { 2 } else { 0 };
+                    if *side != last_side {
+                        last_side = side.clone();
+                        last_move = f64::NEG_INFINITY;
+                    }
+                    // Post only during the first height row's pass over each
+                    // strip (strip coords increase monotonically there;
+                    // later rows restart lower, so cur <= last_move).
+                    let cur = center[axis] as f64;
+                    if cur <= last_move + 1e-6 {
+                        return;
+                    }
+                    last_move = cur;
+                    // Pause so the sweep is visible.
+                    std::thread::sleep(pause);
+                    let mut c = div(center);
+                    let mut s = div(size);
+                    c[1] = (band_y0 + band_y1) / 2.0 / scale[1];
+                    s[1] = (band_y1 - band_y0) / scale[1];
+                    let mut list = planes.clone();
+                    list.push(json!({
+                        "id": "probe", "color": "#ffd94f",
+                        "center": c, "size": s,
+                    }));
+                    let body = serde_json::to_vec(&list).unwrap_or_default();
+                    let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+                }
+                ScanEvent::Plane { side, center, size, .. } => {
+                    let color = match side.as_str() {
+                        "x-" => "#ff6b6b",
+                        "x+" => "#4d8dff",
+                        "z-" => "#46d17a",
+                        _ => "#35d6e0",
+                    };
+                    planes.push(json!({
+                        "id": format!("plane-{side}-{}", planes.len()), "color": color,
+                        "center": div(center), "size": div(size),
+                    }));
+                }
+            }
+        };
+        let scans = scene_core::scan::scan(&scene, scale, &params, Some(&mut cb))
             .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("scan failed: {e}")))?;
+        // Leave the found planes on screen (drop the probe box).
+        if let Some(base) = &base {
+            let body = serde_json::to_vec(&planes).unwrap_or_default();
+            let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+        }
         let out = format!(
             "scale: [{:.4}, {:.4}, {:.4}]\n{}",
             scale[0], scale[1], scale[2],
             scene_core::scan::report(&scans, &params, 0.25)
         );
+        Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
+    }
+
+    #[tool(description = "Exhaustive voxel occupancy scan of a GLB mesh's bounding box. Sweeps a grid of voxels through the whole bbox (layers bottom-up, like a printer), classifying each as solid (intersects the mesh, exact triangle-voxel clipping) or open. Visualizes in the viewer: solid voxels appear as yellow wireframe boxes as the sweep progresses. Use footprint \"10x12\" to scale to real dimensions.")]
+    fn voxel_scan(
+        &self,
+        Parameters(p): Parameters<VoxelScanParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let tris = scene_core::sweep::triangles(&scene)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+        if tris.is_empty() {
+            return Err(tool_err(ErrorCode::INVALID_PARAMS, "no imported mesh triangles found"));
+        }
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let params = scene_core::voxels::VoxelParams {
+            voxel: p.voxel.unwrap_or(0.5),
+            step: p.step.unwrap_or_else(|| p.voxel.unwrap_or(0.5)),
+        };
+        let base = crate::http::api_base();
+        let sleep = std::time::Duration::from_millis(p.sleep_ms.unwrap_or(25));
+        let mut solid_boxes: Vec<serde_json::Value> = Vec::new();
+        let mut layer_counts: Vec<usize> = Vec::new();
+        let mut last_post = std::time::Instant::now();
+        let mut cb = |ev: &scene_core::voxels::VoxelEvent| {
+            use scene_core::voxels::VoxelEvent;
+            let VoxelEvent::Voxel { index, center, size, solid } = ev;
+            while layer_counts.len() <= index[1] {
+                layer_counts.push(0);
+            }
+            if !*solid {
+                return;
+            }
+            layer_counts[index[1]] += 1;
+            if base.is_none() {
+                return;
+            }
+            solid_boxes.push(json!({
+                "id": format!("vox-{}-{}-{}", index[0], index[1], index[2]),
+                "color": "#ffd94f",
+                "center": [center[0] as f64 / scale[0], center[1] as f64 / scale[1], center[2] as f64 / scale[2]],
+                "size": [size[0] as f64 / scale[0], size[1] as f64 / scale[1], size[2] as f64 / scale[2]],
+            }));
+            // Pace the visualization: pause after each solid voxel, then
+            // post the accumulated list so it grows in the viewer.
+            if last_post.elapsed() >= std::time::Duration::from_millis(15) {
+                last_post = std::time::Instant::now();
+                std::thread::sleep(sleep);
+                let body = serde_json::to_vec(&solid_boxes).unwrap_or_default();
+                if let Some(base) = &base {
+                    let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+                }
+            }
+        };
+        let result = scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("voxel scan failed: {e}")))?;
+        // Final post with the complete solid set.
+        if let Some(base) = &base {
+            let body = serde_json::to_vec(&solid_boxes).unwrap_or_default();
+            let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+        }
+        let mut out = format!(
+            "scale: [{:.4}, {:.4}, {:.4}]\n{}",
+            scale[0], scale[1], scale[2],
+            scene_core::voxels::report(&result)
+        );
+        if p.debug.unwrap_or(false) {
+            out.push_str("layer solid counts (y bottom-up):\n");
+            for (y, n) in layer_counts.iter().enumerate() {
+                out.push_str(&format!("  y{y}: {n}\n"));
+            }
+        }
         Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
     }
 

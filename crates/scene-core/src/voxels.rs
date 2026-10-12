@@ -1,0 +1,174 @@
+//! Exhaustive voxel occupancy scan: sweep a grid of axis-aligned boxes
+//! ("voxels") through the whole bounding box of a mesh and classify each
+//! as solid (intersects the mesh) or open.
+//!
+//! Intersection is exact — the triangle is clipped against the voxel box
+//! (Sutherland–Hodgman over its six half-spaces), so large flat wall
+//! quads correctly mark every voxel they pass through, not just the ones
+//! near vertices. A coarse grid index keeps per-voxel candidate lists
+//! small: each triangle is bucketed into the voxel positions its own
+//! AABB overlaps.
+//!
+//! Progress is reported through `VoxelEvent`s (one per tested voxel) so
+//! callers can visualize the sweep. Layers build bottom-up, and within a
+//! layer the sweep walks x then z — like a printer.
+
+use crate::scan::clip_half;
+use crate::sweep::triangles;
+use crate::Scene;
+
+#[derive(Clone, Copy)]
+pub struct VoxelParams {
+    /// Voxel edge length (metres).
+    pub voxel: f64,
+    /// Spacing between voxel centers (metres, <= voxel means overlap).
+    pub step: f64,
+}
+
+impl Default for VoxelParams {
+    fn default() -> Self {
+        VoxelParams { voxel: 0.5, step: 0.5 }
+    }
+}
+
+/// Per-voxel progress event. Coordinates are in the scaled (world) frame.
+#[derive(Clone, Debug)]
+pub enum VoxelEvent {
+    Voxel { index: [usize; 3], center: [f32; 3], size: [f32; 3], solid: bool },
+}
+
+pub struct VoxelResult {
+    /// Grid dimensions (x, y, z) in voxel steps.
+    pub dims: [usize; 3],
+    pub solid: usize,
+    pub tested: usize,
+    /// Mesh bbox in the scaled frame (min, max).
+    pub bbox: ([f64; 3], [f64; 3]),
+}
+
+/// Sweep the whole mesh bbox with voxels and classify each one.
+///
+/// `events`, if given, receives a `VoxelEvent::Voxel` per tested voxel,
+/// layer by layer from the bottom up.
+pub fn voxel_scan(
+    scene: &Scene,
+    scale: [f64; 3],
+    p: &VoxelParams,
+    mut events: Option<&mut dyn FnMut(&VoxelEvent)>,
+) -> anyhow::Result<VoxelResult> {
+    let tris = triangles(scene)?;
+    if tris.is_empty() {
+        anyhow::bail!("no mesh triangles");
+    }
+    let voxel = p.voxel.max(1e-3) as f32;
+    let step = p.step.max(1e-3) as f32;
+
+    let mut mins = [f32::INFINITY; 3];
+    let mut maxs = [f32::NEG_INFINITY; 3];
+    let mut boxes = Vec::with_capacity(tris.len());
+    for t in &tris {
+        let mut bmin = [f32::INFINITY; 3];
+        let mut bmax = [f32::NEG_INFINITY; 3];
+        for v in t {
+            for a in 0..3 {
+                let s = v[a] * scale[a] as f32;
+                bmin[a] = bmin[a].min(s);
+                bmax[a] = bmax[a].max(s);
+                mins[a] = mins[a].min(s);
+                maxs[a] = maxs[a].max(s);
+            }
+        }
+        boxes.push((bmin, bmax));
+    }
+
+    // Voxel centers: first center half a voxel in from the bbox corner,
+    // then every `step`. Last center may stick out slightly if step < voxel.
+    let mut dims = [0usize; 3];
+    for a in 0..3 {
+        dims[a] = (((maxs[a] - mins[a]) / step).floor() as usize + 1).max(1);
+    }
+
+    // Bucket triangles by voxel index range covered by their AABB
+    // (expanded by half a voxel for boundary cases).
+    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); dims[0] * dims[1] * dims[2]];
+    for (ti, (bmin, bmax)) in boxes.iter().enumerate() {
+        let mut range = [[0usize; 2]; 3];
+        for a in 0..3 {
+            let lo = ((bmin[a] - voxel / 2.0 - mins[a]) / step).floor();
+            let hi = ((bmax[a] + voxel / 2.0 - mins[a]) / step).floor();
+            range[a][0] = lo.max(0.0) as usize;
+            range[a][1] = (hi as usize).min(dims[a] - 1);
+        }
+        for x in range[0][0]..=range[0][1] {
+            for y in range[1][0]..=range[1][1] {
+                for z in range[2][0]..=range[2][1] {
+                    buckets[(x * dims[1] + y) * dims[2] + z].push(ti as u32);
+                }
+            }
+        }
+    }
+
+    let mut scratch: Vec<[f32; 3]> = Vec::with_capacity(16);
+    let mut tested = 0usize;
+    let mut solid = 0usize;
+    for y in 0..dims[1] {
+        for x in 0..dims[0] {
+            for z in 0..dims[2] {
+                let cy = mins[1] + (y as f32 + 0.5) * step;
+                let cx = mins[0] + (x as f32 + 0.5) * step;
+                let cz = mins[2] + (z as f32 + 0.5) * step;
+                let center = [cx, cy, cz];
+                let size = [voxel; 3];
+                let mut hit = false;
+                for &ti in &buckets[(x * dims[1] + y) * dims[2] + z] {
+                    scratch.clear();
+                    for v in &tris[ti as usize] {
+                        scratch.push([
+                            v[0] * scale[0] as f32,
+                            v[1] * scale[1] as f32,
+                            v[2] * scale[2] as f32,
+                        ]);
+                    }
+                    for a in 0..3 {
+                        clip_half(&mut scratch, a, false, center[a] - voxel / 2.0);
+                        clip_half(&mut scratch, a, true, center[a] + voxel / 2.0);
+                        if scratch.is_empty() {
+                            break;
+                        }
+                    }
+                    if !scratch.is_empty() {
+                        hit = true;
+                        break;
+                    }
+                }
+                tested += 1;
+                if hit {
+                    solid += 1;
+                }
+                if let Some(cb) = events.as_deref_mut() {
+                    cb(&VoxelEvent::Voxel { index: [x, y, z], center, size, solid: hit });
+                }
+            }
+        }
+    }
+
+    let mins_f = [mins[0] as f64, mins[1] as f64, mins[2] as f64];
+    let maxs_f = [maxs[0] as f64, maxs[1] as f64, maxs[2] as f64];
+    Ok(VoxelResult { dims, solid, tested, bbox: (mins_f, maxs_f) })
+}
+
+/// Human-readable voxel scan report.
+pub fn report(r: &VoxelResult) -> String {
+    let total = r.dims[0] * r.dims[1] * r.dims[2];
+    format!(
+        "voxel scan: dims {} x {} x {} = {} voxels, {} solid ({:.1}%)\nbbox min {:?} max {:?}\n",
+        r.dims[0],
+        r.dims[1],
+        r.dims[2],
+        total,
+        r.solid,
+        100.0 * r.solid as f64 / total.max(1) as f64,
+        r.bbox.0,
+        r.bbox.1
+    )
+}

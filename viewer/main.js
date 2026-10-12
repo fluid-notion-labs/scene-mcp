@@ -933,6 +933,40 @@ document.getElementById("file").addEventListener("change", async (e) => {
 
 const liveUrl = () => new URL("/api/scene.glb", baseUrl()).href;
 
+// --- annotations (transient overlay boxes from tools) ---------------------
+// Tools (e.g. wall-scan visualization) POST box lists to
+// /api/annotations; scene-api bumps the annotation_rev and every viewer
+// re-fetches and redraws. Rendered as yellow-style wireframe boxes.
+let annotationGroup = null;
+
+async function refreshAnnotations() {
+  try {
+    const res = await fetch(`${baseUrl()}/api/annotations`);
+    if (!res.ok) return;
+    const list = await res.json();
+    if (annotationGroup) {
+      scene.remove(annotationGroup);
+      annotationGroup = null;
+    }
+    if (!list.length) return;
+    annotationGroup = new THREE.Group();
+    for (const a of list) {
+      const color = new THREE.Color(a.color || "#ffd94f");
+      const geo = new THREE.BoxGeometry(a.size[0], a.size[1], a.size[2]);
+      const box = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo),
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 })
+      );
+      box.position.set(a.center[0], a.center[1], a.center[2]);
+      annotationGroup.add(box);
+    }
+    scene.add(annotationGroup);
+    log("debug", `annotations: ${list.length} box(es)`);
+  } catch (e) {
+    log("debug", `annotations refresh failed: ${e}`);
+  }
+}
+
 function connectLive() {
   if (liveEvents) liveEvents.close();
   // SSE: scene-api sends a named "changed" event on every scene change;
@@ -957,6 +991,9 @@ function connectLive() {
     log("info", `SSE videos (rev ${ev.data}) → refreshing video list`);
     refreshVideoBadge();
     showVids();
+  });
+  liveEvents.addEventListener("annotations", (ev) => {
+    refreshAnnotations();
   });
   liveEvents.onerror = (ev) => {
     // EventSource reconnects by itself while readyState is CONNECTING;
