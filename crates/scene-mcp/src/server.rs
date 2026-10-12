@@ -945,6 +945,10 @@ impl SceneServer {
         // viewer displays.
         let base = if p.visualize.unwrap_or(false) { crate::http::api_base() } else { None };
         let mut planes: Vec<serde_json::Value> = Vec::new();
+        // The viewer's Stop button sets a stop flag on the API; poll it and
+        // trip the cancel signal so the scan actually ends.
+        let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+        let mut last_stop_check = std::time::Instant::now() - std::time::Duration::from_secs(1);
         let pause = std::time::Duration::from_millis(p.pause_ms.unwrap_or(200));
         // Sweep visualization state: a full-height yellow bar that marches
         // along the current wall, one strip per step with a deliberate
@@ -963,6 +967,18 @@ impl SceneServer {
             };
             match ev {
                 ScanEvent::Probe { side, center, size } => {
+                    if last_stop_check.elapsed() >= std::time::Duration::from_millis(500) {
+                        last_stop_check = std::time::Instant::now();
+                        if crate::http::http_get_text(&format!("{base}/api/scan/stop"))
+                            .map(|t| t.contains("true"))
+                            .unwrap_or(false)
+                        {
+                            cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
                     // Moving axis: along z for x sides, along x for z sides.
                     let axis = if side.starts_with('x') { 2 } else { 0 };
                     if *side != last_side {
@@ -1005,7 +1021,7 @@ impl SceneServer {
                 }
             }
         };
-        let scans = scene_core::scan::scan(&scene, scale, &params, Some(&mut cb), None)
+        let scans = scene_core::scan::scan(&scene, scale, &params, Some(&mut cb), Some(&cancel_flag))
             .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("scan failed: {e}")))?;
         // Leave the found planes on screen (drop the probe box).
         if let Some(base) = &base {
@@ -1054,6 +1070,8 @@ impl SceneServer {
         let mut solid_boxes: Vec<serde_json::Value> = Vec::new();
         let mut layer_counts: Vec<usize> = Vec::new();
         let mut last_post = std::time::Instant::now();
+        let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+        let mut last_stop_check = std::time::Instant::now() - std::time::Duration::from_secs(1);
         let mut cb = |ev: &scene_core::voxels::VoxelEvent| {
             use scene_core::voxels::VoxelEvent;
             let VoxelEvent::Voxel { index, center, size, solid } = ev;
@@ -1061,6 +1079,20 @@ impl SceneServer {
                 layer_counts.push(0);
             }
             if !*solid {
+                return;
+            }
+            if last_stop_check.elapsed() >= std::time::Duration::from_millis(500) {
+                last_stop_check = std::time::Instant::now();
+                if let Some(base) = &base {
+                    if crate::http::http_get_text(&format!("{base}/api/scan/stop"))
+                        .map(|t| t.contains("true"))
+                        .unwrap_or(false)
+                    {
+                        cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
             layer_counts[index[1]] += 1;
@@ -1084,7 +1116,7 @@ impl SceneServer {
                 }
             }
         };
-        let result = scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), None)
+        let result = scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), Some(&cancel_flag))
             .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("voxel scan failed: {e}")))?;
         // Final post with the complete solid set.
         if let Some(base) = &base {

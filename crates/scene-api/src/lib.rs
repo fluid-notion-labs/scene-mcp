@@ -54,6 +54,9 @@ pub struct AppState {
 pub struct ScanState {
     pub running: std::sync::atomic::AtomicBool,
     pub cancel: std::sync::atomic::AtomicBool,
+    /// Stop signal for external scanners (MCP-driven visualizations): they
+    /// poll GET /api/scan/stop, which returns and clears this flag.
+    pub stop: std::sync::atomic::AtomicBool,
     pub mode: Mutex<String>,
     pub progress: Mutex<String>,
 }
@@ -63,6 +66,7 @@ impl Default for ScanState {
         ScanState {
             running: std::sync::atomic::AtomicBool::new(false),
             cancel: std::sync::atomic::AtomicBool::new(false),
+            stop: std::sync::atomic::AtomicBool::new(false),
             mode: Mutex::new(String::new()),
             progress: Mutex::new(String::new()),
         }
@@ -556,6 +560,10 @@ pub fn router(state: AppState) -> Router {
             get(scan_status).post(scan_start).delete(scan_stop),
         )
         .route(
+            "/api/scan/stop",
+            get(scan_stop_status),
+        )
+        .route(
             "/api/photos",
             get(list_photos).post(post_photo).delete(clear_photos),
         )
@@ -784,7 +792,21 @@ async fn scan_stop(State(state): State<AppState>) -> Response {
         .scan
         .cancel
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    state
+        .scan
+        .stop
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+/// Returns and clears the external stop flag, so the next scan starts clean.
+async fn scan_stop_status(State(state): State<AppState>) -> Response {
+    let stop = state
+        .scan
+        .stop
+        .swap(false, std::sync::atomic::Ordering::Relaxed);
+    ([(header::CONTENT_TYPE, "application/json")], format!("{{\"stop\":{stop}}}"))
+        .into_response()
 }
 
 async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
@@ -816,6 +838,10 @@ async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
     state
         .scan
         .cancel
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    state
+        .scan
+        .stop
         .store(false, std::sync::atomic::Ordering::Relaxed);
     *state.scan.mode.lock().expect("scan mode") = req.mode.clone();
     *state.scan.progress.lock().expect("scan progress") = "starting".into();

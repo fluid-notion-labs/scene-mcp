@@ -1030,29 +1030,64 @@ const liveUrl = () => new URL("/api/scene.glb", baseUrl()).href;
 // re-fetches and redraws. Rendered as yellow-style wireframe boxes.
 let annotationGroup = null;
 
+let annotationsQueued = false;
+let annotationsLastRefresh = 0;
+
 async function refreshAnnotations() {
+  // Scans can post ~60 updates/s; rebuild at most ~3x/s and coalesce.
+  const now = performance.now();
+  if (now - annotationsLastRefresh < 300) {
+    if (!annotationsQueued) {
+      annotationsQueued = true;
+      setTimeout(() => { annotationsQueued = false; refreshAnnotations(); }, 300);
+    }
+    return;
+  }
+  annotationsLastRefresh = performance.now();
   try {
     const res = await fetch(`${baseUrl()}/api/annotations`);
     if (!res.ok) return;
     const list = await res.json();
     if (annotationGroup) {
       scene.remove(annotationGroup);
+      for (const child of annotationGroup.children) {
+        child.geometry.dispose();
+        child.material.dispose();
+      }
       annotationGroup = null;
     }
     if (!list.length) return;
-    annotationGroup = new THREE.Group();
+    // Merge boxes into ONE LineSegments per color (a 0.1 m voxel scan
+    // produces tens of thousands of boxes; per-box objects would be
+    // tens of thousands of draw calls).
+    const pattern = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)).attributes.position.array;
+    const byColor = new Map();
     for (const a of list) {
-      const color = new THREE.Color(a.color || "#ffd94f");
-      const geo = new THREE.BoxGeometry(a.size[0], a.size[1], a.size[2]);
-      const box = new THREE.LineSegments(
-        new THREE.EdgesGeometry(geo),
+      const key = a.color || "#ffd94f";
+      if (!byColor.has(key)) byColor.set(key, []);
+      byColor.get(key).push(a);
+    }
+    annotationGroup = new THREE.Group();
+    for (const [color, items] of byColor) {
+      const positions = new Float32Array(items.length * pattern.length);
+      for (let i = 0; i < items.length; i++) {
+        const a = items[i];
+        const base = i * pattern.length;
+        for (let v = 0; v < pattern.length; v += 3) {
+          positions[base + v] = pattern[v] * a.size[0] + a.center[0];
+          positions[base + v + 1] = pattern[v + 1] * a.size[1] + a.center[1];
+          positions[base + v + 2] = pattern[v + 2] * a.size[2] + a.center[2];
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      annotationGroup.add(new THREE.LineSegments(
+        geo,
         new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 })
-      );
-      box.position.set(a.center[0], a.center[1], a.center[2]);
-      annotationGroup.add(box);
+      ));
     }
     scene.add(annotationGroup);
-    log("debug", `annotations: ${list.length} box(es)`);
+    log("debug", `annotations: ${list.length} box(es) in ${byColor.size} batch(es)`);
   } catch (e) {
     log("debug", `annotations refresh failed: ${e}`);
   }
