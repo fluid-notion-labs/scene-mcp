@@ -767,18 +767,39 @@ function clearModel() {
   if (content) { content.innerHTML = ""; content.classList.add("empty"); content.textContent = "no scene loaded"; }
 }
 
+// Meshes stripped by external tools (e.g. manifold weld/decimate drop
+// materials) get GLTFLoader's default material — fully metallic, which
+// renders black with no environment map. Detect that signature (white,
+// metalness 1, roughness 1, no map) and give them a neutral default.
+function defaultMissingMaterials(root) {
+  let fixed = 0;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (!mat) return;
+    if (mat.isMeshStandardMaterial && !mat.map && mat.metalness === 1 &&
+        mat.roughness === 1 && mat.color && mat.color.getHex() === 0xffffff) {
+      o.material = new THREE.MeshStandardMaterial({ color: 0xbfb8ae, roughness: 0.9, metalness: 0 });
+      fixed++;
+    }
+  });
+  return fixed;
+}
+
 function loadGlb(buffer, label) {
   log("debug", `${label}: parsing ${buffer.byteLength} bytes`);
   new GLTFLoader().parse(buffer, "", (gltf) => {
     clearModel();
     featureOverlays.length = 0;
     root = gltf.scene;
+    const fixed = defaultMissingMaterials(root);
     scene.add(root);
     buildTreePanel(root);
     const n = addLabels(root);
     const nf = addFeatureOverlays(root);
     frame(root);
     setStatus(`${label} — ${gltf.scene.children.length} root node(s)`);
+    if (fixed) log("debug", `${label}: default-material ${fixed} mesh(es) with none`);
     if (n) log("debug", `${label}: rendered ${n} part label(s)`);
     if (nf) log("debug", `${label}: rendered ${nf} feature overlay(s)`);
   }, (err) => setStatus(`parse error: ${err}`, true));

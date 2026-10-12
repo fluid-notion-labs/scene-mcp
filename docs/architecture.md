@@ -156,7 +156,11 @@ from serde+`schemars` param types), plus the tree as a resource:
 - **Inspection** — `list_objects(filter?)`, `get_tree()`, `get_node(id)`,
   `sweep_bbox(path, slabs?, footprint?, axis?, threshold?)` (slab-wise
   bbox profile of a GLB mesh with step detection; `scene-core::sweep`,
-  shared with the `scene-gen sweep` CLI)
+  shared with the `scene-gen sweep` CLI),
+  `scan_walls(path, footprint?, step?, hstep?, hlo?, hhi?, margin?)`
+  (bbox-interior wall-plane search: probe cells inward from each side
+  face, first-hit per cell, dominant distance clusters = wall planes;
+  `scene-core::scan`, shared with the `scene-gen walls` CLI)
   and the `scene://tree` resource
 - **Authoring** — `create_group(name, parent?)`,
   `add_primitive(kind, dimensions, name, parent?, position?)`,

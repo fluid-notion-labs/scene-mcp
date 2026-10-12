@@ -6,6 +6,7 @@
 
 pub mod arena;
 pub mod error;
+pub mod scan;
 pub mod feature;
 pub mod material;
 pub mod mesh;

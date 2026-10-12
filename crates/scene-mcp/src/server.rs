@@ -223,6 +223,25 @@ pub struct SweepBboxParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScanWallsParams {
+    /// GLB file to analyse (e.g. work/decimated/building-v2-welded.glb).
+    pub path: String,
+    /// Scale the report to real dimensions, e.g. "10x12" (width x depth, metres).
+    pub footprint: Option<String>,
+    /// Probe cell size along the side and depth (metres, default 0.25).
+    pub step: Option<f64>,
+    /// Height slice thickness (metres, default 0.25).
+    pub hstep: Option<f64>,
+    /// Bottom of scanned band above bbox bottom (metres, default 0.3).
+    pub hlo: Option<f64>,
+    /// Top of scanned band above bbox bottom (metres, default 3.0).
+    pub hhi: Option<f64>,
+    /// How deep to probe inward from the bbox face (metres, default 4.0).
+    pub margin: Option<f64>,
+}
+
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DetectObjectsParams {
     pub image: String,
     /// Phrases to locate, e.g. ["the building", "bicycle"].
@@ -857,6 +876,51 @@ impl SceneServer {
         };
         let scaled = p.footprint.is_some();
         let out = scene_core::sweep::report(&tris, axis, slabs, threshold, scale, scaled);
+        Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
+    }
+
+    #[tool(description = "Wall-plane search inside a GLB's bounding box. For each of the four vertical sides (x-, x+, z-, z+), probes small cells inward from the bounding-box face and records the first mesh hit per cell; then extracts the dominant distance clusters (planes). The dominant plane per side is where the wall mostly is. Returns per-side histograms, extracted planes (distance, coverage, height extent, extent along the side) and ASCII face maps. Use footprint \"10x12\" to scale to real dimensions.")]
+    fn scan_walls(
+        &self,
+        Parameters(p): Parameters<ScanWallsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let tris = scene_core::sweep::triangles(&scene)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+        if tris.is_empty() {
+            return Err(tool_err(
+                ErrorCode::INVALID_PARAMS,
+                "no imported mesh triangles found",
+            ));
+        }
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let params = scene_core::scan::ScanParams {
+            step: p.step.unwrap_or(0.25),
+            hstep: p.hstep.unwrap_or(0.25),
+            hlo: p.hlo.unwrap_or(0.3),
+            hhi: p.hhi.unwrap_or(3.0),
+            margin: p.margin.unwrap_or(4.0),
+        };
+        let scans = scene_core::scan::scan(&scene, scale, &params, None)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("scan failed: {e}")))?;
+        let out = format!(
+            "scale: [{:.4}, {:.4}, {:.4}]\n{}",
+            scale[0], scale[1], scale[2],
+            scene_core::scan::report(&scans, &params, 0.25)
+        );
         Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
     }
 
