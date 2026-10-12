@@ -271,9 +271,7 @@ user-approved scope discussion)
   default), header toggles the body, both states persist in
   localStorage.
 - [ ] 24. **Pose import into the scene.** *Deferred 2026-10-11 — SfM
-  path paused; generative massing (#29) is the active path.* ◀ HERE
-  (boneyard #35 shipped; next actionable queue work is #26/#27 or M3.)
-  Parse the
+  path paused; generative massing (#29) is the active path.* Parse the
   COLMAP-format SfM
   output (images.bin/cameras.bin/points3D.bin) and register each
   registered frame as a photo camera with its *real* recovered pose,
@@ -313,6 +311,18 @@ user-approved scope discussion)
   - [x] 35n. other — render-coated masonry block.
   Acceptance: each family recognisable as its real-world product in the
   viewer; new primitives unit-tested and GLB round-trip clean.
+- [ ] 36. **Bevy desktop viewer (`crates/bevy-viewer`).** *Requested
+  2026-10-13 — the agent needs to see what it built (screenshots), and a
+  native client beats the browser for serious interaction.* Bevy app
+  consuming the same scene-api endpoints; GLB stays the only contract.
+  M-B0 (this): window, orbit camera, lights, ground plane, GLB load
+  from a file argument (default `fixtures/sample.glb`), F12 screenshot
+  to `work/screenshots/`. Next: M-B1 scene mirror (entity hierarchy
+  from the GLB, extras → components), M-B2 interaction (raycast pick,
+  live sync via SSE), M-B3 screenshot → `/api/photos` so the agent
+  reads it via `get_viewer_photo`. ◀ HERE
+  Acceptance: `cargo run -p bevy-viewer` renders the sample workbench;
+  F12 writes a PNG.
 - [x] 34. **Bbox sweep mesh analysis.** *Requested 2026-10-12 (out of
   order, shipped on direct user request).* Slice a GLB's mesh into slabs
   along an axis and report width/depth extent per slab; steps in the
