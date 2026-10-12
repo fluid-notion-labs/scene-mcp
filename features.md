@@ -268,3 +268,11 @@ user-approved scope discussion)
   reusing the #19 viewer frusta rendering; optionally import the
   sparse point cloud as a viewer overlay. Acceptance: a real-timelapse
   run shows the camera path as frusta in the viewer.
+- [x] 34. **Bbox sweep mesh analysis.** *Requested 2026-10-12 (out of
+  order, shipped on direct user request).* Slice a GLB's mesh into slabs
+  along an axis and report width/depth extent per slab; steps in the
+  profile reveal feature boundaries without ML — roof start, hip slope,
+  chimney, wall protrusions. `scene-core::sweep` (shared by the
+  `scene-gen sweep` CLI and the `sweep_bbox` MCP tool), footprint
+  option scales the report to metres. Verified on the exp-02 Meshy
+  model: walls to ~3.0 m, hip roof 3.0–4.1 m, chimney stub on top.

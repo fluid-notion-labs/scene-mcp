@@ -137,7 +137,10 @@ scene root — visible and BOM-inert, but not editable.
 from serde+`schemars` param types), plus the tree as a resource:
 
 - **Scene lifecycle** — `scene_new(path)`, `scene_save()`, `scene_open(path)`
-- **Inspection** — `list_objects(filter?)`, `get_tree()`, `get_node(id)`
+- **Inspection** — `list_objects(filter?)`, `get_tree()`, `get_node(id)`,
+  `sweep_bbox(path, slabs?, footprint?, axis?, threshold?)` (slab-wise
+  bbox profile of a GLB mesh with step detection; `scene-core::sweep`,
+  shared with the `scene-gen sweep` CLI)
   and the `scene://tree` resource
 - **Authoring** — `create_group(name, parent?)`,
   `add_primitive(kind, dimensions, name, parent?, position?)`,

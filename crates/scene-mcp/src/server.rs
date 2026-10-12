@@ -175,6 +175,20 @@ pub struct ImportGlbParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SweepBboxParams {
+    /// GLB file to analyse (e.g. work/building-v2.glb).
+    pub path: String,
+    /// Number of slabs along the sweep axis (default 24).
+    pub slabs: Option<u32>,
+    /// Scale the report to real dimensions, e.g. "10x12" (width x depth, metres).
+    pub footprint: Option<String>,
+    /// Sweep axis: "y" (default, vertical), "x" or "z" (lateral).
+    pub axis: Option<String>,
+    /// Step detection threshold as fraction of max extent (default 0.05).
+    pub threshold: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DetectObjectsParams {
     pub image: String,
     /// Phrases to locate, e.g. ["the building", "bicycle"].
@@ -692,6 +706,46 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Imported {}:\n{}", p.path, tree
         ))]))
+    }
+
+    #[tool(description = "Bounding-box sweep analysis of a GLB file's mesh. Slices the mesh into slabs along an axis and reports width/depth extent per slab, plus detected steps (feature boundaries: roof start, protrusions, wall-mounted units). Use axis \"y\" for the vertical profile, \"x\"/\"z\" for lateral profiles. Optionally scales the report to real dimensions via footprint \"WxD\" in metres.")]
+    fn sweep_bbox(
+        &self,
+        Parameters(p): Parameters<SweepBboxParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let slabs = p.slabs.unwrap_or(24).max(2) as usize;
+        let threshold = p.threshold.unwrap_or(0.05) as f32;
+        let axis = p
+            .axis
+            .as_deref()
+            .and_then(|a| a.chars().next())
+            .unwrap_or('y');
+        let tris = scene_core::sweep::triangles(&scene)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+        if tris.is_empty() {
+            return Err(tool_err(
+                ErrorCode::INVALID_PARAMS,
+                "no imported mesh triangles found",
+            ));
+        }
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let scaled = p.footprint.is_some();
+        let out = scene_core::sweep::report(&tris, axis, slabs, threshold, scale, scaled);
+        Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
     }
 
     #[tool(description = "Get recent log messages from the browser viewer's console. The viewer posts its logs to scene-api; this tool relays them, so you can debug the viewer (load errors, SSE status, GLB parses) without a browser. Empty result means no viewer is connected or nothing has been logged.")]

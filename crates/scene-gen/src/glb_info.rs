@@ -77,12 +77,10 @@ pub fn glb_dims(path: impl AsRef<Path>) -> Result<[f64; 3]> {
 /// matches the given real-world `[width, depth]` in metres. Height is
 /// scaled by the geometric mean of the two footprint factors, keeping
 /// proportions plausible.
-pub fn suggested_scale(dims: [f64; 3], footprint: [f64; 2]) -> [f64; 3] {
-    let sx = if dims[0] > 1e-6 { footprint[0] / dims[0] } else { 1.0 };
-    let sz = if dims[2] > 1e-6 { footprint[1] / dims[2] } else { 1.0 };
-    let sy = (sx * sz).sqrt();
-    [sx, sy, sz]
-}
+///
+/// Re-exported from scene-core::sweep, where it now lives so the MCP
+/// server can use it without depending on the generation crate.
+pub use scene_core::sweep::suggested_scale;
 
 fn glb_json(path: impl AsRef<Path>) -> Result<Value> {
     let bytes = std::fs::read(path)?;

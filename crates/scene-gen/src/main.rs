@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 use scene_gen::{Availability, GenOptions, GenProvider, GenInput};
-use scene_gen::sweep;
+use scene_core::sweep;
 use scene_gen::meshy::MeshyProvider;
 use scene_gen::tripo::TripoProvider;
 
@@ -109,40 +109,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if tris.is_empty() {
                 return Err("no imported mesh triangles found".into());
             }
-            // global bbox (in the swept axis and the two report axes)
-            let scale: [f64; 3] = match footprint {
+            let (scale, scaled) = match footprint {
                 Some(fp) => {
-                    let mut mins = [f64::INFINITY; 3];
-                    let mut maxs = [f64::NEG_INFINITY; 3];
-                    for t in &tris { for v in t { for a in 0..3 {
-                        mins[a] = mins[a].min(v[a] as f64); maxs[a] = maxs[a].max(v[a] as f64);
-                    }}}
-                    let dims = [maxs[0]-mins[0], maxs[1]-mins[1], maxs[2]-mins[2]];
-                    scene_gen::glb_info::suggested_scale(dims, fp)
+                    let (mins, maxs) = sweep::bbox(&tris);
+                    let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                    (sweep::suggested_scale(dims, fp), true)
                 }
-                None => [1.0; 3],
+                None => ([1.0; 3], false),
             };
-            let (lo, hi, profile) = sweep::sweep(&tris, axis, slabs);
-            println!("axis {axis}: {lo:.3} .. {hi:.3} (mesh units), {} slabs, {} triangles", profile.len(), tris.len());
-            if footprint.is_some() { println!("scale applied for reporting: [{:.4}, {:.4}, {:.4}]", scale[0], scale[1], scale[2]); }
-            let sc = |v: f32, a: usize| (v as f64 * scale[a]);
-            println!("{:>4} {:>10} {:>10} {:>10} {:>8}", "#", "center", "width(x)", "depth(z)", "tris");
-            for (n, s) in profile.iter().enumerate() {
-                let c = match axis { 'x' => sc(s.y_center, 0), 'z' => sc(s.y_center, 2), _ => sc(s.y_center, 1) };
-                println!("{:>4} {:>10.3} {:>10.3} {:>10.3} {:>8}", n, c, sc(s.width(), 0), sc(s.depth(), 2), s.tris);
-            }
-            let steps = sweep::steps(&profile, threshold);
-            if !steps.is_empty() {
-                println!("\nsteps (width/depth change > {:.0}%):", threshold * 100.0);
-                for (idx, dw, dd) in steps {
-                    let s = &profile[idx];
-                    let lower = &profile[idx - 1];
-                    let c = match axis { 'x' => sc((s.y_center + lower.y_center) / 2.0, 0), 'z' => sc((s.y_center + lower.y_center) / 2.0, 2), _ => sc((s.y_center + lower.y_center) / 2.0, 1) };
-                    println!("  between slabs {}-{} at {:.3}: width {:+.3}, depth {:+.3}", idx - 1, idx, c, sc(dw, 0), sc(dd, 2));
-                }
-            } else {
-                println!("\nno steps above {:.0}%", threshold * 100.0);
-            }
+            print!("{}", sweep::report(&tris, axis, slabs, threshold, scale, scaled));
             Ok(())
         }
         "inspect" => {

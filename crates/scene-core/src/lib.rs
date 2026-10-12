@@ -11,6 +11,7 @@ pub mod mesh;
 pub mod part;
 pub mod primitive;
 pub mod scene;
+pub mod sweep;
 pub mod transform;
 
 pub use arena::{Node, NodeArena, NodeId, ROOT};
