@@ -1,5 +1,13 @@
 target
-vendor
+# Ignore everything under vendor/ except the patched crates the build
+# depends on via [patch.crates-io] (see Cargo.toml). vendor/bevy is a
+# 153MB upstream reference clone — keep it untracked.
+vendor/*
+!vendor/bevy_pbr
+!vendor/bevy_render
+!vendor/bevy_window
+!vendor/bevy_winit
+!vendor/naga
 /tmp
 context.md
 .env

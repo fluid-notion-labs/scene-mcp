@@ -27,3 +27,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.dev]
 # wasm target for M1 checks
+
+# Local fix: bevy_render 0.19.1 hardcodes wgpu InstanceDescriptor.display = None,
+# but wgpu 29's GL backend needs the display handle at instance creation to pick
+# the Wayland/X11 EGL platform (else: surfaceless EGL -> no window surfaces ->
+# empty present modes -> panic). See vendor/bevy_render for the one-line change.
+[patch.crates-io]
+bevy_render = { path = "vendor/bevy_render" }
+bevy_window = { path = "vendor/bevy_window" }
+bevy_winit = { path = "vendor/bevy_winit" }
+naga = { path = "vendor/naga" }
+bevy_pbr = { path = "vendor/bevy_pbr" }

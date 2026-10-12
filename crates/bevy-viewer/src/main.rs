@@ -12,6 +12,10 @@
 //! Controls: right-drag orbit, mouse wheel zoom, F12 screenshot to
 //! `work/screenshots/`.
 
+use bevy::app::AppExit;
+use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
+use bevy::render::settings::{RenderCreation, WgpuSettings, WgpuFeatures, WgpuLimits};
+use bevy::render::RenderPlugin;
 use bevy::{
     asset::AssetPlugin,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -32,8 +36,10 @@ fn workspace_root() -> std::path::PathBuf {
 }
 
 fn main() {
-    // This workstation has no Vulkan driver; the GL backend (llvmpipe/Mesa)
-    // works. Override with WGPU_BACKEND=vulkan if you have a GPU.
+    // No Vulkan here: the r600 (HD 5770) card has no Vulkan driver, and
+    // llvmpipe's Vulkan dies at device creation (cooperativeMatrix). GL 4.6
+    // via EGL works, so default to the GL backend. Note: LIBGL_ALWAYS_SOFTWARE
+    // in ~/.bashrc forces llvmpipe and must be unset (see zed wrapper there).
     if std::env::var_os("WGPU_BACKEND").is_none() {
         // Safe: main start, no other threads exist yet.
         unsafe { std::env::set_var("WGPU_BACKEND", "gl") };
@@ -50,6 +56,10 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "bevy-viewer".to_string(),
+                        // GL backend reports an empty present-mode list; Fifo
+                        // is the one mode GL always supports, so set it
+                        // explicitly instead of AutoVsync's fallback dance.
+                        present_mode: bevy::window::PresentMode::Fifo,
                         ..default()
                     }),
                     ..default()
@@ -59,8 +69,47 @@ fn main() {
                 .set(AssetPlugin {
                     file_path: workspace_root().to_string_lossy().into_owned(),
                     ..default()
+                })
+                .set(RenderPlugin {
+                    render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                        // r600 (HD 5770) allows 0 storage buffers in the
+                        // VERTEX shader stage, but wgpu reports the stage-
+                        // independent GL_MAX_SHADER_STORAGE_BLOCKS (compute),
+                        // so bevy picks storage bindings and GL rejects the
+                        // pipeline ("Too many vertex shader storage blocks").
+                        // Force 0 so bevy uses uniform-buffer bindings instead.
+                        // (constrained_limits, not limits: with the default
+                        // Functionality priority bevy overwrites limits with
+                        // the adapter's.)
+                        constrained_limits: Some(WgpuLimits {
+                            max_storage_buffers_per_shader_stage: 0,
+                            ..Default::default()
+                        }),
+                        // lavapipe lacks TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+                        // bevy merges options.features into the adapter's set with
+                        // |=, so disabled_features would be re-added. Requesting an
+                        // empty feature set keeps just the adapter's own features.
+                        features: WgpuFeatures::empty(),
+                        ..default()
+                    })),
+                    ..default()
                 }),
         )
+        .insert_resource(RenderErrorHandler(
+            // r600 (HD 5770) GLSL rejects textureGatherOffset on shadow
+            // samplers, so SSAO's compute pipelines fail to compile on this
+            // GPU. SSAO is cosmetic; ignore its pipeline errors and keep
+            // rendering. Quit on any other render error as bevy does by
+            // default.
+            |error, main_world, _| {
+                if error.description.contains("ssao_") {
+                    RenderErrorPolicy::Ignore
+                } else {
+                    main_world.write_message(AppExit::error());
+                    RenderErrorPolicy::StopRendering
+                }
+            },
+        ))
         .insert_resource(ScenePath(path))
         .add_systems(Startup, setup)
         .add_systems(Update, (orbit_camera, screenshot_on_f12, auto_screenshot))
@@ -148,14 +197,19 @@ fn auto_screenshot(
     mut commands: Commands,
     time: Res<Time>,
     mut elapsed: Local<f32>,
-    mut done: Local<bool>,
+    mut count: Local<u32>,
 ) {
+    // GLB loading and first-frame shader compilation take a few seconds on
+    // this machine, so keep shooting every few seconds instead of once.
     *elapsed += time.delta_secs();
-    if !*done && *elapsed > 1.0 {
-        *done = true;
+    if *elapsed > 3.0 && *count < 4 {
+        *elapsed = 0.0;
+        let path = format!("work/screenshots/shot-{:03}.png", *count);
+        *count += 1;
+        eprintln!("[viewer] auto_screenshot -> {path}");
         commands
             .spawn(Screenshot::primary_window())
-            .observe(save_to_disk("work/screenshots/shot-000.png"));
+            .observe(save_to_disk(path));
     }
 }
 

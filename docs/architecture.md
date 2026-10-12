@@ -354,6 +354,64 @@ selected set of sharp, overlapping frames for SfM.
 - Tests (`tests/pipeline.rs`) run against a real ffmpeg-generated video
   and are skipped when ffmpeg is not on PATH.
 
+## Bevy desktop viewer (`crates/bevy-viewer`)
+
+Native desktop client for M-B0 (feature #36): window, orbit camera,
+lights, ground plane, GLB load via `WorldAssetRoot`, screenshots.
+Pointer to a GLB path (CLI arg, default `fixtures/sample.glb`) is the
+only input — no server communication yet (M-B1+ adds scene sync).
+Controls: right-drag orbit, wheel zoom, F12 screenshot; auto screenshots
+every ~3s to `work/screenshots/shot-NNN.png`.
+
+The GLB is the only contract: it loads the same files scene-api serves.
+
+### Vendored patches (target host: AMD HD 5770 / r600, GL only)
+
+The viewer must run on the user's Mac Pro 5,1: pre-GCN AMD (r600
+kernel driver), no Vulkan possible (no r600 Vulkan driver; llvmpipe's
+Vulkan dies at `vkCreateDevice`), GL 4.6 core via Mesa/EGL works.
+Four crates are vendored under `vendor/` and wired through
+`[patch.crates-io]` in the workspace `Cargo.toml` (`vendor/bevy` is an
+untracked upstream reference clone):
+
+- **bevy_render** — `initialize_renderer` hardcodes wgpu
+  `InstanceDescriptor { display: None }`; wgpu's GL backend needs the
+  display handle at instance creation to pick the platform EGL display
+  (Wayland/X11), else it falls back to surfaceless EGL where windows
+  can't present (bevy panics: "Fallback system failed to choose present
+  mode"). Patch: `bevy_winit` records the event loop's display handle in
+  a new `bevy_window::InstanceDisplayHandle` resource (typed there so
+  bevy_winit → bevy_window → bevy_render needs no new edges);
+  `bevy_render` passes it to `initialize_renderer`.
+- **naga** — r600 supports no `GL_EXT_texture_shadow_lod` in shaders,
+  but naga requests it for shadow sampling patterns (e.g.
+  `textureLod(samplerCubeArrayShadow, …)`), killing every PBR pipeline.
+  Patch: never request the feature in the GLSL backend — desktop GL
+  4.3+ covers the constructs n emits, and naga's `textureGrad`
+  workaround covers the rest.
+- **bevy_pbr** — one-word WGSL change: point-shadow sampling uses
+  `textureSampleCompare` (implicit level, core `texture()` overload)
+  instead of `textureSampleCompareLevel`, which naga lowers to the
+  extension-only `textureLod(samplerCubeArrayShadow, …)`.
+
+Plus app-level workarounds in `main.rs` (no patches needed):
+
+- r600 allows 0 storage buffers in the VERTEX stage, but wgpu reports
+  the stage-independent `GL_MAX_SHADER_STORAGE_BLOCKS`, so bevy binds
+  SSBOs in the vertex shader and GL rejects the pipeline. Fix:
+  `constrained_limits` with `max_storage_buffers_per_shader_stage: 0`
+  (`limits` is ignored under the default `Functionality` priority —
+  bevy overwrites it with adapter limits).
+- SSAO compute pipelines don't compile on r600
+  (`textureGatherOffset` on shadow samplers); a custom
+  `RenderErrorHandler` ignores errors from `ssao_*` pipelines instead
+  of quitting the app.
+- `WGPU_BACKEND=gl` default; `PresentMode::Fifo` (the one mode GL
+  always supports). Requires `LIBGL_ALWAYS_SOFTWARE` unset — it's
+  exported globally in `~/.bashrc` for Zed and must not be removed.
+- Asset paths resolve from the workspace root (computed via
+  `CARGO_MANIFEST_DIR`), not the exe dir.
+
 ## SfM providers (`scene-sfm`)
 
 Backend-neutral trait over SfM backends (feature #23; survey and
@@ -397,6 +455,10 @@ crates/scene-frames/  video → frames: LRU frame grabber, blur ranking,
                       JPG export (ffmpeg subprocess, CLI-first)
 crates/scene-sfm/     SfM provider trait + COLMAP backend, binary model
                       parser (CLI-first)
+crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0)
+vendor/               patched bevy_render/bevy_window/bevy_winit, naga,
+                      bevy_pbr ([patch.crates-io]; bevy reference clone
+                      untracked)
 viewer/               minimal three.js browser viewer (no build step)
 workflows/            workflow packs (M3.5)
 fixtures/             sample GLBs incl. Blender-authored (M2 acceptance)

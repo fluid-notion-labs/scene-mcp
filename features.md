@@ -323,6 +323,10 @@ user-approved scope discussion)
   reads it via `get_viewer_photo`. ◀ HERE
   Acceptance: `cargo run -p bevy-viewer` renders the sample workbench;
   F12 writes a PNG.
+  M-B0 done 2026-10-13: renders boneyard GLB on r600/HD 5770 via GL 4.6
+  (vendored patches: bevy_render display handle, naga shadow-lod, bevy_pbr
+  point-shadow sampling; see docs/architecture.md). F12 + auto shots
+  land in `work/screenshots/`.
 - [x] 34. **Bbox sweep mesh analysis.** *Requested 2026-10-12 (out of
   order, shipped on direct user request).* Slice a GLB's mesh into slabs
   along an axis and report width/depth extent per slab; steps in the
