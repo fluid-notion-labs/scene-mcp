@@ -271,15 +271,38 @@ user-approved scope discussion)
   default), header toggles the body, both states persist in
   localStorage.
 - [ ] 24. **Pose import into the scene.** *Deferred 2026-10-11 — SfM
-  path paused; generative massing (#29) is the active path.* ◀ HERE
-  (generative chain #29–34 done; this is the first unchecked item —
-  next actionable queue work is #26/#27 or M3.) Parse the
+  path paused; generative massing (#29) is the active path.* Parse the
   COLMAP-format SfM
   output (images.bin/cameras.bin/points3D.bin) and register each
   registered frame as a photo camera with its *real* recovered pose,
   reusing the #19 viewer frusta rendering; optionally import the
   sparse point cloud as a viewer overlay. Acceptance: a real-timelapse
   run shows the camera path as frusta in the viewer.
+- [ ] 35. **Boneyard — real-world geometry per material family.** Each
+  of the 14 families gets a representative sample in its real-world
+  form, built one by one into `work/boneyard.glb`. Shapes only —
+  realistic PBR is out of scope for now (glass transparency excepted,
+  it is geometry-visible). ◀ HERE
+  - [ ] 35a. timber — 90×45 pine stud (pale pine box).
+  - [ ] 35b. steel — TRUECORE C-stud: web + flanges (thin boxes),
+        galvanised.
+  - [ ] 35c. metal-sheet — corrugated Colorbond sheet (new
+        `corrugated-sheet` primitive).
+  - [ ] 35d. fibre-cement — HardiePlank weatherboard stack / flat
+        sheet.
+  - [ ] 35e. plasterboard — large thin white wall sheet.
+  - [ ] 35f. wood-panel — structural ply sheet.
+  - [ ] 35g. insulation — thick R6.0 glasswool batt.
+  - [ ] 35h. membrane — foil sarking roll/sheet.
+  - [ ] 35i. concrete — waffle slab + column?
+  - [ ] 35j. masonry — small brick stack with mortar joints.
+  - [ ] 35k. aac — Hebel PowerPanel block.
+  - [ ] 35l. plastic — PVC downpipe (cylinder) + elbow?
+  - [ ] 35m. glass — glazing pane, transparent (needs alphaMode BLEND
+        in export).
+  - [ ] 35n. other — render-coated masonry block.
+  Acceptance: each family recognisable as its real-world product in the
+  viewer; new primitives unit-tested and GLB round-trip clean.
 - [x] 34. **Bbox sweep mesh analysis.** *Requested 2026-10-12 (out of
   order, shipped on direct user request).* Slice a GLB's mesh into slabs
   along an axis and report width/depth extent per slab; steps in the
