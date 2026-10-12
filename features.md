@@ -240,6 +240,19 @@ user-approved scope discussion)
   as a filter in front of `GenInput`. Acceptance: clutter-free crops of
   the building produced automatically from the walkaround frames, and a
   Meshy run on them shows visibly less clutter.
+- [ ] 32. **Per-side single-image generation + merge.** *Idea 2026-10-12.
+  Run the generator once per side (front/left/back/right, single-image
+  mode) so each result is one clean face; merge in the scene afterwards
+  — manually by the user, or the agent guides transform alignment
+  (translate/rotate/scale) in the viewer. The side alignment gives
+  approximate real dimensions.
+  Acceptance: two sides generated and merged into one coherent massing
+  with approximately correct dimensions.*
+- [ ] 33. **Roof dimensions from a maps lookup.** *Idea 2026-10-12. Look
+  up the building on Google Maps (satellite view) and measure the roof
+  footprint/ridge dimensions from it, as ground truth to check the
+  generator's scale. Acceptance: reported roof dims for a real building
+  match the tape-measure footprint.*
 - [x] 30. **Viewer scene tree + settings accordion.** Shipped: hierarchical
   outliner panel (bottom-left, shown by default) built from the loaded
   GLB — expandable groups, part labels, click selects the node in 3D
