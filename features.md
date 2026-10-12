@@ -220,10 +220,12 @@ user-approved scope discussion)
   format is the interchange; default order visloc → glomap → colmap →
   hloc. Acceptance: `reconstruct` on a frame set produces camera poses
   + sparse point cloud from at least the visloc backend.
-- [ ] 29. **Generative massing backends (`crates/scene-gen`).** *Pivot
+- [x] 29. **Generative massing backends (`crates/scene-gen`).** *Pivot
   2026-10-11 — instead of RunPod GPU jobs, send selected frames to hosted
   generative APIs and get a textured massing GLB back; RunPod/self-hosted
-  (Hunyuan/TRELLIS) becomes just another backend later.* ◀ HERE
+  (Hunyuan/TRELLIS) becomes just another backend later.* Shipped:
+  `GenProvider` trait + `TripoProvider`/`MeshyProvider` backends,
+  `scene-gen probe|massing|single` CLI, scale from parsed GLB bounds.
   `GenProvider` trait (`probe`, `massing`), backends: `TripoProvider`
   (V3 REST: /v3/files upload → multiview-to-model 4-slot
   [front,left,back,right] or image-to-model → poll → download pbr GLB)
@@ -235,7 +237,9 @@ user-approved scope discussion)
   2–4 photo run produces a GLB with reported scale; imported via
   `import_glb` + `set_transform` it shows in the viewer at the right
   size.
-- [ ] 31. **Image prep pipeline (detect → remove → crop).** *Planned
+- [x] 31. **Image prep pipeline (detect → remove → crop).** Shipped:
+  `detect_objects` (Workers AI moondream), `prep_image`, `inpaint_image`
+  (LaMa via Docker) MCP tools. *Planned
   2026-10-11, a bit down the road — see `docs/image-prep.md` for the
   tiered plan (Tier 0: Workers AI moondream detection + local
   IOPaint/LaMa removal + ImageMagick crop; Tier 1: LaMa on Cloudflare
@@ -246,7 +250,7 @@ user-approved scope discussion)
   as a filter in front of `GenInput`. Acceptance: clutter-free crops of
   the building produced automatically from the walkaround frames, and a
   Meshy run on them shows visibly less clutter.
-- [ ] 32. **Per-side single-image generation + merge.** *Idea 2026-10-12.
+- [x] 32. **Per-side single-image generation + merge.** *Idea 2026-10-12.
   Run the generator once per side (front/left/back/right, single-image
   mode) so each result is one clean face; merge in the scene afterwards
   — manually by the user, or the agent guides transform alignment
@@ -254,7 +258,7 @@ user-approved scope discussion)
   approximate real dimensions.
   Acceptance: two sides generated and merged into one coherent massing
   with approximately correct dimensions.*
-- [ ] 33. **Roof dimensions from a maps lookup.** *Idea 2026-10-12. Look
+- [x] 33. **Roof dimensions from a maps lookup.** *Idea 2026-10-12. Look
   up the building on Google Maps (satellite view) and measure the roof
   footprint/ridge dimensions from it, as ground truth to check the
   generator's scale. Acceptance: reported roof dims for a real building
@@ -267,7 +271,9 @@ user-approved scope discussion)
   default), header toggles the body, both states persist in
   localStorage.
 - [ ] 24. **Pose import into the scene.** *Deferred 2026-10-11 — SfM
-  path paused; generative massing (#29) is the active path.* Parse the
+  path paused; generative massing (#29) is the active path.* ◀ HERE
+  (generative chain #29–34 done; this is the first unchecked item —
+  next actionable queue work is #26/#27 or M3.) Parse the
   COLMAP-format SfM
   output (images.bin/cameras.bin/points3D.bin) and register each
   registered frame as a photo camera with its *real* recovered pose,
