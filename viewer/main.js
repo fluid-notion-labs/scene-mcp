@@ -614,18 +614,72 @@ function showDebug() {
 // wide button along the top opens the popup, click a scene to view it.
 const projectsEl = document.getElementById("projects");
 
+// Edit mode: tombstone projects from the picker. Restoring a
+// tombstoned project is done by the agent (POST /api/projects/tombstone
+// with disabled:false).
+let editMode = localStorage.getItem("viewer_edit_mode") === "1";
+const btnEdit = document.getElementById("btn-edit");
+
+function setEditMode(on) {
+  editMode = on;
+  localStorage.setItem("viewer_edit_mode", on ? "1" : "0");
+  btnEdit.classList.toggle("active", on);
+  btnEdit.textContent = on ? "✓ Done" : "✎ Edit";
+  if (projectsEl.style.display === "block") toggleProjects(); // re-render
+}
+btnEdit.onclick = () => setEditMode(!editMode);
+btnEdit.classList.toggle("active", editMode);
+if (editMode) btnEdit.textContent = "✓ Done";
+
 function renderProjectTree(node, container, depth) {
   for (const child of node.children || []) {
     const isScene = !!child.url;
+    const disabled = !!child.disabled;
+    if (disabled && !editMode) {
+      renderProjectTree(child, container, depth);
+      continue;
+    }
     const row = document.createElement("div");
-    row.className = "p-node " + (isScene ? "p-scene" : "p-dir");
+    row.className = "p-node " + (isScene ? "p-scene" : "p-dir") + (disabled ? " tombstoned" : "");
     row.style.paddingLeft = 8 + depth * 14 + "px";
-    row.textContent = (isScene ? "" : "▸ ") + child.name.replace(/\.glb$/i, "");
-    if (isScene) {
+    const label = document.createElement("span");
+    label.className = "p-label";
+    label.textContent = (isScene ? (disabled ? "† " : "") : "▸ ") + child.name.replace(/\.glb$/i, "");
+    row.appendChild(label);
+    if (isScene && !disabled) {
       row.onclick = () => {
         projectsEl.style.display = "none";
         fetchGlb(new URL(child.url, baseUrl()).href, child.name);
       };
+    } else if (disabled) {
+      row.title = "tombstoned — ask the agent to re-enable";
+    }
+    if (isScene && editMode) {
+      const x = document.createElement("span");
+      x.className = "tomb-x";
+      x.textContent = "✕";
+      x.title = disabled ? "tombstoned" : "tombstone this project";
+      if (!disabled) {
+        x.onclick = async (e) => {
+          e.stopPropagation();
+          try {
+            await fetch(new URL("/api/projects/tombstone", baseUrl()).href, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ url: child.url, disabled: true }),
+            });
+            row.classList.add("tombstoned");
+            label.textContent = "† " + child.name.replace(/\.glb$/i, "");
+            x.title = "tombstoned";
+            x.onclick = null;
+            x.style.opacity = ".35";
+            x.style.cursor = "default";
+          } catch (err) {
+            setStatus(`tombstone failed: ${err.message}`, true);
+          }
+        };
+      }
+      row.appendChild(x);
     }
     container.appendChild(row);
     renderProjectTree(child, container, depth + 1);

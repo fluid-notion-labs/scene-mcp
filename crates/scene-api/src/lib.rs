@@ -14,7 +14,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, options, put};
+use axum::routing::{get, options, post, put};
 use axum::Router;
 use scene_core::Scene;
 use serde::{Deserialize, Serialize};
@@ -493,14 +493,44 @@ struct ProjectNode {
     children: Vec<ProjectNode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disabled: Option<bool>,
+}
+
+/// Tombstoned projects (hidden from the picker, restorable via
+/// /api/projects/tombstone). Stored in work/.tombstones.json so it
+/// travels with the gitignored workspace.
+fn tombstones_path() -> std::path::PathBuf {
+    static_path("work").join(".tombstones.json")
+}
+
+fn load_tombstones() -> std::collections::HashSet<String> {
+    std::fs::read_to_string(tombstones_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn save_tombstones(set: &std::collections::HashSet<String>) {
+    let path = tombstones_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut list: Vec<String> = set.iter().cloned().collect();
+    list.sort();
+    if let Ok(json) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(&path, json);
+    }
 }
 
 async fn projects() -> impl axum::response::IntoResponse {
     use axum::Json;
-    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None };
+    let tombstones = load_tombstones();
+    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None, disabled: None };
     for root_name in ["fixtures", "work"] {
         let root = static_path(root_name);
-        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None };
+        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None, disabled: None };
         // Collect (relative dir, name) for every .glb, then build the tree.
         let mut scenes: Vec<(String, String)> = Vec::new();
         let mut stack = vec![(root, String::new())];
@@ -515,10 +545,17 @@ async fn projects() -> impl axum::response::IntoResponse {
                 } else if name.to_ascii_lowercase().ends_with(".glb") {
                     scenes.push((rel.clone(), name));
                 }
+                // other files (e.g. .tombstones.json) are ignored
             }
         }
         scenes.sort();
         for (dir, name) in scenes {
+            let url = if dir.is_empty() {
+                format!("/{root_name}/{name}")
+            } else {
+                format!("/{root_name}/{dir}/{name}")
+            };
+            let disabled = tombstones.contains(&url);
             let mut cur = &mut node;
             if !dir.is_empty() {
                 for part in dir.split('/') {
@@ -530,6 +567,7 @@ async fn projects() -> impl axum::response::IntoResponse {
                                 name: part.to_string(),
                                 children: Vec::new(),
                                 url: None,
+                                disabled: None,
                             });
                             cur.children.len() - 1
                         }
@@ -540,16 +578,39 @@ async fn projects() -> impl axum::response::IntoResponse {
             cur.children.push(ProjectNode {
                 name: name.clone(),
                 children: Vec::new(),
-                url: Some(if dir.is_empty() {
-                    format!("/{root_name}/{name}")
-                } else {
-                    format!("/{root_name}/{dir}/{name}")
-                }),
+                url: Some(url),
+                disabled: if disabled { Some(true) } else { None },
             });
         }
         tree.children.push(node);
     }
     Json(tree)
+}
+
+#[derive(Deserialize)]
+struct TombstoneReq {
+    /// Project url path as listed by /api/projects (e.g. "/work/x.glb").
+    url: String,
+    disabled: bool,
+}
+
+/// Tombstone or restore a project. Used by the viewer's edit toggle and
+/// by the agent to re-enable projects.
+async fn set_tombstone(
+    State(_state): State<AppState>,
+    axum::Json(req): axum::Json<TombstoneReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") && !req.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", req.url));
+    }
+    let mut set = load_tombstones();
+    if req.disabled {
+        set.insert(req.url.clone());
+    } else {
+        set.remove(&req.url);
+    }
+    save_tombstones(&set);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
 }
 
 pub fn router(state: AppState) -> Router {
@@ -558,6 +619,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/api/tree", get(tree))
         .route("/api/projects", get(projects))
+        .route("/api/projects/tombstone", post(set_tombstone))
         .route("/api/bom", get(bom))
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
