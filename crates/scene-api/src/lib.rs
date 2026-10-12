@@ -419,8 +419,10 @@ fn static_path(name: &str) -> std::path::PathBuf {
     }
 }
 
-/// Project browser: saved scenes (GLBs) under fixtures/, as a hierarchical
-/// tree of directories with scene leaves. Drives the viewer's Projects menu.
+/// Project browser: saved scenes (GLBs) under fixtures/ and work/ (the
+/// gitignored working dir for large experiment artifacts), as a
+/// hierarchical tree of directories with scene leaves. Drives the viewer's
+/// Projects menu.
 #[derive(serde::Serialize)]
 struct ProjectNode {
     name: String,
@@ -432,53 +434,57 @@ struct ProjectNode {
 
 async fn projects() -> impl axum::response::IntoResponse {
     use axum::Json;
-    let root = static_path("fixtures");
-    let mut tree = ProjectNode { name: "fixtures".into(), children: Vec::new(), url: None };
-    let mut stack = vec![(root.clone(), String::new())];
-    // Collect (relative dir, name) for every .glb, then build the tree.
-    let mut scenes: Vec<(String, String)> = Vec::new();
-    while let Some((dir, rel)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if path.is_dir() {
-                let rel_child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-                stack.push((path, rel_child));
-            } else if name.to_ascii_lowercase().ends_with(".glb") {
-                scenes.push((rel.clone(), name));
+    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None };
+    for root_name in ["fixtures", "work"] {
+        let root = static_path(root_name);
+        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None };
+        // Collect (relative dir, name) for every .glb, then build the tree.
+        let mut scenes: Vec<(String, String)> = Vec::new();
+        let mut stack = vec![(root, String::new())];
+        while let Some((dir, rel)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    let rel_child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                    stack.push((path, rel_child));
+                } else if name.to_ascii_lowercase().ends_with(".glb") {
+                    scenes.push((rel.clone(), name));
+                }
             }
         }
-    }
-    scenes.sort();
-    for (dir, name) in scenes {
-        let mut node = &mut tree;
-        if !dir.is_empty() {
-            for part in dir.split('/') {
-                let idx = node.children.iter().position(|c| c.name == part);
-                let idx = match idx {
-                    Some(i) => i,
-                    None => {
-                        node.children.push(ProjectNode {
-                            name: part.to_string(),
-                            children: Vec::new(),
-                            url: None,
-                        });
-                        node.children.len() - 1
-                    }
-                };
-                node = &mut node.children[idx];
+        scenes.sort();
+        for (dir, name) in scenes {
+            let mut cur = &mut node;
+            if !dir.is_empty() {
+                for part in dir.split('/') {
+                    let idx = cur.children.iter().position(|c| c.name == part);
+                    let idx = match idx {
+                        Some(i) => i,
+                        None => {
+                            cur.children.push(ProjectNode {
+                                name: part.to_string(),
+                                children: Vec::new(),
+                                url: None,
+                            });
+                            cur.children.len() - 1
+                        }
+                    };
+                    cur = &mut cur.children[idx];
+                }
             }
+            cur.children.push(ProjectNode {
+                name: name.clone(),
+                children: Vec::new(),
+                url: Some(if dir.is_empty() {
+                    format!("/{root_name}/{name}")
+                } else {
+                    format!("/{root_name}/{dir}/{name}")
+                }),
+            });
         }
-        node.children.push(ProjectNode {
-            name: name.clone(),
-            children: Vec::new(),
-            url: Some(if dir.is_empty() {
-                format!("/fixtures/{name}")
-            } else {
-                format!("/fixtures/{dir}/{name}")
-            }),
-        });
+        tree.children.push(node);
     }
     Json(tree)
 }
@@ -520,6 +526,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scene", options(cors_ok))
         .nest_service("/viewer", static_dir("viewer"))
         .nest_service("/fixtures", static_dir("fixtures"))
+        .nest_service("/work", static_dir("work"))
         .layer(middleware::from_fn(cors))
         .with_state(state)
 }
