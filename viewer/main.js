@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-const VERSION = "0.12-features"; // bump when main.js changes so stale tabs are obvious
+const VERSION = "0.13-features"; // bump when main.js changes so stale tabs are obvious
 
 // Log levels: error < warn < info < debug < trace, mirroring RUST_LOG.
 // Select with ?log=debug (per load) or localStorage.viewer_log (sticky);
@@ -639,7 +639,9 @@ function addFeatureOverlays(model) {
       // the mesh's local space, so the overlay moves with the part.
       const n = new THREE.Vector3(...f.normal).normalize();
       let u = new THREE.Vector3(...(f.u || [1, 0, 0])).normalize();
-      if (u.cross(n).lengthSq() < 1e-8) u.set(1, 0, 0).projectOnPlane(n).normalize();
+      // cross() mutates its receiver — clone, or u is destroyed and every
+      // plane's width axis silently becomes u×n.
+      if (u.clone().cross(n).lengthSq() < 1e-8) u.set(1, 0, 0).projectOnPlane(n).normalize();
       u = u.clone().sub(n.clone().multiplyScalar(u.dot(n))).normalize();
       const v = n.clone().cross(u);
       const [w, h] = f.size || [0.1, 0.1];
