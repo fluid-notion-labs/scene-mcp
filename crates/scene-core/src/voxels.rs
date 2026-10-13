@@ -20,6 +20,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rayon::prelude::*;
 
 use crate::scan::clip_half;
+
+/// Tolerance for voxel box clip bounds (metres): lets faces exactly on a
+/// voxel plane register as zero-thickness touches instead of randomly
+/// vanishing to f32 rounding.
+const TOUCH_EPS: f32 = 1e-4;
 use crate::sweep::triangles;
 use crate::Scene;
 
@@ -224,8 +229,14 @@ pub fn voxel_scan(
                         scratch.clear();
                         scratch.extend_from_slice(&scaled[ti as usize]);
                         for a in 0..3 {
-                            clip_half(&mut scratch, a, false, center[a] - voxel / 2.0);
-                            clip_half(&mut scratch, a, true, center[a] + voxel / 2.0);
+                            // Bounds widened by TOUCH_EPS so faces lying
+                            // exactly on a voxel plane survive as
+                            // degenerate polygons and the orientation rule
+                            // below decides them; without the widening,
+                            // f32 rounding at grid planes makes the
+                            // inclusive comparison fail randomly per side.
+                            clip_half(&mut scratch, a, false, center[a] - voxel / 2.0 - TOUCH_EPS);
+                            clip_half(&mut scratch, a, true, center[a] + voxel / 2.0 + TOUCH_EPS);
                             if scratch.is_empty() {
                                 break;
                             }

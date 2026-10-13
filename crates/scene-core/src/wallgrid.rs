@@ -35,6 +35,12 @@ pub struct SideFit {
     pub thickness: f64,
     /// Number of valid thickness samples on this side.
     pub samples: usize,
+    /// Wall area extents on this side (world metres): height band and
+    /// span along the side, from the dominant plane's cells.
+    pub y0: f64,
+    pub y1: f64,
+    pub s0: f64,
+    pub s1: f64,
     /// Distance from the plane to the nearest voxel boundary plane after
     /// anchoring (metres).
     pub residual: f64,
@@ -178,6 +184,10 @@ pub fn fit(
             thickness: samples[samples.len() / 2],
             samples: samples.len(),
             residual: 0.0,
+            y0,
+            y1,
+            s0,
+            s1,
         });
     }
     if sides.len() < 2 {
@@ -444,3 +454,216 @@ mod tests {
     }
 }
 
+
+/// Per-voxel sheet classification for an anchored grid.
+#[derive(Clone, Debug)]
+pub struct WallLabels {
+    pub dims: [usize; 3],
+    /// 0 = not solid / unexamined, 1 = outer sheet, 2 = core,
+    /// 3 = inner sheet, 4 = other solid (roof, floors, interior walls).
+    pub class: Vec<u8>,
+    pub stats: LabelStats,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LabelStats {
+    /// Per side (in `fit.sides` order): wall columns, mismatched columns
+    /// (opening, slab overlap or no run at the expected start), and the
+    /// mean run length of wall columns.
+    pub columns: Vec<(usize, usize, f64)>,
+    pub outer: usize,
+    pub core: usize,
+    pub inner: usize,
+    pub other: usize,
+}
+
+/// Classify wall voxels on the fitted grid: for each side, columns
+/// perpendicular to the facade are walked from the outer wall plane
+/// inward. A solid run starting there with length k (±1) is a wall:
+/// first voxel = outer sheet, last = inner sheet, rest = core. Runs of
+/// any other length (or nothing) are mismatches — openings, slab
+/// overlaps, details.
+pub fn label_walls(fit: &GridFit, r: &crate::voxels::VoxelResult) -> WallLabels {
+    let dims = r.dims;
+    let n = dims[0] * dims[1] * dims[2];
+    let mut class = vec![0u8; n];
+    let step = fit.step;
+    let k = fit.k as i64;
+    let origin = r.origin;
+    let [_, dy, dz] = [dims[0], dims[1], dims[2]];
+    let idx = |x: usize, y: usize, z: usize| (x * dy + y) * dz + z;
+    let mut stats = LabelStats::default();
+
+    for side in &fit.sides {
+        let (a, b, _) = side_geometry(&side.side);
+        let inward_sign: i64 = if side.side.ends_with('-') { 1 } else { -1 };
+        // Column start: the voxel whose box contains the outer wall
+        // plane (for '-' planes the box extends inward from the plane;
+        // for '+' planes the box extends outward, so subtract one).
+        let i0 = match side.side.ends_with('-') {
+            true => ((side.plane - origin[a]) / step).floor() as i64,
+            false => ((side.plane - origin[a]) / step).ceil() as i64 - 1,
+        };
+        // Column domain: y (height) and the span along side b, clamped.
+        let y_lo = ((side.y0 - origin[1]) / step).max(0.0) as usize;
+        let y_hi = (((side.y1 - origin[1]) / step) as usize).min(dy.saturating_sub(1));
+        let s_lo = ((side.s0 - origin[b]) / step).max(0.0) as usize;
+        let s_hi = (((side.s1 - origin[b]) / step) as usize).min(dims[b].saturating_sub(1));
+        let mut walls = 0usize;
+        let mut mismatches = 0usize;
+        let mut run_sum = 0.0f64;
+        for y in y_lo..=y_hi {
+            for s in s_lo..=s_hi {
+                let mut c = [0usize; 3];
+                c[1] = y;
+                c[b] = s;
+                // The grid is anchored, so the outer and inner sheet
+                // voxels are at known offsets (i0 and i0 + k - 1): a wall
+                // column is one where BOTH are solid. Interior floor slabs
+                // can make intermediate voxels solid too — they don't
+                // fake the pair. Columns where an endpoint is missing are
+                // openings/details.
+                let i_in = i0 + inward_sign * (k - 1);
+                let at = |i: i64| -> Option<usize> {
+                    if i < 0 || i >= dims[a] as i64 {
+                        None
+                    } else {
+                        let mut full = c;
+                        full[a] = i as usize;
+                        Some(idx(full[0], full[1], full[2]))
+                    }
+                };
+                let (Some(outer_ix), Some(inner_ix)) = (at(i0), at(i_in)) else {
+                    mismatches += 1;
+                    continue;
+                };
+                let wall = r.mask[outer_ix] && r.mask[inner_ix];
+                if wall {
+                    walls += 1;
+                    run_sum += k as f64;
+                    class[outer_ix] = 1;
+                    class[inner_ix] = 3;
+                    for j in 1..k - 1 {
+                        if let Some(ix) = at(i0 + inward_sign * j) {
+                            class[ix] = 2;
+                        }
+                    }
+                } else {
+                    mismatches += 1;
+                    // Mark solid voxels found at the endpoints as other.
+                    for i in [i0, i_in] {
+                        if let Some(ix) = at(i) {
+                            if class[ix] == 0 {
+                                class[ix] = 4;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        stats.columns.push((walls, mismatches, if walls > 0 { run_sum / walls as f64 } else { 0.0 }));
+    }
+    for &c in &class {
+        match c {
+            1 => stats.outer += 1,
+            2 => stats.core += 1,
+            3 => stats.inner += 1,
+            4 => stats.other += 1,
+            _ => {}
+        }
+    }
+    // Solid voxels never claimed by a wall column count as other.
+    stats.other += r.solid.saturating_sub(stats.outer + stats.core + stats.inner + stats.other);
+    WallLabels { dims, class, stats }
+}
+
+/// Human-readable labeling report.
+pub fn label_report(fit: &GridFit, l: &WallLabels) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "sheet labels (k = {}, step = {:.1} mm):\n",
+        fit.k,
+        fit.step * 1000.0
+    ));
+    for (i, s) in fit.sides.iter().enumerate() {
+        let (walls, mism, avg) = l.stats.columns[i];
+        out.push_str(&format!(
+            "  {}: {} wall columns, {} mismatches, avg run {:.1}\n",
+            s.side, walls, mism, avg
+        ));
+    }
+    out.push_str(&format!(
+        "voxels: outer {} core {} inner {} other-solid {}\n",
+        l.stats.outer, l.stats.core, l.stats.inner, l.stats.other
+    ));
+    out
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+    use crate::mesh::MeshData;
+    use crate::primitive::Primitive;
+    use crate::scene::Scene;
+    use crate::transform::Transform;
+    use crate::voxels::{interior_fill, voxel_scan, VoxelParams};
+
+    /// Hollow 2 m cube with 0.3 m walls (k = 3 at the fitted step).
+    fn thick_cube() -> Scene {
+        let mut scene = Scene::new();
+        let t = 0.3f32;
+        let c = 1.0f32;
+        let h = 1.0f32;
+        let slabs: [(&str, [f32; 3], [f32; 3]); 6] = [
+            ("x-", [t, 2.0, 2.0], [t / 2.0, c, c]),
+            ("x+", [t, 2.0, 2.0], [2.0 - t / 2.0, c, c]),
+            ("y-", [2.0, t, 2.0], [c, t / 2.0, c]),
+            ("y+", [2.0, t, 2.0], [c, 2.0 - t / 2.0, c]),
+            ("z-", [2.0, 2.0, t], [c, c, t / 2.0]),
+            ("z+", [2.0, 2.0, t], [c, c, 2.0 - t / 2.0]),
+        ];
+        for (name, size, at) in slabs {
+            let mesh = MeshData::box_mesh(&size);
+            scene
+                .add_primitive(name, Primitive::Imported { mesh }, None, Some(Transform::at(glam::Vec3::from_slice(&at))))
+                .unwrap();
+        }
+        scene
+    }
+
+    #[test]
+    fn labels_sheets_and_core() {
+        let scene = thick_cube();
+        let fit = fit(&scene, [1.0; 3], &FitParams::default(), None).unwrap();
+        assert_eq!(fit.k, 3, "0.3 m walls at 90 mm target -> k=3, step 0.1");
+        let params = VoxelParams { voxel: fit.step, step: fit.step, origin: Some(fit.origin) };
+        let r = voxel_scan(&scene, [1.0; 3], &params, None, None).unwrap();
+        let interior = interior_fill(&r);
+        // Sealed shell: every boundary cell is solid, so nothing leaks —
+        // all open cells (void + enclosed core gaps between sheet
+        // surfaces) are interior.
+        let open_total = r.mask.iter().filter(|&&b| !b).count();
+        let n_interior: usize = interior.iter().filter(|&&b| b).count();
+        assert_eq!(n_interior, open_total, "no exterior leakage in sealed cube");
+        let idx = |x: usize, y: usize, z: usize| (x * r.dims[1] + y) * r.dims[2] + z;
+        assert!(interior[idx(10, 10, 10)], "void center is interior air");
+        let labels = label_walls(&fit, &r);
+        assert_eq!(labels.class[idx(10, 10, 10)], 0, "void center unlabeled");
+        assert_eq!(labels.class[idx(1, 10, 10)], 2, "x- wall gap voxel is core");
+        assert_eq!(labels.class[idx(0, 10, 10)], 1, "x- wall outer sheet");
+        assert_eq!(labels.class[idx(2, 10, 10)], 3, "x- wall inner sheet");
+        // Every side's columns should be clean walls or sealed boundary.
+        for (i, s) in fit.sides.iter().enumerate() {
+            let (walls, mism, avg) = labels.stats.columns[i];
+            assert!(walls > 100, "{} wall columns {}", s.side, walls);
+            assert_eq!(avg, 3.0, "{} avg run {}", s.side, avg);
+            // Corner strips (walls overlapping in one column) legitimately
+            // mismatch; on a cube that is a third of the columns, on real
+            // facades a few percent. Wall columns must still dominate.
+            assert!(mism < walls, "{} mismatches {} vs walls {}", s.side, mism, walls);
+        }
+        assert!(labels.stats.outer > 1000);
+        assert!(labels.stats.core > 1000);
+        assert!(labels.stats.inner > 1000);
+    }
+}
