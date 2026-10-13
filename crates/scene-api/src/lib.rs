@@ -1021,6 +1021,7 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
     match req.mode.as_str() {
         "voxels" => {
             let params = scene_core::voxels::VoxelParams {
+                origin: None,
                 voxel: req.voxel.unwrap_or(0.5),
                 step: req.step.unwrap_or_else(|| req.voxel.unwrap_or(0.5)),
             };
@@ -1108,7 +1109,7 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                     .clone()
             } else {
                 set_progress("scanning voxels");
-                let params = scene_core::voxels::VoxelParams { voxel: vox, step };
+                let params = scene_core::voxels::VoxelParams { voxel: vox, step, origin: None };
                 let r = scene_core::voxels::voxel_scan(
                     &scene,
                     scale,

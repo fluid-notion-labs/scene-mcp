@@ -165,7 +165,15 @@ from serde+`schemars` param types), plus the tree as a resource:
   (wall-anchored grid: dominant plane per side, per-side wall thickness
   via inward axis-ray crossings, voxel edge = thickness/k, origin
   shifted so outer planes sit on voxel boundaries; `scene-core::wallgrid`;
-  the fit is stored in session state for `voxel_scan align`)
+  the fit is stored in session state for `voxel_scan align`),
+  `voxel_scan(path, footprint?, voxel?, step?, animate?, align?, debug?)`
+  (exhaustive occupancy sweep, exact triangle-voxel clipping, rayon
+  parallel columns, CSR bucket index; `align: true` uses the stored fit
+  as grid anchor and adds an interior-air flood fill; a voxel counts as
+  solid only for overlaps with thickness on all three axes — a face
+  exactly on a voxel plane is solid only when its outward normal points
+  away from the voxel center, which keeps anchored wall reads at exactly
+  k voxels; `scene-core::voxels`)
   and the `scene://tree` resource
 - **Authoring** — `create_group(name, parent?)`,
   `add_primitive(kind, dimensions, name, parent?, position?)`,

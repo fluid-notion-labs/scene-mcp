@@ -266,6 +266,10 @@ pub struct VoxelScanParams {
     /// Stream partial results while the sweep runs (printer animation).
     /// Default off: post once with the final set.
     pub animate: Option<bool>,
+    /// Use the stored wall-grid fit (fit_wall_grid, same footprint scale):
+    /// voxel edge = fitted step, grid anchored to the outer wall planes,
+    /// plus interior-air flood fill in the report. Overrides voxel/step.
+    pub align: Option<bool>,
     /// Include per-layer solid counts in the report.
     pub debug: Option<bool>,
 }
@@ -1147,9 +1151,25 @@ impl SceneServer {
             }
             None => [1.0; 3],
         };
-        let params = scene_core::voxels::VoxelParams {
-            voxel: p.voxel.unwrap_or(0.5),
-            step: p.step.unwrap_or_else(|| p.voxel.unwrap_or(0.5)),
+        let params = if p.align.unwrap_or(false) {
+            let fit = self
+                .state
+                .lock()
+                .unwrap()
+                .fit
+                .clone()
+                .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, "no wall-grid fit: run fit_wall_grid first (same footprint scale)"))?;
+            scene_core::voxels::VoxelParams {
+                voxel: fit.step,
+                step: fit.step,
+                origin: Some(fit.origin),
+            }
+        } else {
+            scene_core::voxels::VoxelParams {
+                voxel: p.voxel.unwrap_or(0.5),
+                step: p.step.unwrap_or_else(|| p.voxel.unwrap_or(0.5)),
+                origin: None,
+            }
         };
         let base = crate::http::api_base();
         let animate = p.animate.unwrap_or(false);
@@ -1204,6 +1224,11 @@ impl SceneServer {
         };
         let result = scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), Some(&cancel_flag))
             .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("voxel scan failed: {e}")))?;
+        // Interior air classification for anchored scans.
+        let mut result = result;
+        if p.align.unwrap_or(false) {
+            result.interior = scene_core::voxels::interior_fill(&result);
+        }
         // Final post with the complete solid set.
         if let Some(base) = &base {
             let body = serde_json::to_vec(&solid_boxes).unwrap_or_default();

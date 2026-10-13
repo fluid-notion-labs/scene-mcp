@@ -29,11 +29,16 @@ pub struct VoxelParams {
     pub voxel: f64,
     /// Spacing between voxel centers (metres, <= voxel means overlap).
     pub step: f64,
+    /// Optional grid corner in the scaled frame (metres). When set, voxel
+    /// centers land at `origin + (i + 0.5) * step` regardless of the mesh
+    /// bbox — this is how a `wallgrid::GridFit` anchors the grid to the
+    /// walls. Default: mesh bbox corner.
+    pub origin: Option<[f64; 3]>,
 }
 
 impl Default for VoxelParams {
     fn default() -> Self {
-        VoxelParams { voxel: 0.5, step: 0.5 }
+        VoxelParams { voxel: 0.5, step: 0.5, origin: None }
     }
 }
 
@@ -53,6 +58,11 @@ pub struct VoxelResult {
     pub bbox: ([f64; 3], [f64; 3]),
     /// Occupancy mask, index = (x * dims[1] + y) * dims[2] + z.
     pub mask: Vec<bool>,
+    /// Open voxels NOT connected to the outside (enclosed air: rooms,
+    /// roof void). Index like `mask`. Empty unless interior fill ran.
+    pub interior: Vec<bool>,
+    /// Grid corner in the scaled frame (bbox min, or the anchor origin).
+    pub origin: [f64; 3],
     /// Spacing between voxel centres in the scaled frame.
     pub step: f64,
 }
@@ -118,11 +128,17 @@ pub fn voxel_scan(
         boxes.push((bmin, bmax));
     }
 
-    // Voxel centers: first center half a voxel in from the bbox corner,
-    // then every `step`. Last center may stick out slightly if step < voxel.
+    // Voxel centers: first center half a voxel in from the grid corner
+    // (bbox min, or the caller's anchor origin), then every `step`. The
+    // grid extends far enough to cover the mesh bbox.
+    if let Some(o) = p.origin {
+        for a in 0..3 {
+            mins[a] = o[a] as f32;
+        }
+    }
     let mut dims = [0usize; 3];
     for a in 0..3 {
-        dims[a] = (((maxs[a] - mins[a]) / step).floor() as usize + 1).max(1);
+        dims[a] = (((maxs[a] - mins[a]) / step).ceil() as usize).max(1);
     }
 
     // Bucket triangles by voxel index range covered by their AABB
@@ -214,9 +230,51 @@ pub fn voxel_scan(
                                 break;
                             }
                         }
+                        // A voxel merely TOUCHED by a coplanar face has a
+                        // zero-thickness overlap — no material inside the
+                        // voxel, so it stays open. Required for anchored
+                        // grids: wall faces sit exactly on voxel planes.
                         if !scratch.is_empty() {
-                            hit = true;
-                            break;
+                            // Zero-thickness overlaps (a face exactly on a
+                            // voxel boundary plane) need orientation: the
+                            // voxel holds material iff the face's outward
+                            // normal points AWAY from the voxel center.
+                            // This is what makes anchored grids read walls
+                            // as exactly k voxels regardless of float
+                            // rounding at the grid planes.
+                            let (mut los, mut his) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                            for p in &scratch {
+                                for a in 0..3 {
+                                    los[a] = los[a].min(p[a]);
+                                    his[a] = his[a].max(p[a]);
+                                }
+                            }
+                            let degenerate: Vec<usize> =
+                                (0..3).filter(|&a| his[a] - los[a] <= 1e-5).collect();
+                            let solid = match degenerate.len() {
+                                0 => true,
+                                1 => {
+                                    let a = degenerate[0];
+                                    let c = los[a];
+                                    // Newell normal of the clipped polygon
+                                    // (clipping preserves the plane).
+                                    let mut n = [0.0f64; 3];
+                                    let m = scratch.len();
+                                    for i in 0..m {
+                                        let p = scratch[i];
+                                        let q = scratch[(i + 1) % m];
+                                        n[0] += (p[1] - q[1]) as f64 * (p[2] + q[2]) as f64;
+                                        n[1] += (p[2] - q[2]) as f64 * (p[0] + q[0]) as f64;
+                                        n[2] += (p[0] - q[0]) as f64 * (p[1] + q[1]) as f64;
+                                    }
+                                    n[a] * ((center[a] - c) as f64) < 0.0
+                                }
+                                _ => false,
+                            };
+                            if solid {
+                                hit = true;
+                                break;
+                            }
                         }
                     }
                     col[z] = hit;
@@ -250,13 +308,69 @@ pub fn voxel_scan(
 
     let mins_f = [mins[0] as f64, mins[1] as f64, mins[2] as f64];
     let maxs_f = [maxs[0] as f64, maxs[1] as f64, maxs[2] as f64];
-    Ok(VoxelResult { dims, solid, tested, bbox: (mins_f, maxs_f), mask, step: step as f64 })
+    Ok(VoxelResult {
+        dims,
+        solid,
+        tested,
+        bbox: (mins_f, maxs_f),
+        mask,
+        interior: Vec::new(),
+        origin: mins_f,
+        step: step as f64,
+    })
+}
+
+/// Flood-fill interior air: every open voxel reachable from the grid's
+/// outer shell is exterior; open voxels never reached are enclosed air
+/// (rooms, roof void). Returns the interior mask (empty if the grid has
+/// no open voxels).
+pub fn interior_fill(r: &VoxelResult) -> Vec<bool> {
+    let [dx, dy, dz] = [r.dims[0], r.dims[1], r.dims[2]];
+    let n = dx * dy * dz;
+    let mut exterior = vec![false; n];
+    let idx = |x: usize, y: usize, z: usize| (x * dy + y) * dz + z;
+    let mut queue: Vec<usize> = Vec::new();
+    // Seed: open voxels on the six boundary faces.
+    for x in 0..dx {
+        for y in 0..dy {
+            for z in 0..dz {
+                let on_shell = x == 0 || x == dx - 1 || y == 0 || y == dy - 1 || z == 0 || z == dz - 1;
+                if on_shell && !r.mask[idx(x, y, z)] {
+                    let i = idx(x, y, z);
+                    exterior[i] = true;
+                    queue.push(i);
+                }
+            }
+        }
+    }
+    let mut head = 0usize;
+    while head < queue.len() {
+        let i = queue[head];
+        head += 1;
+        let z = i % dz;
+        let y = (i / dz) % dy;
+        let x = i / (dz * dy);
+        let mut push = |nx: usize, ny: usize, nz: usize| {
+            let j = idx(nx, ny, nz);
+            if !exterior[j] && !r.mask[j] {
+                exterior[j] = true;
+                queue.push(j);
+            }
+        };
+        if x > 0 { push(x - 1, y, z); }
+        if x + 1 < dx { push(x + 1, y, z); }
+        if y > 0 { push(x, y - 1, z); }
+        if y + 1 < dy { push(x, y + 1, z); }
+        if z > 0 { push(x, y, z - 1); }
+        if z + 1 < dz { push(x, y, z + 1); }
+    }
+    (0..n).map(|i| !r.mask[i] && !exterior[i]).collect()
 }
 
 /// Human-readable voxel scan report.
 pub fn report(r: &VoxelResult) -> String {
     let total = r.dims[0] * r.dims[1] * r.dims[2];
-    format!(
+    let mut s = format!(
         "voxel scan: dims {} x {} x {} = {} voxels, {} solid ({:.1}%)\nbbox min {:?} max {:?}\n",
         r.dims[0],
         r.dims[1],
@@ -266,5 +380,81 @@ pub fn report(r: &VoxelResult) -> String {
         100.0 * r.solid as f64 / total.max(1) as f64,
         r.bbox.0,
         r.bbox.1
-    )
+    );
+    if !r.interior.is_empty() {
+        let interior = r.interior.iter().filter(|&&b| b).count();
+        s.push_str(&format!("interior air: {interior} voxels\n"));
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::MeshData;
+    use crate::primitive::Primitive;
+    use crate::scene::Scene;
+    use crate::transform::Transform;
+
+    /// Hollow 2 m cube: six 0.1 m slabs, sealed. Interior air is
+    /// 1.8 m^3 of enclosed space.
+    fn hollow_cube() -> Scene {
+        let mut scene = Scene::new();
+        let t = 0.1f32;
+        let c = 1.0f32;
+        let h = 1.0f32; // half of 2 m
+        let slabs: [(&str, [f32; 3], [f32; 3]); 6] = [
+            ("x-", [t, 2.0, 2.0], [t / 2.0, c, c]),
+            ("x+", [t, 2.0, 2.0], [2.0 - t / 2.0, c, c]),
+            ("y-", [2.0, t, 2.0], [c, t / 2.0, c]),
+            ("y+", [2.0, t, 2.0], [c, 2.0 - t / 2.0, c]),
+            ("z-", [2.0, 2.0, t], [c, c, t / 2.0]),
+            ("z+", [2.0, 2.0, t], [c, c, 2.0 - t / 2.0]),
+        ];
+        for (name, size, at) in slabs {
+            let mesh = MeshData::box_mesh(&size);
+            scene
+                .add_primitive(
+                    name,
+                    Primitive::Imported { mesh },
+                    None,
+                    Some(Transform::at(glam::Vec3::from_slice(&at))),
+                )
+                .unwrap();
+        }
+        scene
+    }
+
+    #[test]
+    fn anchored_scan_and_interior_fill() {
+        let scene = hollow_cube();
+        // Step 0.05: each 0.1 m wall is exactly 2 voxels thick, and the
+        // bbox corner coincides with the shell outer planes.
+        let params = VoxelParams { voxel: 0.05, step: 0.05, origin: Some([0.0; 3]) };
+        let r = voxel_scan(&scene, [1.0; 3], &params, None, None).unwrap();
+        assert_eq!(r.dims, [40, 40, 40]);
+        // Grid origin anchored at 0, not the mesh corner.
+        assert_eq!(r.origin, [0.0; 3]);
+        // Interior: 36^3 open voxels enclosed by the shell.
+        let interior = interior_fill(&r);
+        let idx3 = |x: usize, y: usize, z: usize| (x * r.dims[1] + y) * r.dims[2] + z;
+        let runrow: Vec<usize> = (0..40).map(|x| r.mask[idx3(x,20,20)] as usize).collect();
+        eprintln!("DEBUG run={:?} solid={}", runrow, r.solid);
+        let mut opencells = vec![];
+        for x in 0..40 { for y in 0..40 { for z in 0..40 {
+            let shell = x==0||x==39||y==0||y==39||z==0||z==39;
+            if shell && !r.mask[idx3(x,y,z)] && opencells.len() < 10 { opencells.push((x,y,z)); }
+        }}}
+        eprintln!("DEBUG open shell cells (first 10): {:?}", opencells);
+        let n: usize = interior.iter().filter(|&&b| b).count();
+        assert_eq!(n, 36 * 36 * 36, "sealed cube: all enclosed air is interior");
+        // Wall cross-section: a column through the x- wall has a solid
+        // run of exactly 2 (k), open on both sides.
+        let idx = |x: usize, y: usize, z: usize| (x * r.dims[1] + y) * r.dims[2] + z;
+        let y = 20;
+        let z = 20;
+        let run: Vec<bool> = (0..40).map(|x| r.mask[idx(x, y, z)]).collect();
+        assert!(run[0] && run[1] && !run[2], "x- wall = 2-voxel solid run");
+        assert!(!run[37] && run[38] && run[39], "x+ wall = 2-voxel solid run");
+    }
 }
