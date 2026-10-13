@@ -140,7 +140,6 @@
 <body>
 <div id="bar">
   <button id="btn-overview" title="Overview: projects, display settings, photos, videos">☰</button>
-  <button id="btn-edit" title="Edit mode: tombstone projects" style="color:#aaa">✎ Edit</button>
   <label class="file">Open Model <input id="file" type="file" accept=".glb" hidden></label>
   <label class="file" title="Upload photos & videos for reconstruction (SfM)">SFM <input id="sfm" type="file" accept="image/*,video/*" multiple hidden></label>
   <button id="btn-cams" title="Photo camera poses (coming later)" disabled>📐 Cameras</button>
@@ -155,7 +154,7 @@
 <div id="overview">
   <div id="overview-body">
     <div class="acc" id="ov-projects" style="border-top:none">
-      <div class="panel-header acc-header" id="acc-projects-header"><h3>Projects</h3><span class="caret" id="acc-projects-caret">▾</span></div>
+      <div class="panel-header acc-header" id="acc-projects-header"><h3>Projects</h3><span><button class="clear" id="btn-edit" title="Edit mode: tombstone projects">✎ Edit</button><span class="caret" id="acc-projects-caret">▾</span></span></div>
       <div class="acc-body" id="acc-projects-body"><div id="projects-list">loading…</div></div>
     </div>
     <div class="acc" id="ov-settings">
