@@ -16,6 +16,8 @@ use bevy::app::AppExit;
 use bevy_egui::EguiPlugin;
 
 pub mod api;
+pub mod scene;
+pub mod state;
 
 use api::ApiEvents;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
@@ -125,8 +127,13 @@ fn main() {
         .insert_resource(ScenePath(path))
         .insert_resource(api::spawn(&api_base))
         .insert_resource(ApiEvents::default())
+        .insert_resource(state::App::default())
+        .add_message::<scene::LoadModel>()
         .add_plugins(EguiPlugin::default())
-        .add_systems(Startup, setup)
+        .add_systems(
+            Startup,
+            (state::load_persist, scene::setup_scene, setup, state::initial_fetch).chain(),
+        )
         .add_systems(
             Update,
             (
@@ -134,27 +141,15 @@ fn main() {
                 screenshot_on_f12,
                 auto_screenshot,
                 api::poll_api,
-                log_api_events,
+                state::process_api_events,
+                state::save_persist,
+                state::tick_toasts,
+                scene::handle_load_model,
+                scene::await_scene,
             ),
         )
         .add_systems(bevy_egui::EguiPrimaryContextPass, hello_egui)
         .run();
-}
-
-/// Temporary consumer of API events (replaced by the state module next);
-/// keeps the console visible while wiring the client.
-fn log_api_events(mut events: ResMut<ApiEvents>) {
-    while let Some(ev) = events.0.pop_front() {
-        match ev {
-            api::ApiEvent::Error(m) => eprintln!("[api] error: {m}"),
-            api::ApiEvent::Toast(m) => eprintln!("[api] toast: {m}"),
-            api::ApiEvent::ServerUp(up) => {
-                eprintln!("[api] server {}", if up { "reachable" } else { "unreachable" })
-            }
-            api::ApiEvent::Sse(kind) => eprintln!("[api] sse {kind:?}"),
-            _ => {}
-        }
-    }
 }
 
 /// Minimal smoke test for the egui/GL stack; replaced by the real UI in
@@ -176,11 +171,11 @@ struct ScenePath(String);
 
 /// Marker for the orbit-controlled camera.
 #[derive(Component)]
-struct OrbitCamera {
-    target: Vec3,
-    distance: f32,
-    yaw: f32,
-    pitch: f32,
+pub struct OrbitCamera {
+    pub target: Vec3,
+    pub distance: f32,
+    pub yaw: f32,
+    pub pitch: f32,
 }
 
 fn setup(
