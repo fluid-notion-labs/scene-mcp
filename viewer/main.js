@@ -25,10 +25,9 @@ const logLevel = (() => {
 // log() to avoid a feedback loop).
 const apiBase = () =>
   document.getElementById("api-url").value.trim().replace(/\/+$/, "");
-// Everything talks to scene-api: the API-base field if set, else the
-// origin this page was served from (scene-api serves the viewer itself,
-// so blank means "this server").
-const baseUrl = () => apiBase() || location.origin;
+// Everything talks to scene-api: the origin this page was served from
+// (scene-api serves the viewer itself).
+const baseUrl = () => location.origin;
 const logQueue = [];
 let logTimer = null;
 function log(level, msg, ...rest) {
@@ -307,8 +306,6 @@ log("info", `viewer ${VERSION} started (log level ${logLevel})`);
 
 const statusEl = document.getElementById("status");
 const infoEl = document.getElementById("info");
-const apiUrl = document.getElementById("api-url");
-const btnRefresh = document.getElementById("btn-refresh");
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true });
 renderer.setSize(innerWidth, innerHeight);
@@ -772,21 +769,7 @@ const photoCamRoot = new THREE.Group();
 scene.add(photoCamRoot);
 const photoCamObjects = new Map(); // photo id -> { cam, sig }
 let showPhotoCams = localStorage.getItem("viewer_photo_cams") !== "0";
-
-const btnCams = document.getElementById("btn-cams");
-function updateCamsButton() {
-  btnCams.textContent = showPhotoCams ? "📐 Cameras ✓" : "📐 Cameras";
-  btnCams.style.background = showPhotoCams ? "#2b4a37" : "";
-}
-btnCams.onclick = () => {
-  showPhotoCams = !showPhotoCams;
-  localStorage.setItem("viewer_photo_cams", showPhotoCams ? "1" : "0");
-  photoCamRoot.visible = showPhotoCams;
-  updateCamsButton();
-  log("info", `photo cameras ${showPhotoCams ? "shown" : "hidden"}`);
-};
 photoCamRoot.visible = showPhotoCams;
-updateCamsButton();
 
 // --- spatial feature overlays (extras.part.features) ----------------------
 // Semantic plane regions on parts (feature #21): a rectangle in the node's
@@ -1244,7 +1227,6 @@ function connectLive() {
 // Live by default: connect on startup (scene-api must be running; the
 // auto-reconnect handles it coming up later). Open Model and Projects
 // remain available for offline viewing.
-btnRefresh.style.display = "";
 connectLive();
 refreshPhotoCams();
 // Restore the last project/model the user was viewing; fall back to the
@@ -1264,8 +1246,6 @@ refreshPhotoCams();
     fetchGlb(liveUrl(), "live scene");
   }
 })();
-
-btnRefresh.onclick = () => fetchGlb(liveUrl(), "live scene");
 
 const dropEl = document.getElementById("drop");
 addEventListener("dragover", (e) => { e.preventDefault(); dropEl.style.display = "flex"; });

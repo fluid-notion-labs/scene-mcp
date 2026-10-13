@@ -22,10 +22,6 @@
     border-radius: 6px; padding: 5px 10px; cursor: pointer;
   }
   button:hover, label.file:hover { background: #3a414a; }
-  #api-url {
-    background: #22262b; color: #ddd; border: 1px solid #444;
-    border-radius: 6px; padding: 5px 8px; width: 190px;
-  }
   #info {
     position: fixed; bottom: 8px; left: 8px; z-index: 10;
     background: rgba(20, 23, 26, .85); border: 1px solid #333;
@@ -142,10 +138,7 @@
   <button id="btn-overview" title="Overview: projects, display settings, photos, videos">☰</button>
   <label class="file">Open Model <input id="file" type="file" accept=".glb" hidden></label>
   <label class="file" title="Upload photos & videos for reconstruction (SfM)">SFM <input id="sfm" type="file" accept="image/*,video/*" multiple hidden></label>
-  <button id="btn-cams" title="Photo camera poses (coming later)" disabled>📐 Cameras</button>
   <button id="btn-features" title="Spatial feature overlays (fix/attach/bear/support/seal/align/service planes)">📋 Features</button>
-  <button id="btn-refresh" title="Re-fetch from API server" style="display:none">↻</button>
-  <input id="api-url" value="" placeholder="api base (blank = this server)" title="scene-api base URL — blank when served by scene-api itself">
   <span style="color:#666">drag &amp; drop a .glb anywhere</span>
 </div>
 <div id="status"></div>
