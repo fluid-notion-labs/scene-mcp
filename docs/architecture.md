@@ -160,7 +160,12 @@ from serde+`schemars` param types), plus the tree as a resource:
   `scan_walls(path, footprint?, step?, hstep?, hlo?, hhi?, margin?)`
   (bbox-interior wall-plane search: probe cells inward from each side
   face, first-hit per cell, dominant distance clusters = wall planes;
-  `scene-core::scan`, shared with the `scene-gen walls` CLI)
+  `scene-core::scan`, shared with the `scene-gen walls` CLI),
+  `fit_wall_grid(path, footprint?, target_step?, visualize?)`
+  (wall-anchored grid: dominant plane per side, per-side wall thickness
+  via inward axis-ray crossings, voxel edge = thickness/k, origin
+  shifted so outer planes sit on voxel boundaries; `scene-core::wallgrid`;
+  the fit is stored in session state for `voxel_scan align`)
   and the `scene://tree` resource
 - **Authoring** — `create_group(name, parent?)`,
   `add_primitive(kind, dimensions, name, parent?, position?)`,

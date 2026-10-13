@@ -17,6 +17,7 @@ pub mod scene;
 pub mod sweep;
 pub mod transform;
 pub mod voxels;
+pub mod wallgrid;
 
 pub use arena::{Node, NodeArena, NodeId, ROOT};
 pub use error::SceneError;

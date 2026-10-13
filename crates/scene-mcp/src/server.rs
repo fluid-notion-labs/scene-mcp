@@ -272,6 +272,17 @@ pub struct VoxelScanParams {
 
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct FitWallGridParams {
+    pub path: String,
+    /// Scale to real dimensions, e.g. "10x12" (width x depth, metres).
+    pub footprint: Option<String>,
+    /// Desired voxel edge in metres (default 0.09); k adapts.
+    pub target_step: Option<f64>,
+    /// Draw the fitted wall planes in the viewer.
+    pub visualize: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DetectObjectsParams {
     pub image: String,
     /// Phrases to locate, e.g. ["the building", "bicycle"].
@@ -317,6 +328,9 @@ pub struct SceneServer {
 struct SessionState {
     scene: Scene,
     path: Option<PathBuf>,
+    /// Last successful `fit_wall_grid` result, consumed by `voxel_scan
+    /// align: true`.
+    fit: Option<scene_core::wallgrid::GridFit>,
 }
 
 fn err(e: SceneError) -> McpError {
@@ -351,6 +365,7 @@ impl SceneServer {
             state: std::sync::Arc::new(Mutex::new(SessionState {
                 scene: Scene::new(),
                 path: None,
+                fit: None,
             })),
         }
     }
@@ -1039,6 +1054,72 @@ impl SceneServer {
             scene_core::scan::report(&scans, &params, 0.25)
         );
         Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
+    }
+
+    #[tool(description = "Fit a wall-anchored voxel grid to a GLB building model. Finds the dominant outer wall plane per side (like scan_walls), measures the wall slab thickness per side with fine inward rays, and derives a grid whose voxel edge is thickness/k (k chosen near a 90 mm target), with the origin shifted so the outer wall planes land on voxel boundary planes. Stores the fit for voxel_scan align:true and reports thickness (mm), k, step, per-side medians and plane residuals. Use footprint \"10x12\" to scale to real dimensions.")]
+    fn fit_wall_grid(
+        &self,
+        Parameters(p): Parameters<FitWallGridParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let tris = scene_core::sweep::triangles(&scene)
+                    .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let fp = scene_core::wallgrid::FitParams {
+            target_step: p.target_step.unwrap_or(0.09),
+            ..Default::default()
+        };
+        let fit = scene_core::wallgrid::fit(&scene, scale, &fp, None)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("fit failed: {e}")))?;
+        self.state.lock().unwrap().fit = Some(fit.clone());
+        // Visualization: full-height thin slabs on the fitted outer wall
+        // planes, one color per side, divided by scale like scan_walls.
+        if p.visualize.unwrap_or(false) {
+            if let Some(base) = crate::http::api_base() {
+                let tris = scene_core::sweep::triangles(&scene)
+                    .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let colors = ["#ff6b6b", "#4d8dff", "#46d17a", "#35d6e0"];
+                let mut list = Vec::new();
+                for (i, s) in fit.sides.iter().enumerate() {
+                    let (a, b, _) = {
+                        let axis = match s.side.as_bytes()[0] {
+                            b'x' => 0usize,
+                            _ => 2usize,
+                        };
+                        (axis, if axis == 0 { 2 } else { 0 }, s.side.as_bytes()[1] as char)
+                    };
+                    let mut center = [0.0f64; 3];
+                    let mut size = [0.0f64; 3];
+                    center[a] = s.plane / scale[a];
+                    size[a] = 0.06;
+                    center[b] = (mins[b] / scale[b] + maxs[b] / scale[b]) / 2.0;
+                    size[b] = (maxs[b] - mins[b]) / scale[b];
+                    center[1] = (mins[1] / scale[1] + maxs[1] / scale[1]) / 2.0;
+                    size[1] = (maxs[1] - mins[1]) / scale[1];
+                    list.push(json!({
+                        "id": format!("fit-{}", s.side), "color": colors[i % 4],
+                        "center": center, "size": size,
+                    }));
+                }
+                let body = serde_json::to_vec(&list).unwrap_or_default();
+                let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+            }
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(scene_core::wallgrid::report(&fit))]))
     }
 
     #[tool(description = "Exhaustive voxel occupancy scan of a GLB mesh's bounding box. Sweeps a grid of voxels through the whole bbox (layers bottom-up, like a printer), classifying each as solid (intersects the mesh, exact triangle-voxel clipping) or open. Visualizes in the viewer: solid voxels appear as yellow wireframe boxes as the sweep progresses. Use footprint \"10x12\" to scale to real dimensions.")]
