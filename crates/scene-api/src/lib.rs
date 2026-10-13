@@ -70,6 +70,8 @@ pub struct ScanState {
     pub progress: Mutex<String>,
     /// Voxel grid cache for layout mode.
     last_voxels: Mutex<Option<CachedVoxels>>,
+    /// Stored wall-grid fit ("fit" mode); "sheets" scans with it.
+    fit: Mutex<Option<scene_core::wallgrid::GridFit>>,
 }
 
 impl Default for ScanState {
@@ -81,6 +83,7 @@ impl Default for ScanState {
             mode: Mutex::new(String::new()),
             progress: Mutex::new(String::new()),
             last_voxels: Mutex::new(None),
+            fit: Mutex::new(None),
         }
     }
 }
@@ -875,6 +878,9 @@ struct ScanRequest {
     roof_h: Option<f64>,
     /// Minimum wall segment length in metres (layout mode, default 1.0).
     min_len: Option<f64>,
+    /// Desired wall-grid voxel edge in metres (fit/sheets mode, default
+    /// 0.09; k adapts to the measured wall thickness).
+    target_step: Option<f64>,
 }
 
 async fn scan_status(State(state): State<AppState>) -> Response {
@@ -934,8 +940,13 @@ async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
         Ok(req) => req,
         Err(e) => return bad_request(e),
     };
-    if req.mode != "voxels" && req.mode != "walls" && req.mode != "layout" {
-        return bad_request("mode must be \"voxels\", \"walls\" or \"layout\"");
+    if req.mode != "voxels"
+        && req.mode != "walls"
+        && req.mode != "layout"
+        && req.mode != "fit"
+        && req.mode != "sheets"
+    {
+        return bad_request("mode must be \"voxels\", \"walls\", \"layout\", \"fit\" or \"sheets\"");
     }
     if req.mode == "layout" {
         let algo = req.algo.as_deref().unwrap_or("planslice");
@@ -1077,6 +1088,118 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                 "{} voxels, {} solid",
                 result.tested, result.solid
             ))
+        }
+        "fit" => {
+            set_progress("fitting wall grid");
+            let fp = scene_core::wallgrid::FitParams {
+                target_step: req.target_step.unwrap_or(0.09),
+                ..Default::default()
+            };
+            let fit = scene_core::wallgrid::fit(&scene, scale, &fp, Some(&state.scan.cancel))?;
+            // Visualize: full-height thin slabs on the fitted outer wall
+            // planes, one color per side, divided by scale like the MCP
+            // tool does (the viewer shows the raw unscaled GLB).
+            {
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let colors = ["#ff6b6b", "#4d8dff", "#46d17a", "#35d6e0"];
+                let mut list: Vec<Annotation> = Vec::new();
+                for (i, s) in fit.sides.iter().enumerate() {
+                    let (a, b) = {
+                        let axis = if s.side.starts_with('x') { 0usize } else { 2usize };
+                        (axis, if axis == 0 { 2 } else { 0 })
+                    };
+                    let div = |v: f64, sc: f64| (v / sc) as f32;
+                    let mut center = [0.0f32; 3];
+                    let mut size = [0.0f32; 3];
+                    center[a] = div(s.plane, scale[a]);
+                    size[a] = 0.06;
+                    center[b] = div((mins[b] + maxs[b]) / 2.0, scale[b]);
+                    size[b] = div(maxs[b] - mins[b], scale[b]);
+                    center[1] = div((mins[1] + maxs[1]) / 2.0, scale[1]);
+                    size[1] = div(maxs[1] - mins[1], scale[1]);
+                    list.push(Annotation {
+                        id: format!("fit-{}", s.side),
+                        center,
+                        size,
+                        color: Some(colors[i % 4].into()),
+                        label: None,
+                    });
+                }
+                publish(&list);
+            }
+            *state.scan.fit.lock().expect("scan fit") = Some(fit.clone());
+            set_progress("fitted");
+            Ok(scene_core::wallgrid::report(&fit))
+        }
+        "sheets" => {
+            // Use the stored fit; run one automatically if missing.
+            let fit = state.scan.fit.lock().expect("scan fit").clone();
+            let fit = match fit {
+                Some(f) => f,
+                None => {
+                    set_progress("fitting wall grid (none stored)");
+                    let fp = scene_core::wallgrid::FitParams {
+                        target_step: req.target_step.unwrap_or(0.09),
+                        ..Default::default()
+                    };
+                    let f = scene_core::wallgrid::fit(&scene, scale, &fp, Some(&state.scan.cancel))?;
+                    *state.scan.fit.lock().expect("scan fit") = Some(f.clone());
+                    f
+                }
+            };
+            set_progress("scanning at fitted step");
+            let params = scene_core::voxels::VoxelParams {
+                voxel: fit.step,
+                step: fit.step,
+                origin: Some(fit.origin),
+            };
+            let result = scene_core::voxels::voxel_scan(
+                &scene,
+                scale,
+                &params,
+                None,
+                Some(&state.scan.cancel),
+            )?;
+            set_progress("labeling sheets");
+            let labels = scene_core::wallgrid::label_walls(&fit, &result);
+            // Publish every classified voxel as a colored box.
+            let colors: [(u8, &str); 4] =
+                [(1, "#46d17a"), (2, "#b5892f"), (3, "#4d8dff"), (4, "#888888")];
+            let [dx, dy, dz] = labels.dims;
+            let origin = result.origin;
+            let step = result.step;
+            let div = |v: f64, sc: f64| (v / sc) as f32;
+            let mut all: Vec<Annotation> = Vec::new();
+            for xi in 0..dx {
+                for yi in 0..dy {
+                    for zi in 0..dz {
+                        let c = labels.class[(xi * dy + yi) * dz + zi];
+                        if c == 0 {
+                            continue;
+                        }
+                        let color = colors.iter().find(|(cc, _)| *cc == c).map(|(_, h)| *h).unwrap_or("#888888");
+                        all.push(Annotation {
+                            id: format!("sheet-{xi}-{yi}-{zi}"),
+                            center: [
+                                div(origin[0] + (xi as f64 + 0.5) * step, scale[0]),
+                                div(origin[1] + (yi as f64 + 0.5) * step, scale[1]),
+                                div(origin[2] + (zi as f64 + 0.5) * step, scale[2]),
+                            ],
+                            size: [div(step, scale[0]), div(step, scale[1]), div(step, scale[2])],
+                            color: Some(color.into()),
+                            label: None,
+                        });
+                    }
+                }
+            }
+            // Publish once — publish() replaces the whole annotation list,
+            // so chunked publishes would leave only the last chunk.
+            set_progress(&format!("painting {} boxes", all.len()));
+            if !cancelled() {
+                publish(&all);
+            }
+            set_progress("labeled");
+            Ok(scene_core::wallgrid::label_report(&fit, &labels))
         }
         "layout" => {
             let roof_h = req.roof_h.unwrap_or(3.0);

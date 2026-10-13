@@ -516,6 +516,8 @@ document.getElementById("btn-scan-run").onclick = async () => {
     body.algo = document.getElementById("scan-algo").value;
     body.roof_h = parseFloat(document.getElementById("scan-roof").value) || 3;
     body.min_len = parseFloat(document.getElementById("scan-minlen").value) || 1;
+  } else if (scanMode.value === "fit" || scanMode.value === "sheets") {
+    // fit/sheets take just path + footprint (target_step stays default).
   } else {
     body.pause_ms = parseInt(document.getElementById("scan-pause").value, 10);
   }
