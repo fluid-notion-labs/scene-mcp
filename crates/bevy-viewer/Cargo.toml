@@ -8,3 +8,5 @@ license.workspace = true
 bevy = "0.19"
 # Native GL backend for machines without a Vulkan driver (llvmpipe/kms_swrast).
 bevy_render = { version = "0.19", features = ["gles"] }
+# UI panels (viewer-ui-spec.md port). 0.42 pairs with bevy 0.19.
+bevy_egui = "0.42"

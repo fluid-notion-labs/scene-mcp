@@ -13,6 +13,7 @@
 //! `work/screenshots/`.
 
 use bevy::app::AppExit;
+use bevy_egui::EguiPlugin;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::settings::{RenderCreation, WgpuSettings, WgpuFeatures, WgpuLimits};
 use bevy::render::RenderPlugin;
@@ -111,9 +112,24 @@ fn main() {
             },
         ))
         .insert_resource(ScenePath(path))
+        .add_plugins(EguiPlugin::default())
         .add_systems(Startup, setup)
         .add_systems(Update, (orbit_camera, screenshot_on_f12, auto_screenshot))
+        .add_systems(bevy_egui::EguiPrimaryContextPass, hello_egui)
         .run();
+}
+
+/// Minimal smoke test for the egui/GL stack; replaced by the real UI in
+/// the next steps (port of docs from ../scene-mcp/docs/viewer-ui-spec.md).
+fn hello_egui(mut contexts: bevy_egui::EguiContexts) {
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+    bevy_egui::egui::Window::new("bevy-viewer")
+        .anchor(bevy_egui::egui::Align2::CENTER_TOP, [0.0, 8.0])
+        .title_bar(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.colored_label(bevy_egui::egui::Color32::from_rgb(204, 204, 204), "UI port starting…");
+        });
 }
 
 /// Which GLB to load, from the CLI argument.
