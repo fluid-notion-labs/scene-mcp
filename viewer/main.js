@@ -1104,6 +1104,7 @@ function defaultMissingMaterials(root) {
 }
 
 function loadGlb(buffer, label) {
+  lastGlb = { buffer, label };
   log("debug", `${label}: parsing ${buffer.byteLength} bytes`);
   new GLTFLoader().parse(buffer, "", (gltf) => {
     clearModel();
@@ -1239,6 +1240,140 @@ async function fetchGlb(url, label) {
     setStatus(`${label} failed: ${e.message}`, true);
   }
 }
+
+// --- downrez: halve the current model's triangles (client-side) -----------
+// Uses the official meshoptimizer WASM simplifier (same engine as
+// manifold's sv_stage_decimate_meshopt). Only index accessors are
+// rewritten — positions, UVs, materials and textures are untouched — so
+// the decimated model keeps its texture mapping. View only: the result
+// replaces the on-screen model but is not persisted to the server.
+let lastGlb = null; // { buffer, label } — set by loadGlb
+
+function parseGlb(buffer) {
+  const dv = new DataView(buffer);
+  if (dv.getUint32(0, true) !== 0x46546c67) throw new Error("not a GLB");
+  const total = dv.getUint32(8, true);
+  let off = 12, json = null, bin = new Uint8Array(0);
+  while (off < total) {
+    const len = dv.getUint32(off, true), type = dv.getUint32(off + 4, true);
+    if (type === 0x4e4f534a) json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, off + 8, len)));
+    else if (type === 0x004e4942) bin = new Uint8Array(buffer.slice(off + 8, off + 8 + len));
+    off += 8 + len;
+  }
+  if (!json) throw new Error("GLB without JSON chunk");
+  return { json, bin };
+}
+
+function readAccessor(json, bin, idx) {
+  const a = json.accessors[idx];
+  if (a.bufferView == null) throw new Error(`accessor ${idx} has no bufferView`);
+  const v = json.bufferViews[a.bufferView];
+  const ncomp = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }[a.type];
+  const size = { 5126: 4, 5125: 4, 5123: 2, 5122: 2, 5121: 1 }[a.componentType];
+  const Ctor = { 5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array, 5122: Int16Array, 5121: Uint8Array }[a.componentType];
+  const base = v.byteOffset + (a.byteOffset || 0);
+  const bytes = a.count * ncomp * size;
+  const stride = v.byteStride || ncomp * size;
+  const span = stride === ncomp * size ? bytes : (a.count - 1) * stride + ncomp * size;
+  const src = bin.slice(base, base + span);
+  if (stride === ncomp * size) return new Ctor(src.buffer, 0, a.count * ncomp);
+  // strided accessor: de-interleave
+  const out = new Ctor(a.count * ncomp);
+  const dv = new DataView(src.buffer);
+  for (let i = 0; i < a.count; i++) {
+    for (let c = 0; c < ncomp; c++) {
+      const o = i * stride + c * size;
+      out[i * ncomp + c] =
+        a.componentType === 5126 ? dv.getFloat32(o, true) :
+        a.componentType === 5125 ? dv.getUint32(o, true) :
+        a.componentType === 5123 ? dv.getUint16(o, true) :
+        dv.getInt16(o, true);
+    }
+  }
+  return out;
+}
+
+function buildGlb(json, bin) {
+  json.buffers[0].byteLength = bin.byteLength;
+  const enc = new TextEncoder();
+  let j = enc.encode(JSON.stringify(json));
+  if (j.length % 4) { const p = new Uint8Array(j.length + 4 - (j.length % 4)); p.set(j); p.fill(32, j.length); j = p; }
+  let b = bin;
+  if (b.length % 4) { const p = new Uint8Array(b.length + 4 - (b.length % 4)); p.set(b); p.fill(0, b.length); b = p; }
+  const out = new Uint8Array(12 + 8 + j.length + 8 + b.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, out.length, true);
+  dv.setUint32(12, j.length, true);
+  out.set([0x4a, 0x53, 0x4f, 0x4e], 16); // "JSON"
+  out.set(j, 20);
+  const bo = 20 + j.length;
+  dv.setUint32(bo, b.length, true);
+  out.set([0x42, 0x49, 0x4e, 0x00], bo + 4); // "BIN\0"
+  out.set(b, bo + 8);
+  return out.buffer;
+}
+
+document.getElementById("btn-downrez").onclick = async () => {
+  if (!lastGlb) { setStatus("downrez: no model loaded", true); return; }
+  const btn = document.getElementById("btn-downrez");
+  btn.disabled = true;
+  try {
+    setStatus("downrez: loading meshopt simplifier…");
+    const { MeshoptSimplifier } = await import("./vendor/meshopt_simplifier.module.js");
+    await MeshoptSimplifier.ready;
+    MeshoptSimplifier.useExperimentalFeatures = true;
+    const { json, bin } = parseGlb(lastGlb.buffer);
+    const pad = (n) => (4 - (n % 4)) % 4;
+    const parts = [];
+    let appendLen = bin.length;
+    let touched = 0, before = 0, after = 0;
+    for (const mesh of json.meshes || []) {
+      for (const prim of mesh.primitives) {
+        if (prim.indices == null) continue;
+        const acc = json.accessors[prim.indices];
+        if (acc.count < 600) continue; // already tiny
+        const indices = readAccessor(json, bin, prim.indices);
+        const idx32 = indices instanceof Uint32Array ? indices : new Uint32Array(indices);
+        const pos = readAccessor(json, bin, prim.attributes.POSITION);
+        const target = 3 * Math.floor(idx32.length / 6); // half the triangles
+        let out;
+        if (prim.attributes.TEXCOORD_0 != null) {
+          const uv = readAccessor(json, bin, prim.attributes.TEXCOORD_0);
+          [out] = MeshoptSimplifier.simplifyWithAttributes(idx32, pos, 3, uv, 2, [1, 1], null, target, 1.0);
+        } else {
+          [out] = MeshoptSimplifier.simplify(idx32, pos, 3, target, 1.0);
+        }
+        before += acc.count;
+        after += out.length;
+        const off = appendLen;
+        const padBytes = pad(appendLen);
+        if (padBytes) parts.push(new Uint8Array(padBytes));
+        parts.push(new Uint8Array(out.buffer, out.byteOffset, out.byteLength));
+        appendLen += padBytes + out.byteLength;
+        json.bufferViews.push({ buffer: 0, byteOffset: off, byteLength: out.byteLength });
+        json.accessors[prim.indices] = {
+          componentType: 5125, count: out.length, type: "SCALAR",
+          bufferView: json.bufferViews.length - 1,
+        };
+        touched++;
+      }
+    }
+    if (!touched) throw new Error("no decimatable primitives");
+    const newBin = new Uint8Array(appendLen);
+    newBin.set(bin, 0);
+    let o = bin.length;
+    for (const p of parts) { newBin.set(p, o); o += p.length; }
+    const outBuf = buildGlb(json, newBin);
+    log("info", `downrez: ${before} → ${after} indices across ${touched} primitive(s)`);
+    loadGlb(outBuf, `${lastGlb.label} ⤓½`);
+  } catch (e) {
+    setStatus(`downrez failed: ${e.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 // --- inputs ---------------------------------------------------------------
 

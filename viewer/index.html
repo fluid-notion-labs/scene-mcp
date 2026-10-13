@@ -29,8 +29,11 @@
     display: none;
   }
   #info b { color: #fff; }
-  #status {
+  #statuswrap {
     position: fixed; top: 8px; right: 8px; z-index: 10;
+    display: flex; gap: 8px; align-items: center;
+  }
+  #status {
     font-size: 12px; color: #888;
   }
 
@@ -141,7 +144,7 @@
   <label class="file" title="Take a photo with the device camera and upload it">📷 <input id="camera" type="file" accept="image/*" capture="environment" hidden></label>
   <span style="color:#666">drag &amp; drop a .glb anywhere</span>
 </div>
-<div id="status"></div>
+<div id="statuswrap"><button id="btn-downrez" title="Downrez: decimate current model toward half the triangles (client-side meshopt, keeps texture; view only — not saved to the server)">⤓½</button><div id="status"></div></div>
 <div id="info"></div>
 <div id="toast"></div>
 <div id="overview">
