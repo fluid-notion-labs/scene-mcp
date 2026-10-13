@@ -211,6 +211,8 @@ from serde+`schemars` param types), plus the tree as a resource:
   material per entry), `set_part_features(id, features)` (full replace,
   validated), `get_part_features(id)` (text table + JSON)
 - **Serialization** — `export_glb(path?)`, `import_glb(path, parent?)`
+- **Geo** — `get_terrain(lat, lon, zoom?, samples?, parent?)` (see
+  `scene-geo` below)
 
 `scene_new`/`scene_open` accept arbitrary filesystem paths — fine for local
 stdio use, flagged for the M5 Cloudflare/auth milestone.
@@ -617,6 +619,10 @@ crates/scene-sfm/     SfM provider trait + COLMAP backend, binary model
                       parser (CLI-first)
 crates/scene-gen/     generative massing providers (Meshy/Tripo), GLB
                       inspection/sweep/walls CLI, task journal
+crates/scene-geo/     satellite/aerial data: web-mercator tiles, terrarium
+                      DEM decode + Esri World Imagery → heightmap mesh with
+                      draped texture (get_terrain; no-key sources, blocking
+                      fetch — call under spawn_blocking)
 crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0–B3)
 vendor/               local checkouts of patch forks (untracked):
                       bevy-r600, wgpu-r600, upstream bevy reference

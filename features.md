@@ -483,26 +483,23 @@ Classify wall voxels by air
   quad (byte-identical texture, stable across two passes), UV-less box
   regression, and a foreign GLB (extras stripped, generator removed)
   imports as textured opaque.*
+- [x] 47. **Satellite terrain import (`get_terrain` tool).** *Shipped
+  2026-10-13. New `crates/scene-geo`: web-mercator tile math, terrarium
+  DEM decode (R*256+G+B/256-32768, bilinear with edge-clamped centers),
+  Esri World Imagery fetch, heightmap mesh builder (Y-up metres, CCW
+  from above, area-weighted normals, UVs matching the imagery tile,
+  ground at the request point = y0). `get_terrain {lat, lon, zoom?,
+  samples?, parent?}` tool: spawn_blocking fetch (ureq, not reqwest),
+  provenance + attribution in part notes (survives the GLB round trip
+  via extras.part). Verified end-to-end: Grand Canyon z12 (elevation
+  777.8 m at point, probe agreed 776.8 m; rim-to-river relief correct),
+  Matterhorn z11 (4284.9 m); textured GLB (image + texture +
+  TEXCOORD_0) served by scene-api at /api/scene.glb. This checkout
+  moved to port 8789 — the stale pre-#46 release scene-api still on
+  8787 silently strips tex_coords/texture from pushed scenes.*
+
 ◀ HERE
 
-- [ ] 47. **Satellite terrain import (`get_terrain` tool).** *Queued
-  2026-10-13. Data sources validated by probe (`tmp/geo-probe/`):
-  AWS Terrain Tiles terrarium PNGs (`s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`,
-  elevation = `R*256 + G + B/256 - 32768`, no key) and ESRI World
-  Imagery (`server.arcgisonline.com/.../tile/{z}/{y}/{x}`, JPEG, no
-  key, attribution required). Probe checked Grand Canyon z12
-  (min 721 m river / max 2314 m rim) and Matterhorn z11 (max 4355 m vs
-  true 4478 m) — relief is real.* New `get_terrain {lat, lon, zoom}`
-  MCP tool: fetch the terrarium tile, decode to a metres elevation
-  grid, build a heightmap grid mesh (Y-up, metres), drape the matching
-  ESRI tile as texture, import through the scene-gltf pipeline as
-  editable scene geometry (depends on 46 for UVs/texture surviving the
-  round trip; v0 can fall back to untextured). `reqwest` + `image` +
-  web-mercator math only — no gdal. Attribution string stored in scene
-  metadata/extras. Acceptance: `get_terrain 36.1069 -112.0939 12` adds
-  a recognisable Grand Canyon terrain patch to the scene that renders
-  textured in the viewer; elevation at the request point matches the
-  probe (~777 m).
 - [ ] 48. **Google Photorealistic 3D Tiles import (read-only, foreign
   geometry).** *Queued 2026-10-13. Follow-up to 47. Google Map Tiles
   API serves 3D Tiles whose leaf content is `.glb` — walk the tileset
