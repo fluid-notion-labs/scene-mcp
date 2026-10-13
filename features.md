@@ -454,3 +454,19 @@ Classify wall voxels by air
   live). `scene-gen status [TASK_ID]` lists the journal (newest first)
   and queries Meshy for live status/progress/`model_urls.glb`; task
   journal is provider-agnostic (Tripo logs here too once it grows one).
+- [ ] 45. **Wire the generation pipeline end-to-end in code.** *Queued
+  2026-10-13. Today only the massing call is code (`scene-gen massing`,
+  task journal + status); photo prep and mesh post are manual CLI
+  calls over scratch scripts.* One `scene-gen pipeline <photos...>`
+  (or per-stage commands) that chains: resize (~1600px) → moondream
+  detect (subject bbox) → crop → GrabCut background removal
+  (scene-iopaint container) → `massing` → manifold weld
+  (--tolerance 0.0002) → decimate (--target-faces 100000) → mat
+  re-export via scene-gltf. Intermediates land in `tmp/gen/<task>/`,
+  the final `-mat` GLB in `work/`. Every stage idempotent and
+  skippable (`--from <stage>`, `--until <stage>`) so a step can be
+  redone without repeating the paid Meshy call. Acceptance: running
+  the pipeline on the 5 new photos reproduces
+  `work/decimated/building-v3-dec-mat.glb` from scratch with no
+  manual steps; a rerun with `--from massing` reuses the existing
+  intermediates.

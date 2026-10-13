@@ -537,6 +537,51 @@ provider roles in `docs/sfm-providers.md`). One backend shipped so far:
   they slot into `default_providers()`'s escalation order
   (visloc → glomap → colmap → hloc).
 
+## Generative massing (`scene-gen`)
+
+Turns a few photos of a real building into a textured massing GLB
+(feature #29). Hosted generators only; scale comes from a known
+footprint, never from the generator.
+
+- Providers: `GenProvider` trait (`probe`, `massing`);
+  `MeshyProvider` (Meshy REST: inline base64 data URIs,
+  `/openapi/v1/multi-image-to-3d` for 2–4 images,
+  `/openapi/v1/image-to-3d` for one; polls to `SUCCEEDED`, downloads
+  `model_urls.glb`) and `TripoProvider` (V3 REST, upload → poll).
+  Keys from `--api-key`, env, or `env/.env`.
+- CLI: `scene-gen probe|inspect|sweep|walls|massing|single`.
+  `massing <front..4 views>` writes the GLB (`--out`), prints raw dims
+  and the scale factors that match `--footprint WxD`.
+- **Task journal + status** (2026-10-13): every submitted task is
+  recorded to `tmp/gen-tasks.json` before polling (backend, id, kind,
+  images, timestamp), so a killed CLI never loses a billed task id;
+  the poll loop prints status + progress + elapsed on every change.
+  `scene-gen status [TASK_ID]` lists the journal (newest first) and
+  queries the backend for live status/progress/result URL.
+- **Manual stages around it** (not wired in code yet — scratch scripts
+  under `tmp/`, gitignored; queued as #45):
+  1. *Photo prep*: resize to ~1600 px (`magick`), crop to the subject
+     bbox from a moondream detection pass (Workers AI
+     `moondream3.1-9B-A2B`; scripts in `tmp/v3/`), GrabCut background
+     removal (`tmp/segment_house.py` from the manifold checkout, run
+     inside the `scene-iopaint` container; composites on neutral gray).
+     Foreground clutter (bikes, cars) is deliberately *not* removed —
+     the voxel scan discards it downstream.
+  2. *Mesh post*: weld + decimate with the vendored manifold pipeline
+     (`vendor/manifold`, prebuilt `sv_stage_weld_vertices
+     --tolerance 0.0002` then `sv_stage_decimate --target-faces
+     100000`); ~6.4M tris → ~100k, matching building-v2's working
+     size. Decimation drops UVs.
+  3. *Material*: the decimated GLB has no material, and glTF's default
+     (metallic 1.0) renders black under ambient-only light — re-export
+     through `scene-gltf` (import into scene-mcp, `export_glb`), which
+     writes an explicit PBR default (neutral gray [0.72,0.72,0.72],
+     metallic 0) per d640257. This is the `-mat` suffix convention.
+  Working files: `work/building-v3.glb` (raw Meshy, 194 MB),
+  `work/building-v3-welded.glb`, `work/decimated/building-v3-dec.glb`,
+  `work/decimated/building-v3-dec-mat.glb` (the model loaded in the
+  viewer and used by scans).
+
 ## Repository layout
 
 ```
@@ -550,6 +595,8 @@ crates/scene-frames/  video → frames: LRU frame grabber, blur ranking,
                       JPG export (ffmpeg subprocess, CLI-first)
 crates/scene-sfm/     SfM provider trait + COLMAP backend, binary model
                       parser (CLI-first)
+crates/scene-gen/     generative massing providers (Meshy/Tripo), GLB
+                      inspection/sweep/walls CLI, task journal
 crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0–B3)
 vendor/               local checkouts of patch forks (untracked):
                       bevy-r600, wgpu-r600, upstream bevy reference
