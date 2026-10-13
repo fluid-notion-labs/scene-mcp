@@ -308,3 +308,48 @@ user-approved scope discussion)
   voxels, 1661 solid (35.2%); layer profile walls ~130, eave spread 480,
   chimney 6. Surface voxelization: interior voxels are open (flood-fill
   interior = future work).
+- [ ] 38. **Wall-grid fit (`fit_wall_grid`).** Anchor the voxel grid to the
+  house, not the world, so wall construction tiles exactly: from
+  `scan_walls`'s dominant planes take yaw (mean facade normal direction);
+  fine inward rays per dominant plane (0.02 m probe steps, triangle
+  clipping) measure the wall slab thickness per side; `t` = median over
+  inlier clusters (openings/roof rejected); `k = round(t / 0.09 m)`
+  clamped to 2..=6, `step = t / k`; shift the grid origin per axis so the
+  dominant *outer* wall planes lie on voxel boundary planes. Output
+  `GridFit { yaw, origin, step, t, k, planes }` in scan session state +
+  report (t in mm, k, step, per-side residuals). Acceptance: on the
+  decimated building-v2, the fit reports a consistent t across sides and
+  a fine scan at the fitted step shows the wall cross-section as
+  sheet/core/sheet with integer core thickness.
+- [ ] 39. **Anchored fine voxel scan + interior fill.** `voxel_scan`
+  accepts an optional `GridFit`: rotate triangles into the grid frame,
+  scan at fit origin/step (defaults unchanged). Add the deferred #37
+  flood-fill: flood exterior air from the bbox shell inward through open
+  voxels; enclosed non-solid voxels classify as interior air. Result
+  classes: solid / interior / exterior per voxel (stored alongside the
+  boxes). Acceptance: @ fitted step the interior of the building-v2
+  model classifies as interior (roof void and rooms), no leakage
+  through the wall sheets.
+- [ ] 40. **Sheet labeling (`label_walls`).** Classify wall voxels by air
+  adjacency: adjacent exterior air = outer sheet, adjacent interior air
+  = inner sheet, else core. Column signature check along the wall
+  normal: outer sheet + (k−2) core + inner sheet; mismatches are
+  openings/details (reported per side). Visualization: three distinct
+  colors via the annotations channel + counts in the report. Acceptance:
+  on building-v2 the four facades show sheet/core/sheet columns and the
+  window/door openings surface as signature mismatches.
+- [ ] 41. **L3 brick relay (per wall patch).** Subdivide wall leaf voxels
+  into running-bond brick cells (~230 × 76 mm face × leaf thickness,
+  mortar folded into spacing) in patch-local space; leaf surfaces on
+  voxel faces keep courses clean (partial bricks only at
+  corners/openings, like real cuts). Per-brick color sampled from the
+  mesh texture at the brick's face position. Acceptance: one facade of
+  building-v2 relays to bricks with plausible coursing and texture-driven
+  color variation; brick counts per facade in the report.
+- [ ] 42. **Explode mode in the viewer.** Per-part explode offset vectors
+  (wall bricks along wall normal, roof up, openings forward, floors
+  vertical; staggered by course/layer) with a viewer slider to scrub the
+  disassembly (park at 50% to inspect the sandwich). Instanced boxes;
+  ~20–30k bricks must stay interactive. Acceptance: building-v2 relays
+  to bricks and scrubs from assembled to fully exploded at interactive
+  frame rate.
