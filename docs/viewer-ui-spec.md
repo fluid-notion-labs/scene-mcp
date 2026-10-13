@@ -37,7 +37,8 @@ Overview                                   (floating panel, 280px, under hamburg
     mode       select voxels | walls | layout
     model      text input, path on server (prefilled from last loaded model)
     footprint  text "WxD" metres (e.g. 10x12); blank = raw scale
-    voxels params: voxel size m, step m, sleep ms
+    voxels params: voxel size m (step defaults to voxel size server-side),
+                 sleep ms
     walls params: pause ms
     layout params: algorithm (planslice), roof height m, min wall length m,
                  cache note ("no cached voxels yet — Run scans them first")
