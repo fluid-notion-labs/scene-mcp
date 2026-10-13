@@ -337,8 +337,6 @@ scene.add(ambient);
 dir.visible = localStorage.getItem("viewer_directional") !== "0";
 
 const overviewEl = document.getElementById("overview");
-const overviewBody = document.getElementById("overview-body");
-const overviewCaret = document.getElementById("overview-caret");
 const ambientSlider = document.getElementById("set-ambient");
 const ambientVal = document.getElementById("set-ambient-val");
 const dirToggle = document.getElementById("set-directional");
@@ -362,20 +360,8 @@ const setOverview = (open) => {
 };
 document.getElementById("btn-overview").onclick = () =>
   setOverview(overviewEl.style.display !== "block");
-document.getElementById("btn-overview-close").onclick = () => setOverview(false);
-overviewEl.style.display = localStorage.getItem("viewer_overview_open") === "1" ? "block" : "none";
-
-// accordion body: click the header to collapse/expand, state persisted
-const setOverviewBody = (open) => {
-  overviewBody.style.display = open ? "block" : "none";
-  overviewCaret.textContent = open ? "▾" : "▸";
-  localStorage.setItem("viewer_overview_body", open ? "1" : "0");
-};
-document.getElementById("overview-header").onclick = (e) => {
-  if (e.target.tagName === "BUTTON") return;
-  setOverviewBody(overviewBody.style.display !== "block");
-};
-setOverviewBody(localStorage.getItem("viewer_overview_body") !== "0");
+// open by default (first visit); remember explicit close/open afterwards
+overviewEl.style.display = localStorage.getItem("viewer_overview_open") !== "0" ? "block" : "none";
 
 // Photos/Videos accordion sections inside the overview
 function bindAccordion(headerId, bodyId, caretId, key, defaultOpen) {
@@ -394,6 +380,7 @@ function bindAccordion(headerId, bodyId, caretId, key, defaultOpen) {
   set(stored === null ? defaultOpen : stored === "1");
   return () => body.style.display === "block";
 }
+bindAccordion("acc-projects-header", "acc-projects-body", "acc-projects-caret", "viewer_projects_open", true);
 bindAccordion("acc-settings-header", "acc-settings-body", "acc-settings-caret", "viewer_settings_open", false);
 bindAccordion("acc-scan-header", "acc-scan-body", "acc-scan-caret", "viewer_scan_open", false);
 
@@ -609,10 +596,10 @@ function showDebug() {
     .catch(() => {});
 }
 
-// --- projects popup ----------------------------------------------------
-// Saved scenes listed by scene-api (/api/projects) as a hierarchical tree;
-// wide button along the top opens the popup, click a scene to view it.
-const projectsEl = document.getElementById("projects");
+// --- projects (inside the overview panel) --------------------------------
+// Saved scenes listed by scene-api (/api/projects) as a hierarchical tree,
+// rendered into the Projects accordion; click a scene to view it.
+const projectsList = document.getElementById("projects-list");
 
 // Edit mode: tombstone projects from the picker. Restoring a
 // tombstoned project is done by the agent (POST /api/projects/tombstone
@@ -625,7 +612,7 @@ function setEditMode(on) {
   localStorage.setItem("viewer_edit_mode", on ? "1" : "0");
   btnEdit.classList.toggle("active", on);
   btnEdit.textContent = on ? "✓ Done" : "✎ Edit";
-  if (projectsEl.style.display === "block") toggleProjects(); // re-render
+  refreshProjects(); // re-render with/without tombstones
 }
 btnEdit.onclick = () => setEditMode(!editMode);
 btnEdit.classList.toggle("active", editMode);
@@ -648,7 +635,6 @@ function renderProjectTree(node, container, depth) {
     row.appendChild(label);
     if (isScene && !disabled) {
       row.onclick = () => {
-        projectsEl.style.display = "none";
         fetchGlb(new URL(child.url, baseUrl()).href, child.name);
       };
     } else if (disabled) {
@@ -686,30 +672,18 @@ function renderProjectTree(node, container, depth) {
   }
 }
 
-async function toggleProjects() {
-  const open = projectsEl.style.display !== "block";
-  if (open) {
-    const list = document.getElementById("projects-list");
-    list.textContent = "loading…";
-    try {
-      const tree = await (await fetch(new URL("/api/projects", baseUrl()).href)).json();
-      list.textContent = "";
-      renderProjectTree(tree, list, 0);
-      if (!list.children.length) list.textContent = "no saved scenes found";
-    } catch (e) {
-      list.textContent = `failed: ${e.message}`;
-    }
+async function refreshProjects() {
+  projectsList.textContent = "loading…";
+  try {
+    const tree = await (await fetch(new URL("/api/projects", baseUrl()).href)).json();
+    projectsList.textContent = "";
+    renderProjectTree(tree, projectsList, 0);
+    if (!projectsList.children.length) projectsList.textContent = "no saved scenes found";
+  } catch (e) {
+    projectsList.textContent = `failed: ${e.message}`;
   }
-  projectsEl.style.display = open ? "block" : "none";
 }
-
-document.getElementById("btn-projects").onclick = toggleProjects;
-document.addEventListener("click", (e) => {
-  if (projectsEl.style.display === "block" &&
-      !projectsEl.contains(e.target) && e.target.id !== "btn-projects") {
-    projectsEl.style.display = "none";
-  }
-});
+refreshProjects();
 
 // --- scene tree ------------------------------------------------------------
 // Hierarchical outliner built from the loaded GLB; lives inside the

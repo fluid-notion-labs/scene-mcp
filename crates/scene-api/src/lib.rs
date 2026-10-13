@@ -617,6 +617,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/viewer/") }))
         .route("/health", get(health))
+        .route("/favicon.ico", get(favicon))
         .route("/api/tree", get(tree))
         .route("/api/projects", get(projects))
         .route("/api/projects/tombstone", post(set_tombstone))
@@ -672,6 +673,18 @@ pub fn router(state: AppState) -> Router {
 
 async fn health() -> &'static str {
     "ok"
+}
+
+/// Site favicon (embedded at build time from assets/favicon.ico).
+async fn favicon() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/x-icon"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_bytes!("../../../assets/favicon.ico").as_slice(),
+    )
+        .into_response()
 }
 
 async fn tree(State(state): State<AppState>) -> Response {
