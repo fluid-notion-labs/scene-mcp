@@ -173,7 +173,16 @@ from serde+`schemars` param types), plus the tree as a resource:
   solid only for overlaps with thickness on all three axes — a face
   exactly on a voxel plane is solid only when its outward normal points
   away from the voxel center, which keeps anchored wall reads at exactly
-  k voxels; `scene-core::voxels`)
+  k voxels; `scene-core::voxels`, with `parity_fill` (pair surface runs
+  per column and fill the material body between them) and
+  `interior_fill` (exterior flood fill marks enclosed air)),
+  `label_walls(path, footprint?, visualize?)` (classifies wall voxels as
+  outer sheet / core / inner sheet per facade on the anchored grid:
+  endpoints from geometry — outer plane and plane ± per-side measured
+  thickness, phase-resolved against grid boundaries — checked against
+  parity-filled solid; missing endpoints = mismatches (openings, slab
+  overlaps); green/amber/blue/grey visualization;
+  `scene-core::wallgrid::label_walls`)
   and the `scene://tree` resource
 - **Authoring** — `create_group(name, parent?)`,
   `add_primitive(kind, dimensions, name, parent?, position?)`,

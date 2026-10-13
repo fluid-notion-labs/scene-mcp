@@ -19,6 +19,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::scan::{extract_planes, scan, Plane, ScanParams, SideScan};
+use crate::voxels::TOUCH_EPS;
 use crate::sweep::triangles;
 use crate::Scene;
 
@@ -487,8 +488,13 @@ pub fn label_walls(fit: &GridFit, r: &crate::voxels::VoxelResult) -> WallLabels 
     let dims = r.dims;
     let n = dims[0] * dims[1] * dims[2];
     let mut class = vec![0u8; n];
+    // Effective solid = surface voxels + parity-filled material bodies
+    // along both facade axes, so wall endpoints are solid regardless of
+    // the sub-voxel phase of their faces.
+    let fill_x = crate::voxels::parity_fill(r, 0);
+    let fill_z = crate::voxels::parity_fill(r, 2);
+    let solid_at = |ix: usize| r.mask[ix] || fill_x[ix] || fill_z[ix];
     let step = fit.step;
-    let k = fit.k as i64;
     let origin = r.origin;
     let [_, dy, dz] = [dims[0], dims[1], dims[2]];
     let idx = |x: usize, y: usize, z: usize| (x * dy + y) * dz + z;
@@ -496,14 +502,7 @@ pub fn label_walls(fit: &GridFit, r: &crate::voxels::VoxelResult) -> WallLabels 
 
     for side in &fit.sides {
         let (a, b, _) = side_geometry(&side.side);
-        let inward_sign: i64 = if side.side.ends_with('-') { 1 } else { -1 };
-        // Column start: the voxel whose box contains the outer wall
-        // plane (for '-' planes the box extends inward from the plane;
-        // for '+' planes the box extends outward, so subtract one).
-        let i0 = match side.side.ends_with('-') {
-            true => ((side.plane - origin[a]) / step).floor() as i64,
-            false => ((side.plane - origin[a]) / step).ceil() as i64 - 1,
-        };
+
         // Column domain: y (height) and the span along side b, clamped.
         let y_lo = ((side.y0 - origin[1]) / step).max(0.0) as usize;
         let y_hi = (((side.y1 - origin[1]) / step) as usize).min(dy.saturating_sub(1));
@@ -517,13 +516,35 @@ pub fn label_walls(fit: &GridFit, r: &crate::voxels::VoxelResult) -> WallLabels 
                 let mut c = [0usize; 3];
                 c[1] = y;
                 c[b] = s;
-                // The grid is anchored, so the outer and inner sheet
-                // voxels are at known offsets (i0 and i0 + k - 1): a wall
-                // column is one where BOTH are solid. Interior floor slabs
-                // can make intermediate voxels solid too — they don't
-                // fake the pair. Columns where an endpoint is missing are
-                // openings/details.
-                let i_in = i0 + inward_sign * (k - 1);
+                // Endpoints come from geometry, not fixed offsets: the
+                // outer sheet voxel contains the outer wall plane, the
+                // inner sheet voxel contains the inner surface at
+                // plane +/- the side's own measured thickness. A face
+                // lying (within epsilon) exactly on a grid boundary marks
+                // the material-side neighbor as its sheet voxel — the
+                // room-side voxel is open by the orientation rule, and
+                // unrelated surfaces can make it solid, so phase is
+                // resolved by geometry, not by fallbacks.
+                let f_in = if side.side.ends_with('-') {
+                    side.plane + side.thickness
+                } else {
+                    side.plane - side.thickness
+                };
+                let endpoint = |coord: f64, material_below: bool| -> i64 {
+                    let rel = (coord - origin[a]) / step;
+                    let n = rel.round();
+                    if (rel - n).abs() * step <= 2.0 * TOUCH_EPS as f64 {
+                        if material_below {
+                            n as i64 - 1
+                        } else {
+                            n as i64
+                        }
+                    } else {
+                        rel.floor() as i64
+                    }
+                };
+                let i_out = endpoint(side.plane, side.side.ends_with('+'));
+                let i_in = endpoint(f_in, side.side.ends_with('-'));
                 let at = |i: i64| -> Option<usize> {
                     if i < 0 || i >= dims[a] as i64 {
                         None
@@ -533,27 +554,30 @@ pub fn label_walls(fit: &GridFit, r: &crate::voxels::VoxelResult) -> WallLabels 
                         Some(idx(full[0], full[1], full[2]))
                     }
                 };
-                let (Some(outer_ix), Some(inner_ix)) = (at(i0), at(i_in)) else {
+                let (Some(outer_ix), Some(inner_ix)) = (at(i_out), at(i_in)) else {
                     mismatches += 1;
                     continue;
                 };
-                let wall = r.mask[outer_ix] && r.mask[inner_ix];
+                let wall = solid_at(outer_ix) && solid_at(inner_ix);
                 if wall {
                     walls += 1;
-                    run_sum += k as f64;
+                    run_sum += (i_in - i_out).abs() as f64 + 1.0;
                     class[outer_ix] = 1;
                     class[inner_ix] = 3;
-                    for j in 1..k - 1 {
-                        if let Some(ix) = at(i0 + inward_sign * j) {
-                            class[ix] = 2;
+                    let (lo, hi) = if i_out < i_in { (i_out, i_in) } else { (i_in, i_out) };
+                    for j in lo + 1..hi {
+                        if let Some(ix) = at(j) {
+                            if class[ix] == 0 && (fill_x[ix] || fill_z[ix]) {
+                                class[ix] = 2;
+                            }
                         }
                     }
                 } else {
                     mismatches += 1;
                     // Mark solid voxels found at the endpoints as other.
-                    for i in [i0, i_in] {
+                    for i in [i_out, i_in] {
                         if let Some(ix) = at(i) {
-                            if class[ix] == 0 {
+                            if class[ix] == 0 && solid_at(ix) {
                                 class[ix] = 4;
                             }
                         }
@@ -663,7 +687,7 @@ mod label_tests {
             assert!(mism < walls, "{} mismatches {} vs walls {}", s.side, mism, walls);
         }
         assert!(labels.stats.outer > 1000);
-        assert!(labels.stats.core > 1000);
+        assert!(labels.stats.core > 500, "core {}", labels.stats.core);
         assert!(labels.stats.inner > 1000);
     }
 }

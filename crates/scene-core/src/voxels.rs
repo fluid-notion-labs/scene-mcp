@@ -24,7 +24,7 @@ use crate::scan::clip_half;
 /// Tolerance for voxel box clip bounds (metres): lets faces exactly on a
 /// voxel plane register as zero-thickness touches instead of randomly
 /// vanishing to f32 rounding.
-const TOUCH_EPS: f32 = 1e-4;
+pub(crate) const TOUCH_EPS: f32 = 1e-4;
 use crate::sweep::triangles;
 use crate::Scene;
 
@@ -329,6 +329,61 @@ pub fn voxel_scan(
         origin: mins_f,
         step: step as f64,
     })
+}
+
+/// Parity fill along one axis: for each column perpendicular to `axis`,
+/// collect runs of surface-solid voxels, pair them consecutively, and
+/// mark the interval between each pair as solid material. Surface
+/// voxelization only marks voxels touched by triangles, so a wall's
+/// interior reads open; pairing the two surface sheets recovers the
+/// material body. Unpaired runs (openings, noise) are left alone.
+/// Returns the extra-solid mask (to be OR-ed with `mask`).
+pub fn parity_fill(r: &VoxelResult, axis: usize) -> Vec<bool> {
+    let dims = r.dims;
+    let [dx, dy, dz] = [dims[0], dims[1], dims[2]];
+    let n = dx * dy * dz;
+    let mut out = vec![false; n];
+    let idx = |x: usize, y: usize, z: usize| (x * dy + y) * dz + z;
+    let (b, c) = match axis {
+        0 => (1usize, 2usize),
+        2 => (0usize, 1usize),
+        _ => panic!("parity fill runs along x or z"),
+    };
+    let db = dims[b];
+    let dc = dims[c];
+    let mut p = [0usize; 3];
+    for bi in 0..db {
+        p[b] = bi;
+        for ci in 0..dc {
+            p[c] = ci;
+            // Collect runs along the axis.
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            let mut cur: Option<usize> = None;
+            for i in 0..dims[axis] {
+                p[axis] = i;
+                if r.mask[idx(p[0], p[1], p[2])] {
+                    if cur.is_none() {
+                        cur = Some(i);
+                    }
+                } else if let Some(st) = cur.take() {
+                    runs.push((st, i - 1));
+                }
+            }
+            if let Some(st) = cur.take() {
+                runs.push((st, dims[axis] - 1));
+            }
+            // Pair consecutively and fill.
+            for w in runs.chunks(2) {
+                if w.len() == 2 {
+                    for i in w[0].0..=w[1].1 {
+                        p[axis] = i;
+                        out[idx(p[0], p[1], p[2])] = true;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Flood-fill interior air: every open voxel reachable from the grid's

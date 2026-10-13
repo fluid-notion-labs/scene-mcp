@@ -276,6 +276,15 @@ pub struct VoxelScanParams {
 
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct LabelWallsParams {
+    pub path: String,
+    /// Scale to real dimensions, e.g. "10x12" (must match the fit).
+    pub footprint: Option<String>,
+    /// Draw the classified voxels in the viewer.
+    pub visualize: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct FitWallGridParams {
     pub path: String,
     /// Scale to real dimensions, e.g. "10x12" (width x depth, metres).
@@ -1058,6 +1067,90 @@ impl SceneServer {
             scene_core::scan::report(&scans, &params, 0.25)
         );
         Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
+    }
+
+    #[tool(description = "Label wall sheets on the wall-anchored voxel grid (run fit_wall_grid first, then voxel_scan or this tool). Requires the stored fit (same footprint scale). Classifies wall voxels as outer sheet / core / inner sheet per facade using the anchored column endpoints; columns where an endpoint is missing are reported as mismatches (openings, slab overlaps). Optionally visualizes: green outer sheet, amber core, blue inner sheet, grey other solid. Returns per-side column counts and class totals.")]
+    fn label_walls(
+        &self,
+        Parameters(p): Parameters<LabelWallsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let fit = self
+            .state
+            .lock()
+            .unwrap()
+            .fit
+            .clone()
+            .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, "no wall-grid fit: run fit_wall_grid first"))?;
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let tris = scene_core::sweep::triangles(&scene)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+        if tris.is_empty() {
+            return Err(tool_err(ErrorCode::INVALID_PARAMS, "no imported mesh triangles found"));
+        }
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let params = scene_core::voxels::VoxelParams {
+            voxel: fit.step,
+            step: fit.step,
+            origin: Some(fit.origin),
+        };
+        let result = scene_core::voxels::voxel_scan(&scene, scale, &params, None, None)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("voxel scan failed: {e}")))?;
+        let labels = scene_core::wallgrid::label_walls(&fit, &result);
+        if p.visualize.unwrap_or(false) {
+            if let Some(base) = crate::http::api_base() {
+                // Color every solid voxel by class. Boxes are centered at
+                // grid coordinates, divided by scale for the viewer.
+                let colors = [
+                    (1u8, "#46d17a"), (2u8, "#b5892f"), (3u8, "#4d8dff"), (4u8, "#888888"),
+                ];
+                let [dx, dy, dz] = labels.dims;
+                let origin = result.origin;
+                let step = result.step;
+                let mut boxes = Vec::new();
+                'outer: for xi in 0..dx {
+                    for yi in 0..dy {
+                        for zi in 0..dz {
+                            let c = labels.class[(xi * dy + yi) * dz + zi];
+                            if c == 0 {
+                                continue;
+                            }
+                            if boxes.len() >= 120_000 {
+                                // escape hatch: too many voxels to draw
+                                boxes.push(serde_json::json!({"id": "truncated", "color": "#ff0000", "center": [0, 0, 0], "size": [0, 0, 0]}));
+                                break 'outer;
+                            }
+                            let center = [
+                                (origin[0] + (xi as f64 + 0.5) * step) / scale[0],
+                                (origin[1] + (yi as f64 + 0.5) * step) / scale[1],
+                                (origin[2] + (zi as f64 + 0.5) * step) / scale[2],
+                            ];
+                            let size = [step / scale[0], step / scale[1], step / scale[2]];
+                            let color = colors.iter().find(|(cc, _)| *cc == c).map(|(_, hex)| *hex).unwrap_or("#888888");
+                            boxes.push(serde_json::json!({
+                                "id": format!("sheet-{xi}-{yi}-{zi}"), "color": color,
+                                "center": center, "size": size,
+                            }));
+                        }
+                    }
+                }
+                let body = serde_json::to_vec(&boxes).unwrap_or_default();
+                let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+            }
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(scene_core::wallgrid::label_report(&fit, &labels))]))
     }
 
     #[tool(description = "Fit a wall-anchored voxel grid to a GLB building model. Finds the dominant outer wall plane per side (like scan_walls), measures the wall slab thickness per side with fine inward rays, and derives a grid whose voxel edge is thickness/k (k chosen near a 90 mm target), with the origin shifted so the outer wall planes land on voxel boundary planes. Stores the fit for voxel_scan align:true and reports thickness (mm), k, step, per-side medians and plane residuals. Use footprint \"10x12\" to scale to real dimensions.")]
