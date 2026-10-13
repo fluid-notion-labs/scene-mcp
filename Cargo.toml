@@ -28,13 +28,31 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [profile.dev]
 # wasm target for M1 checks
 
-# Local fix: bevy_render 0.19.1 hardcodes wgpu InstanceDescriptor.display = None,
-# but wgpu 29's GL backend needs the display handle at instance creation to pick
-# the Wayland/X11 EGL platform (else: surfaceless EGL -> no window surfaces ->
-# empty present modes -> panic). See vendor/bevy_render for the one-line change.
+# r600 compatibility patches (AMD HD 5770, GL-only, no Vulkan). The
+# patched sources live in our GitHub forks, on branches named after the
+# release they patch; local checkouts for iterating on them live under
+# vendor/ (untracked):
+#
+#   fluid-notion-labs/bevy-r600  branch r600-0.19.1 (fork of bevyengine/bevy)
+#     bevy_window:  InstanceDisplayHandle resource (display handle for
+#                   the wgpu instance; without it wgpu's GL backend uses
+#                   surfaceless EGL -> no window surfaces -> panic)
+#     bevy_winit:   capture the event loop's display handle into it
+#     bevy_render:  pass it to initialize_renderer -> InstanceDescriptor
+#     bevy_pbr:     point shadows: textureSampleCompare instead of
+#                   textureSampleCompareLevel (the latter lowers to
+#                   extension-only textureLod(samplerCubeArrayShadow))
+#   fluid-notion-labs/wgpu-r600  branch r600-29.0.4 (fork of gfx-rs/wgpu;
+#     naga the crate is developed inside the wgpu monorepo)
+#     naga GLSL backend: never require GL_EXT_texture_shadow_lod
+#     (unsupported by r600; kills every PBR pipeline)
+#
+# Patching the umbrella bevy crate (repo root) pulls the whole bevy
+# workspace from the fork; patching crates individually would mix fork
+# and registry copies of the same versions, which do NOT unify (types
+# don't match). Bump: rebase the branch on the new release tag, push,
+# update here.
 [patch.crates-io]
-bevy_render = { path = "vendor/bevy_render" }
-bevy_window = { path = "vendor/bevy_window" }
-bevy_winit = { path = "vendor/bevy_winit" }
-naga = { path = "vendor/naga" }
-bevy_pbr = { path = "vendor/bevy_pbr" }
+bevy = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+naga = { git = "https://github.com/fluid-notion-labs/wgpu-r600", branch = "r600-29.0.4" }

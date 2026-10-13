@@ -61,7 +61,7 @@ old session, `env -u LIBGL_ALWAYS_SOFTWARE ...` as shown above.
 ## If it breaks
 
 The failure chain is documented in detail in `docs/architecture.md`
-("Vendored patches"). Quick symptom → cause map:
+("Patch forks"). Quick symptom → cause map:
 
 | Symptom                                                        | Cause                                                              |
 | -------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -73,10 +73,14 @@ The failure chain is documented in detail in `docs/architecture.md`
 | App quits shortly after start, "Internal RenderError"          | an SSAO error escaped the error handler (check `ssao_` filter)     |
 | Screenshot is the clear color only                             | shot fired before the GLB finished loading; wait for shot-001+     |
 
-The patched crates live in `vendor/` (bevy_render, bevy_window,
-bevy_winit, naga, bevy_pbr) and are wired via `[patch.crates-io]` in the
-workspace `Cargo.toml`. `vendor/bevy` is an untracked upstream
-reference clone.
+The patched sources live in our GitHub forks —
+[fluid-notion-labs/bevy-r600](https://github.com/fluid-notion-labs/bevy-r600)
+(branch `r600-0.19.1`) and
+[fluid-notion-labs/wgpu-r600](https://github.com/fluid-notion-labs/wgpu-r600)
+(branch `r600-29.0.4`, for the naga patch) — wired via
+`[patch.crates-io]` in the workspace `Cargo.toml`, revisions pinned in
+`Cargo.lock`. Local checkouts for iterating on the patches live under
+`vendor/` (untracked), alongside an upstream bevy reference clone.
 
 ## Roadmap
 

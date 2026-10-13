@@ -365,29 +365,51 @@ every ~3s to `work/screenshots/shot-NNN.png`.
 
 The GLB is the only contract: it loads the same files scene-api serves.
 
-### Vendored patches (target host: AMD HD 5770 / r600, GL only)
+### Patch forks (target host: AMD HD 5770 / r600, GL only)
 
 The viewer must run on the user's Mac Pro 5,1: pre-GCN AMD (r600
 kernel driver), no Vulkan possible (no r600 Vulkan driver; llvmpipe's
 Vulkan dies at `vkCreateDevice`), GL 4.6 core via Mesa/EGL works.
-Four crates are vendored under `vendor/` and wired through
-`[patch.crates-io]` in the workspace `Cargo.toml` (`vendor/bevy` is an
-untracked upstream reference clone):
+The patched sources live in our GitHub forks, one patch branch per
+upstream release, wired through `[patch.crates-io]` in the workspace
+`Cargo.toml` (Cargo.lock pins the revisions):
 
-- **bevy_render** — `initialize_renderer` hardcodes wgpu
-  `InstanceDescriptor { display: None }`; wgpu's GL backend needs the
-  display handle at instance creation to pick the platform EGL display
-  (Wayland/X11), else it falls back to surfaceless EGL where windows
-  can't present (bevy panics: "Fallback system failed to choose present
-  mode"). Patch: `bevy_winit` records the event loop's display handle in
-  a new `bevy_window::InstanceDisplayHandle` resource (typed there so
-  bevy_winit → bevy_window → bevy_render needs no new edges);
-  `bevy_render` passes it to `initialize_renderer`.
-- **naga** — r600 supports no `GL_EXT_texture_shadow_lod` in shaders,
-  but naga requests it for shadow sampling patterns (e.g.
+- **fluid-notion-labs/bevy-r600** — fork of bevyengine/bevy, branch
+  `r600-0.19.1` off the `v0.19.1` tag. The umbrella `bevy` crate (repo
+  root) plus `bevy_render` are patched; the umbrella patch pulls the
+  whole bevy workspace from the fork. Local checkout for iterating:
+  `vendor/bevy-r600` (untracked).
+- **fluid-notion-labs/wgpu-r600** — fork of gfx-rs/wgpu, branch
+  `r600-29.0.4` off the `v29.0.4` tag. Patches the `naga/` subtree
+  (the naga crate is developed inside the wgpu monorepo; the
+  gfx-rs/naga repo stopped at v0.14). Local checkout:
+  `vendor/wgpu-r600` (untracked).
+
+Gotcha that shaped this layout: patching individual bevy crates from
+the fork while siblings come from crates.io does not work — the
+fork's internal `path` dependencies create duplicate copies of the
+same versions that cargo does not unify, and types don't match.
+Patching the umbrella pulls everything from one consistent tree.
+Upgrading: rebase the fork branch on the new release tag, apply the
+patches (they're one commit each), push, update the branch in
+`Cargo.toml`.
+
+The patches themselves:
+
+- **bevy_window + bevy_winit + bevy_render** — `initialize_renderer`
+  hardcodes wgpu `InstanceDescriptor { display: None }`; wgpu's GL
+  backend needs the display handle at instance creation to pick the
+  platform EGL display (Wayland/X11), else it falls back to surfaceless
+  EGL where windows can't present (bevy panics: "Fallback system failed
+  to choose present mode"). Patch: `bevy_winit` records the event
+  loop's display handle in a new `bevy_window::InstanceDisplayHandle`
+  resource (typed there so bevy_winit → bevy_window → bevy_render needs
+  no new edges); `bevy_render` passes it to `initialize_renderer`.
+- **naga (in wgpu-r600)** — r600 supports no `GL_EXT_texture_shadow_lod`
+  in shaders, but naga requests it for shadow sampling patterns (e.g.
   `textureLod(samplerCubeArrayShadow, …)`), killing every PBR pipeline.
   Patch: never request the feature in the GLSL backend — desktop GL
-  4.3+ covers the constructs n emits, and naga's `textureGrad`
+  4.3+ covers the constructs naga emits, and naga's `textureGrad`
   workaround covers the rest.
 - **bevy_pbr** — one-word WGSL change: point-shadow sampling uses
   `textureSampleCompare` (implicit level, core `texture()` overload)
@@ -456,9 +478,8 @@ crates/scene-frames/  video → frames: LRU frame grabber, blur ranking,
 crates/scene-sfm/     SfM provider trait + COLMAP backend, binary model
                       parser (CLI-first)
 crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0)
-vendor/               patched bevy_render/bevy_window/bevy_winit, naga,
-                      bevy_pbr ([patch.crates-io]; bevy reference clone
-                      untracked)
+vendor/               local checkouts of patch forks (untracked):
+                      bevy-r600, wgpu-r600, upstream bevy reference
 viewer/               minimal three.js browser viewer (no build step)
 workflows/            workflow packs (M3.5)
 fixtures/             sample GLBs incl. Blender-authored (M2 acceptance)
