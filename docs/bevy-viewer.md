@@ -4,9 +4,12 @@ Native desktop viewer for scenes (`crates/bevy-viewer` — see
 `crates/bevy-viewer` in the workspace; design notes in
 `docs/architecture.md`, feature #36 in `features.md`).
 
-Status: **M-B0** — window, orbit camera, lights, ground plane, GLB
-load, screenshots. The GLB file is the only input; there is no server
-communication yet (M-B1+ adds scene sync).
+Status: **M-B0–B3 shipped** — windowed + headless entry points, orbit
+camera, lights, ground plane, GLB load from file or URL, F12/auto
+screenshots to `work/screenshots/` **and relay to `/api/photos`**,
+`bevy-inspector-egui` world inspector, scene-api SSE listener,
+persisted settings, **left-click raycast pick**, and **M-B1 scene mirror**
+(extras → ECS components so the outliner shows the scene-core tree).
 
 ## Run
 
@@ -30,18 +33,32 @@ env -u LIBGL_ALWAYS_SOFTWARE cargo run -p bevy-viewer -- work/boneyard.glb
 | -------------- | --------------------------------------------- |
 | right-drag     | orbit around the origin                       |
 | mouse wheel    | zoom (0.3–100 m)                              |
-| F12            | screenshot to `work/screenshots/shot-NNN.png` |
+| left-click     | pick mesh (sets selected entity / info card)  |
+| F12            | screenshot to `work/screenshots/shot-NNN.png` +
+|                | upload to `/api/photos` for the agent         |
 
 Screenshots are numbered sequentially per run (F12 counter starts at
-001; `shot-000` is reserved for auto shots).
+001; `shot-000` is reserved for auto shots). Every screenshot is also
+queued for upload to the scene-api photo store so `get_viewer_photo`
+can return it.
 
 ## Auto screenshots
 
 The app takes a screenshot every ~3 seconds (up to 4 per run,
-`shot-000`…`shot-003`) and writes them to `work/screenshots/`. This
-exists so the coding agent can see what it built without anyone
-pressing keys: the first auto shot lands after the scene has loaded
-and rendered.
+`shot-000`…`shot-003`), writes them to `work/screenshots/`, and uploads
+them to `/api/photos`. This exists so the coding agent can see what it
+built without anyone pressing keys: the first auto shot lands after the
+scene has loaded and rendered.
+
+## Headless mode
+
+```sh
+cargo run -p bevy-viewer -- --headless work/boneyard.glb
+```
+
+Runs without a window, renders to an offscreen 1280×720 target, and
+auto-exits after 4 shots. Useful for agent verification without a
+display server.
 
 ## Environment (this machine)
 

@@ -13,13 +13,25 @@
 //! `work/screenshots/`.
 
 use bevy::app::AppExit;
+use bevy_egui::EguiPlugin;
+
+pub mod api;
+pub mod headless;
+pub mod scene;
+pub mod state;
+pub mod ui;
+
+use api::ApiEvents;
+use bevy::camera::primitives::Aabb;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::settings::{RenderCreation, WgpuSettings, WgpuFeatures, WgpuLimits};
 use bevy::render::RenderPlugin;
 use bevy::{
     asset::AssetPlugin,
+    core_pipeline::tonemapping::Tonemapping,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
+    render::renderer::RenderDevice,
     render::view::screenshot::{save_to_disk, Screenshot},
     window::WindowPlugin,
     world_serialization::WorldAssetRoot,
@@ -44,24 +56,46 @@ fn main() {
         // Safe: main start, no other threads exist yet.
         unsafe { std::env::set_var("WGPU_BACKEND", "gl") };
     }
-    let path = std::env::args()
-        .nth(1)
+    // Flags: --headless (no window, offscreen render target), --api <url.
+    // Everything else that isn't a flag is the scene path (a GLB file or
+    // an http(s) URL served by scene-api).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let headless = args.iter().any(|a| a == "--headless");
+    let api_base = args
+        .iter()
+        .position(|a| a == "--api")
+        .and_then(|i| args.get(i + 1))
+        .map(String::clone)
+        .or_else(|| std::env::var("SCENE_API_URL").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
+    let path = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .cloned()
         .unwrap_or_else(|| "fixtures/sample.glb".to_string());
     // Screenshot destination; work/ is gitignored scratch.
     std::fs::create_dir_all("work/screenshots").expect("create work/screenshots");
 
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
+    let default_plugins = DefaultPlugins
+        .set(WindowPlugin {
+                    primary_window: if headless {
+                        None
+                    } else {
+                        Some(Window {
                         title: "bevy-viewer".to_string(),
                         // GL backend reports an empty present-mode list; Fifo
                         // is the one mode GL always supports, so set it
                         // explicitly instead of AutoVsync's fallback dance.
                         present_mode: bevy::window::PresentMode::Fifo,
                         ..default()
-                    }),
+                    })
+                    },
+                    // Don't exit for having no windows in headless mode.
+                    exit_condition: if headless {
+                        bevy::window::ExitCondition::DontExit
+                    } else {
+                        bevy::window::ExitCondition::OnAllClosed
+                    },
                     ..default()
                 })
                 // Asset paths (scene files in work/, fixtures) resolve relative
@@ -92,9 +126,18 @@ fn main() {
                         features: WgpuFeatures::empty(),
                         ..default()
                     })),
-                    ..default()
-                }),
-        )
+            ..default()
+    });
+    // WinitPlugin is replaced by the ScheduleRunnerPlugin in headless
+    // mode (it drives the loop through window events).
+    let default_plugins = if headless {
+        default_plugins.disable::<bevy::winit::WinitPlugin>()
+    } else {
+        default_plugins
+    };
+
+    let mut app = App::new();
+    app.add_plugins(default_plugins)
         .insert_resource(RenderErrorHandler(
             // r600 (HD 5770) GLSL rejects textureGatherOffset on shadow
             // samplers, so SSAO's compute pipelines fail to compile on this
@@ -110,10 +153,58 @@ fn main() {
                 }
             },
         ))
+        .insert_resource(headless::Headless(headless))
         .insert_resource(ScenePath(path))
-        .add_systems(Startup, setup)
-        .add_systems(Update, (orbit_camera, screenshot_on_f12, auto_screenshot))
-        .run();
+        .insert_resource(api::spawn(&api_base))
+        .insert_resource(ApiEvents::default())
+        .insert_resource(state::App::default())
+        .insert_resource(state::PendingUploads::default())
+        .add_message::<scene::LoadModel>()
+        .add_plugins(EguiPlugin::default())
+        // Dev aid for the UI port: shared bevy_egui 0.40 (pinned in Cargo.toml).
+        .add_plugins(bevy_inspector_egui::quick::WorldInspectorPlugin::new())
+        .add_systems(
+            Startup,
+            (state::load_persist, scene::setup_scene, setup, state::initial_fetch).chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                orbit_camera,
+                screenshot_on_f12,
+                auto_screenshot,
+                pick_entity,
+                api::poll_api,
+                state::process_api_events,
+                state::save_persist,
+                state::tick_toasts,
+                state::poll_uploads,
+                scene::handle_load_model,
+                scene::await_scene,
+            ),
+        )
+        .add_systems(
+            bevy_egui::EguiPrimaryContextPass,
+            (
+                ui::top_bar,
+                ui::overview_panel,
+                ui::status_line,
+                ui::toasts_ui,
+                ui::info_card,
+                ui::handle_dropped_files,
+            )
+                .chain(),
+        )
+        .add_systems(Update, ui::apply_light_settings);
+
+    if headless {
+        // No winit: ScheduleRunnerPlugin provides the app runner.
+        app.add_plugins((
+            headless::HeadlessPlugin,
+            headless::runner_plugin(),
+        ));
+    }
+    app.run();
 }
 
 /// Which GLB to load, from the CLI argument.
@@ -122,11 +213,11 @@ struct ScenePath(String);
 
 /// Marker for the orbit-controlled camera.
 #[derive(Component)]
-struct OrbitCamera {
-    target: Vec3,
-    distance: f32,
-    yaw: f32,
-    pitch: f32,
+pub struct OrbitCamera {
+    pub target: Vec3,
+    pub distance: f32,
+    pub yaw: f32,
+    pub pitch: f32,
 }
 
 fn setup(
@@ -135,6 +226,9 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     asset_server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+    render_device: Res<RenderDevice>,
+    headless: Res<headless::Headless>,
 ) {
     // Ground reference plane (unit plane, scaled out).
     commands.spawn((
@@ -153,10 +247,22 @@ fn setup(
     ));
 
     // Camera orbiting the origin.
-    commands.spawn((
-        Camera3d::default(),
-        OrbitCamera { target: Vec3::ZERO, distance: 4.0, yaw: 0.8, pitch: 0.5 },
-    ));
+    if headless.0 {
+        // Render into the offscreen target instead of a window.
+        let (target, copier) = headless::make_render_target(&mut images, &render_device);
+        commands.spawn((
+            Camera3d::default(),
+            OrbitCamera { target: Vec3::ZERO, distance: 4.0, yaw: 0.8, pitch: 0.5 },
+            target,
+            Tonemapping::None, // bypass (this fork has no Linear variant)
+        ));
+        commands.spawn(copier);
+    } else {
+        commands.spawn((
+            Camera3d::default(),
+            OrbitCamera { target: Vec3::ZERO, distance: 4.0, yaw: 0.8, pitch: 0.5 },
+        ));
+    }
 
     // GLB scene: `#Scene0` selects the first scene in the file. Spawned
     // immediately; bevy materialises it once the asset loads.
@@ -198,6 +304,9 @@ fn auto_screenshot(
     time: Res<Time>,
     mut elapsed: Local<f32>,
     mut count: Local<u32>,
+    headless: Res<headless::Headless>,
+    mut shot: Option<ResMut<headless::ShotRequest>>,
+    mut pending: ResMut<state::PendingUploads>,
 ) {
     // GLB loading and first-frame shader compilation take a few seconds on
     // this machine, so keep shooting every few seconds instead of once.
@@ -206,10 +315,19 @@ fn auto_screenshot(
         *elapsed = 0.0;
         let path = format!("work/screenshots/shot-{:03}.png", *count);
         *count += 1;
-        eprintln!("[viewer] auto_screenshot -> {path}");
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path));
+        pending.0.push(path.clone());
+        if headless.0 {
+            // Offscreen target: the readback plugin saves the next frame.
+            eprintln!("[viewer] auto_screenshot -> {path}");
+            if let Some(ref mut s) = shot {
+                s.0 = Some(path);
+            }
+        } else {
+            eprintln!("[viewer] auto_screenshot -> {path}");
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(path));
+        }
     }
 }
 
@@ -217,12 +335,80 @@ fn screenshot_on_f12(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     mut counter: Local<u32>,
+    headless: Res<headless::Headless>,
+    mut pending: ResMut<state::PendingUploads>,
 ) {
-    if keys.just_pressed(KeyCode::F12) {
+    if !headless.0 && keys.just_pressed(KeyCode::F12) {
         *counter += 1;
         let path = format!("work/screenshots/shot-{:03}.png", *counter);
+        pending.0.push(path.clone());
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));
     }
+}
+
+// --- M-B2: raycast pick --------------------------------------------------
+
+/// Left-click on a 3D mesh sets `app.selected` (mirrors outliner click).
+fn pick_entity(
+    mouse: Res<ButtonInput<MouseButton>>,
+    q_window: Query<&Window>,
+    camera_q: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    targets: Query<(Entity, &Aabb, &GlobalTransform)>,
+    headless: Res<headless::Headless>,
+    mut app: ResMut<state::App>,
+) {
+    if headless.0 || !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let Ok(window) = q_window.single() else { return };
+    let Some(cursor) = window.cursor_position() else { return };
+    let Ok((camera, cam_transform)) = camera_q.single() else { return };
+    let Ok(ray) = camera.viewport_to_world(cam_transform, cursor) else { return };
+    let ray_origin = ray.origin;
+    let ray_dir = Vec3::from(ray.direction);
+
+    let mut best: Option<(Entity, f32)> = None;
+    for (entity, aabb, gt) in &targets {
+        let center: Vec3 = gt.transform_point(aabb.center.into());
+        let he = Vec3::from(aabb.half_extents) * gt.scale();
+        let min = center - he;
+        let max = center + he;
+        if let Some(t) = ray_aabb_intersection(ray_origin, ray_dir, min, max) {
+            if best.map_or(true, |(_, bt)| t < bt) {
+                best = Some((entity, t));
+            }
+        }
+    }
+    if let Some((entity, _)) = best {
+        app.selected = Some(entity);
+    }
+}
+
+/// Slab method for ray vs AABB.
+fn ray_aabb_intersection(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut tmin = 0.0f32;
+    let mut tmax = f32::INFINITY;
+    for i in 0..3 {
+        let d = dir[i];
+        if d.abs() < f32::EPSILON {
+            if origin[i] < min[i] || origin[i] > max[i] {
+                return None;
+            }
+            continue;
+        }
+        let inv_d = 1.0 / d;
+        let mut t0 = (min[i] - origin[i]) * inv_d;
+        let mut t1 = (max[i] - origin[i]) * inv_d;
+        if inv_d < 0.0 {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        tmin = tmin.max(t0);
+        tmax = tmax.min(t1);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if tmin > 0.0 { Some(tmin) } else { None }
 }

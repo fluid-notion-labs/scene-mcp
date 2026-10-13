@@ -56,3 +56,37 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 bevy = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
 bevy_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
 naga = { git = "https://github.com/fluid-notion-labs/wgpu-r600", branch = "r600-29.0.4" }
+# bevy_egui depends on individual bevy crates; without these entries they
+# resolve to registry copies that do NOT unify with the fork (types don't
+# match). Keep in sync with bevy_egui's bevy_* dependency list.
+bevy_app = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_asset = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_camera = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_color = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_core_pipeline = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_derive = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_ecs = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_image = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_input = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_log = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_math = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_mesh = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_picking = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_platform = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_reflect = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_shader = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_time = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_transform = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_ui_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_utils = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_window = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_winit = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+# pulled in by bevy-inspector-egui 0.37 (and bevy_egui 0.40's wider default
+# feature set); same unification rule as above.
+bevy_diagnostic = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_gizmos = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_light = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_material = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_pbr = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_state = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_tasks = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
