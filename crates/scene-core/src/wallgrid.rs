@@ -410,7 +410,7 @@ mod tests {
             scene
                 .add_primitive(
                     name,
-                    Primitive::Imported { mesh },
+                    Primitive::Imported { mesh, texture: None },
                     None,
                     Some(Transform::at(glam::Vec3::new(1.0, 1.0, 1.0))),
                 )
@@ -649,7 +649,12 @@ mod label_tests {
         for (name, size, at) in slabs {
             let mesh = MeshData::box_mesh(&size);
             scene
-                .add_primitive(name, Primitive::Imported { mesh }, None, Some(Transform::at(glam::Vec3::from_slice(&at))))
+                .add_primitive(
+                    name,
+                    Primitive::Imported { mesh, texture: None },
+                    None,
+                    Some(Transform::at(glam::Vec3::from_slice(&at))),
+                )
                 .unwrap();
         }
         scene

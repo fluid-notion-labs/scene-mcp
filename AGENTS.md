@@ -16,13 +16,14 @@ Scratch work (generated test data, experiments, downloads) goes in
 Two checkouts of this codebase exist, working different features; servers
 don't clash (full story: `docs/dev-setup.md`):
 
-- **This repo (`scene-mcp-materials`)** — HTTP/viewer on **8788**:
-  `SCENE_API_ADDR=127.0.0.1:8788 cargo run -p scene-api`; viewer at
-  http://127.0.0.1:8788/viewer/. MCP sessions here use `.pi/mcp.json`,
+- **This repo (`scene-mcp-geo`)** — HTTP/viewer on **8787** (flipped here
+  by `b04f49d`; the original scene-mcp checkout is dormant on that port):
+  `SCENE_API_ADDR=127.0.0.1:8787 cargo run -p scene-api`; viewer at
+  http://127.0.0.1:8787/viewer/. MCP sessions here use `.pi/mcp.json`,
   which overrides the user-level server with this checkout's `scene-mcp`
-  and `SCENE_API_URL=http://127.0.0.1:8788/api/scene`.
-- **`nursery/scene-mcp` (sibling checkout)** — owns **8787** and the
-  user-level `~/.pi/agent/mcp.json`. Never push scenes to 8787 from here.
+  and `SCENE_API_URL=http://127.0.0.1:8787/api/scene`.
+- **`nursery/scene-mcp-materials` (sibling checkout)** — owns **8788**
+  (`SCENE_API_ADDR=127.0.0.1:8788`). Never push scenes to 8788 from here.
 
 `scene-api` serves the static files itself: with it running, `/fixtures/`
 and `/work/` are reachable — no extra static server needed. Only if

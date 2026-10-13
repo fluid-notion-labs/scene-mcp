@@ -125,9 +125,19 @@ aggregation all live in core; the MCP layer is a thin façade.
 
 **Export** (`export_glb`): builds a `gltf-json::Root` plus one binary
 buffer. Each node becomes a glTF node with TRS; meshed nodes reference
-accessors into the binary chunk (POSITION/NORMAL/INDEX, 4-byte-aligned
-buffer views, min/max computed for POSITION). Then hand-rolled GLB chunk
-writing: `glTF` magic, JSON chunk (`0x4E4F534A`), BIN chunk (`0x004E4942`).
+accessors into the binary chunk (POSITION/NORMAL/INDEX/TEXCOORD_0,
+4-byte-aligned buffer views, min/max computed for POSITION). Then
+hand-rolled GLB chunk writing: `glTF` magic, JSON chunk (`0x4E4F534A`),
+BIN chunk (`0x004E4942`).
+
+UVs (`MeshData.tex_coords`, 2 floats per vertex) are written as a
+TEXCOORD_0 accessor only when the full vertex set has them. Imported
+nodes with an attached texture (`TextureData` — encoded image bytes +
+mime, kept on `Primitive::Imported`) get their image embedded as a
+buffer-view image with a shared repeat/linear sampler and a white
+base-color material bound to it; identical texture payloads are
+deduplicated into one image. Nodes without a texture fall back to the
+part-material base color below.
 
 Node `extras` carry:
 
@@ -146,9 +156,14 @@ optional — the glTF default for a material-less primitive is
 **Import** (`import_glb`): parses with the read-oriented `gltf` crate
 (GLB with embedded blob only — external-buffer `.gltf` is rejected in v0).
 Own exports round trip fully: names, hierarchy, part metadata, `scene_id`,
-and parametric dimensions are all restored. Foreign GLBs (e.g. Blender
-exports) import as `Primitive::Imported` opaque meshes hanging off the new
-scene root — visible and BOM-inert, but not editable.
+parametric dimensions, UVs and attached textures are all restored.
+Foreign GLBs (e.g. Blender exports) import as `Primitive::Imported`
+opaque meshes hanging off the new scene root — visible and BOM-inert,
+but not editable. TEXCOORD_0 survives only when every primitive of a
+mesh has it (merged partial UV sets would map arbitrary vertices to
+garbage coordinates); the texture comes from the first primitive's
+base-color image, embedded buffer-view images only (external URI images
+are skipped, same policy as external buffers).
 
 ## MCP surface (`scene-mcp`)
 
