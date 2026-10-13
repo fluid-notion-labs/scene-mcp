@@ -9,7 +9,11 @@ bevy = "0.19"
 # Native GL backend for machines without a Vulkan driver (llvmpipe/kms_swrast).
 bevy_render = { version = "0.19", features = ["gles"] }
 # UI panels (viewer-ui-spec.md port). 0.42 pairs with bevy 0.19.
-bevy_egui = "0.42"
+bevy_egui = "0.40"
+# 0.37 targets bevy 0.19 and requires bevy_egui 0.40 — pinned above so the
+# inspector and our UI share one bevy_egui/egui (two copies = two render
+# passes, inspector windows would never draw).
+bevy-inspector-egui = "0.37"
 # HTTP + SSE client to scene-api. Plain http:// to localhost; no TLS needed.
 ureq = { version = "3", default-features = false, features = ["json"] }
 base64 = { workspace = true }

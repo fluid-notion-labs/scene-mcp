@@ -81,3 +81,12 @@ bevy_ui_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branc
 bevy_utils = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
 bevy_window = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
 bevy_winit = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+# pulled in by bevy-inspector-egui 0.37 (and bevy_egui 0.40's wider default
+# feature set); same unification rule as above.
+bevy_diagnostic = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_gizmos = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_light = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_material = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_pbr = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_state = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy_tasks = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }

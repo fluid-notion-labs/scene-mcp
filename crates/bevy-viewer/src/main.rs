@@ -130,6 +130,8 @@ fn main() {
         .insert_resource(state::App::default())
         .add_message::<scene::LoadModel>()
         .add_plugins(EguiPlugin::default())
+        // Dev aid for the UI port: shared bevy_egui 0.40 (pinned in Cargo.toml).
+        .add_plugins(bevy_inspector_egui::quick::WorldInspectorPlugin::new())
         .add_systems(
             Startup,
             (state::load_persist, scene::setup_scene, setup, state::initial_fetch).chain(),
