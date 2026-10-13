@@ -6,8 +6,17 @@ use bevy::camera::primitives::Aabb;
 use bevy::gltf::GltfExtras;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
+use scene_core::PartInfo;
 
 use crate::state::{App, OutlinerNode};
+
+/// Stable `scene_id` from the GLB node `extras` (typed component).
+#[derive(Component, Clone, Debug)]
+pub struct SceneNodeId(pub String);
+
+/// Parsed `part` metadata from the GLB node `extras` (typed component).
+#[derive(Component, Clone, Debug)]
+pub struct NodePart(pub PartInfo);
 
 /// Internal: a downloaded model is ready to be instantiated.
 #[derive(Message, Clone)]
@@ -67,6 +76,7 @@ pub fn handle_load_model(
 pub fn await_scene(
     mut root: ResMut<SceneRoot>,
     mut app: ResMut<App>,
+    mut commands: Commands,
     children: Query<&Children>,
     names: Query<&Name>,
     extras: Query<&GltfExtras>,
@@ -87,6 +97,11 @@ pub fn await_scene(
         }
     }
     app.outliner = nodes;
+
+    // M-B1: parse extras into typed ECS components.
+    for child in kids.iter() {
+        attach_extras_components(child, &children, &extras, &mut commands);
+    }
 
     // Frame the camera on the model bounds.
     if let Some((min, max)) = scene_bounds(pending, &children, &transforms, &aabbs) {
@@ -128,6 +143,35 @@ fn collect_node(
         children: children_nodes,
         extras: extra_json,
     })
+}
+
+/// Recursively walk the loaded scene and attach typed components for
+/// `scene_id` and `part` metadata so downstream systems can query them.
+fn attach_extras_components(
+    entity: Entity,
+    children: &Query<&Children>,
+    extras: &Query<&GltfExtras>,
+    commands: &mut Commands,
+) {
+    if let Ok(e) = extras.get(entity) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&e.value) {
+            if let Some(obj) = val.as_object() {
+                if let Some(sid) = obj.get("scene_id").and_then(|v| v.as_str()) {
+                    commands.entity(entity).insert(SceneNodeId(sid.to_string()));
+                }
+                if let Some(part_val) = obj.get("part") {
+                    if let Ok(part) = serde_json::from_value::<PartInfo>(part_val.clone()) {
+                        commands.entity(entity).insert(NodePart(part));
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(kids) = children.get(entity) {
+        for kid in kids.iter() {
+            attach_extras_components(kid, children, extras, commands);
+        }
+    }
 }
 
 /// Compute the world-space AABB (min, max) covering all meshes under
