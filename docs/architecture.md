@@ -159,7 +159,33 @@ from serde+`schemars` param types), plus the tree as a resource:
 - **Inspection** — `list_objects(filter?)`, `get_tree()`, `get_node(id)`,
   `sweep_bbox(path, slabs?, footprint?, axis?, threshold?)` (slab-wise
   bbox profile of a GLB mesh with step detection; `scene-core::sweep`,
-  shared with the `scene-gen sweep` CLI)
+  shared with the `scene-gen sweep` CLI),
+  `scan_walls(path, footprint?, step?, hstep?, hlo?, hhi?, margin?)`
+  (bbox-interior wall-plane search: probe cells inward from each side
+  face, first-hit per cell, dominant distance clusters = wall planes;
+  `scene-core::scan`, shared with the `scene-gen walls` CLI),
+  `fit_wall_grid(path, footprint?, target_step?, visualize?)`
+  (wall-anchored grid: dominant plane per side, per-side wall thickness
+  via inward axis-ray crossings, voxel edge = thickness/k, origin
+  shifted so outer planes sit on voxel boundaries; `scene-core::wallgrid`;
+  the fit is stored in session state for `voxel_scan align`),
+  `voxel_scan(path, footprint?, voxel?, step?, animate?, align?, debug?)`
+  (exhaustive occupancy sweep, exact triangle-voxel clipping, rayon
+  parallel columns, CSR bucket index; `align: true` uses the stored fit
+  as grid anchor and adds an interior-air flood fill; a voxel counts as
+  solid only for overlaps with thickness on all three axes — a face
+  exactly on a voxel plane is solid only when its outward normal points
+  away from the voxel center, which keeps anchored wall reads at exactly
+  k voxels; `scene-core::voxels`, with `parity_fill` (pair surface runs
+  per column and fill the material body between them) and
+  `interior_fill` (exterior flood fill marks enclosed air)),
+  `label_walls(path, footprint?, visualize?)` (classifies wall voxels as
+  outer sheet / core / inner sheet per facade on the anchored grid:
+  endpoints from geometry — outer plane and plane ± per-side measured
+  thickness, phase-resolved against grid boundaries — checked against
+  parity-filled solid; missing endpoints = mismatches (openings, slab
+  overlaps); green/amber/blue/grey visualization;
+  `scene-core::wallgrid::label_walls`)
   and the `scene://tree` resource
 - **Authoring** — `create_group(name, parent?)`,
   `add_primitive(kind, dimensions, name, parent?, position?)`,

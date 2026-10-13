@@ -23,7 +23,7 @@ use std::process::exit;
 
 use scene_gen::{Availability, GenOptions, GenProvider, GenInput};
 use scene_core::sweep;
-use scene_gen::probe;
+
 use scene_gen::meshy::MeshyProvider;
 use scene_gen::tripo::TripoProvider;
 
@@ -163,8 +163,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 None => [1.0; 3],
             };
-            let scans = probe::scan(&scene, scale, step, hstep, hlo, hhi, margin)?;
-            print!("{}", probe::report(&scans, step, hstep, 0.25));
+            let params = scene_core::scan::ScanParams { step, hstep, hlo, hhi, margin };
+            let scans = scene_core::scan::scan(&scene, scale, &params, None, None)?;
+            print!("{}", scene_core::scan::report(&scans, &params, 0.25));
             Ok(())
         }
         "inspect" => {

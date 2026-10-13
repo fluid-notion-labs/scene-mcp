@@ -339,3 +339,94 @@ user-approved scope discussion)
   `scene-gen sweep` CLI and the `sweep_bbox` MCP tool), footprint
   option scales the report to metres. Verified on the exp-02 Meshy
   model: walls to ~3.0 m, hip roof 3.0–4.1 m, chimney stub on top.
+- [x] 35. **Viewer annotations channel.** *Shipped 2026-10-12.* Transient
+  overlay boxes driven by tools: scene-api stores an annotation list
+  (`GET/POST/DELETE /api/annotations`), bumps a rev broadcast as an SSE
+  `annotations` event; the viewer refetches and redraws wireframe boxes
+  (yellow default, per-item color). Lets any MCP tool visualize its
+  intermediate state over the currently loaded model without pushing
+  scenes. Photos: 5 re-uploaded after the restart that shipped this.
+- [x] 36. **Wall-plane scan (`scan_walls`).** *Shipped 2026-10-12.* The
+  bbox-interior search: probe cells (default 0.25 m) march inward from
+  each side face; exact triangle-vs-cell clipping records first hit per
+  cell; densest-distance clusters extracted as planes — dominant plane
+  per side is where the wall mostly is. `scene-core::scan` (supersedes
+  scene-gen probe.rs), `scene-gen walls` CLI + `scan_walls` MCP tool.
+  `visualize` streams a full-height probe bar per side (color-coded
+  plane slabs remain after the run). Verified on the decimated
+  building-v2: x+ wall at bbox face (94%), x- dominant 0.90 m (47%),
+  z- 1.05/0.86 m, z+ 1.84/0.20 m.
+- [x] 37. **Exhaustive voxel occupancy scan (`voxel_scan`).** *Shipped
+  2026-10-12.* Sweeps a grid of voxels through the whole mesh bbox
+  (layers bottom-up), exact triangle-voxel clipping classifies each as
+  solid/open. `scene-core::voxels`, MCP tool with `voxel`/`step`/
+  `sleep_ms`/`debug`; solid voxels visualize live (house builds up like
+  a printer). Verified on decimated building-v2 @ 0.5 m: 21×9×25 = 4725
+  voxels, 1661 solid (35.2%); layer profile walls ~130, eave spread 480,
+  chimney 6. Surface voxelization: interior voxels are open (flood-fill
+  interior = future work).
+- [x] 38. **Wall-grid fit (`fit_wall_grid`).** *Shipped 2026-10-13.* Note:
+  measured t varies per side on the real model (181–326 mm — mixed wall
+  construction / measurement noise through windows); the pooled median
+  drives the step and per-side medians are surfaced in the report for
+  later per-side refinement.
+Anchor the voxel grid to the
+  house, not the world, so wall construction tiles exactly: from
+  `scan_walls`'s dominant planes take yaw (mean facade normal direction);
+  fine inward rays per dominant plane (0.02 m probe steps, triangle
+  clipping) measure the wall slab thickness per side; `t` = median over
+  inlier clusters (openings/roof rejected); `k = round(t / 0.09 m)`
+  clamped to 2..=6, `step = t / k`; shift the grid origin per axis so the
+  dominant *outer* wall planes lie on voxel boundary planes. Output
+  `GridFit { yaw, origin, step, t, k, planes }` in scan session state +
+  report (t in mm, k, step, per-side residuals). Acceptance: on the
+  decimated building-v2, the fit reports a consistent t across sides and
+  a fine scan at the fitted step shows the wall cross-section as
+  sheet/core/sheet with integer core thickness.
+- [x] 39. **Anchored fine voxel scan + interior fill.** *Shipped
+  2026-10-13.* Verified on building-v2: 90×42×107 at 102.4 mm, interior
+  fill reports 444 voxels — the model's window/door openings leak, so
+  interior air is undercounted on holey meshes (expected; use the
+  signature/pairing path for labeling, not global interior connectivity).
+`voxel_scan`
+  accepts an optional `GridFit`: rotate triangles into the grid frame,
+  scan at fit origin/step (defaults unchanged). Add the deferred #37
+  flood-fill: flood exterior air from the bbox shell inward through open
+  voxels; enclosed non-solid voxels classify as interior air. Result
+  classes: solid / interior / exterior per voxel (stored alongside the
+  boxes). Acceptance: @ fitted step the interior of the building-v2
+  model classifies as interior (roof void and rooms), no leakage
+  through the wall sheets.
+- [x] 40. **Sheet labeling (`label_walls`).** *Shipped 2026-10-13.*
+  Landed differently than planned: parity fill (pair surface runs per
+  column, fill the material body) + geometry-resolved endpoints (outer
+  plane, plane ± per-side thickness, phase-resolved) instead of air
+  adjacency — surface voxelization leaves interior sheet voxels unmarked
+  when phase puts a face mid-voxel. Verified on building-v2: x- 1890/0
+  mismatches, x+ 2606/390, z- 1040/745, z+ 1393/392 (mismatches =
+  openings/slab overlaps). Face-touch semantics: solid only for
+  volumetric overlap; a face exactly on a voxel plane is solid when its
+  outward normal points away from the voxel center.
+Classify wall voxels by air
+  adjacency: adjacent exterior air = outer sheet, adjacent interior air
+  = inner sheet, else core. Column signature check along the wall
+  normal: outer sheet + (k−2) core + inner sheet; mismatches are
+  openings/details (reported per side). Visualization: three distinct
+  colors via the annotations channel + counts in the report. Acceptance:
+  on building-v2 the four facades show sheet/core/sheet columns and the
+  window/door openings surface as signature mismatches.
+- [ ] 41. **L3 brick relay (per wall patch).** Subdivide wall leaf voxels
+  into running-bond brick cells (~230 × 76 mm face × leaf thickness,
+  mortar folded into spacing) in patch-local space; leaf surfaces on
+  voxel faces keep courses clean (partial bricks only at
+  corners/openings, like real cuts). Per-brick color sampled from the
+  mesh texture at the brick's face position. Acceptance: one facade of
+  building-v2 relays to bricks with plausible coursing and texture-driven
+  color variation; brick counts per facade in the report.
+- [ ] 42. **Explode mode in the viewer.** Per-part explode offset vectors
+  (wall bricks along wall normal, roof up, openings forward, floors
+  vertical; staggered by course/layer) with a viewer slider to scrub the
+  disassembly (park at 50% to inspect the sandwich). Instanced boxes;
+  ~20–30k bricks must stay interactive. Acceptance: building-v2 relays
+  to bricks and scrubs from assembled to fully exploded at interactive
+  frame rate.

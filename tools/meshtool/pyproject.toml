@@ -1,0 +1,9 @@
+[project]
+name = "meshtool"
+version = "0.1.0"
+description = "Scratch mesh-processing toolkit (trimesh) for scene-mcp experiments"
+requires-python = ">=3.10"
+dependencies = ["trimesh>=4", "numpy", "fast-simplification"]
+
+[tool.uv]
+package = false

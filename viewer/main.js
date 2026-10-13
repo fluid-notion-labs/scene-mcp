@@ -25,10 +25,9 @@ const logLevel = (() => {
 // log() to avoid a feedback loop).
 const apiBase = () =>
   document.getElementById("api-url").value.trim().replace(/\/+$/, "");
-// Everything talks to scene-api: the API-base field if set, else the
-// origin this page was served from (scene-api serves the viewer itself,
-// so blank means "this server").
-const baseUrl = () => apiBase() || location.origin;
+// Everything talks to scene-api: the origin this page was served from
+// (scene-api serves the viewer itself).
+const baseUrl = () => location.origin;
 const logQueue = [];
 let logTimer = null;
 function log(level, msg, ...rest) {
@@ -307,8 +306,6 @@ log("info", `viewer ${VERSION} started (log level ${logLevel})`);
 
 const statusEl = document.getElementById("status");
 const infoEl = document.getElementById("info");
-const apiUrl = document.getElementById("api-url");
-const btnRefresh = document.getElementById("btn-refresh");
 
 const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true });
 renderer.setSize(innerWidth, innerHeight);
@@ -337,8 +334,6 @@ scene.add(ambient);
 dir.visible = localStorage.getItem("viewer_directional") !== "0";
 
 const overviewEl = document.getElementById("overview");
-const overviewBody = document.getElementById("overview-body");
-const overviewCaret = document.getElementById("overview-caret");
 const ambientSlider = document.getElementById("set-ambient");
 const ambientVal = document.getElementById("set-ambient-val");
 const dirToggle = document.getElementById("set-directional");
@@ -362,20 +357,8 @@ const setOverview = (open) => {
 };
 document.getElementById("btn-overview").onclick = () =>
   setOverview(overviewEl.style.display !== "block");
-document.getElementById("btn-overview-close").onclick = () => setOverview(false);
-overviewEl.style.display = localStorage.getItem("viewer_overview_open") === "1" ? "block" : "none";
-
-// accordion body: click the header to collapse/expand, state persisted
-const setOverviewBody = (open) => {
-  overviewBody.style.display = open ? "block" : "none";
-  overviewCaret.textContent = open ? "▾" : "▸";
-  localStorage.setItem("viewer_overview_body", open ? "1" : "0");
-};
-document.getElementById("overview-header").onclick = (e) => {
-  if (e.target.tagName === "BUTTON") return;
-  setOverviewBody(overviewBody.style.display !== "block");
-};
-setOverviewBody(localStorage.getItem("viewer_overview_body") !== "0");
+// open by default (first visit); remember explicit close/open afterwards
+overviewEl.style.display = localStorage.getItem("viewer_overview_open") !== "0" ? "block" : "none";
 
 // Photos/Videos accordion sections inside the overview
 function bindAccordion(headerId, bodyId, caretId, key, defaultOpen) {
@@ -394,7 +377,179 @@ function bindAccordion(headerId, bodyId, caretId, key, defaultOpen) {
   set(stored === null ? defaultOpen : stored === "1");
   return () => body.style.display === "block";
 }
+bindAccordion("acc-projects-header", "acc-projects-body", "acc-projects-caret", "viewer_projects_open", true);
 bindAccordion("acc-settings-header", "acc-settings-body", "acc-settings-caret", "viewer_settings_open", false);
+bindAccordion("acc-scan-header", "acc-scan-body", "acc-scan-caret", "viewer_scan_open", false);
+
+// --- scan panel (user-initiated scans via scene-api /api/scan) -------------
+const scanMode = document.getElementById("scan-mode");
+const scanStatus = document.getElementById("scan-status");
+let scanPoll = null;
+
+scanMode.onchange = () => {
+  document.getElementById("scan-voxel-params").style.display =
+    scanMode.value === "voxels" ? "block" : "none";
+  document.getElementById("scan-walls-params").style.display =
+    scanMode.value === "walls" ? "block" : "none";
+  document.getElementById("scan-layout-params").style.display =
+    scanMode.value === "layout" ? "block" : "none";
+  updateRoofPlane();
+};
+
+// --- roof height plane (layout mode) ---------------------------------------
+// A translucent horizontal plane at the roof height over the loaded
+// model, so the user can see (and tune) where walls end.
+let roofPlane = null;
+
+function updateRoofPlane() {
+  if (roofPlane) {
+    scene.remove(roofPlane);
+    roofPlane.geometry.dispose();
+    roofPlane.material.dispose();
+    roofPlane = null;
+  }
+  if (scanMode.value !== "layout" || !root) return;
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  // Raw-to-real height scale, same formula as scene-core's
+  // suggested_scale: sy = sqrt(sx * sz) from the footprint inputs.
+  let sy = 1;
+  const fp = document.getElementById("scan-footprint").value.trim();
+  const m = fp.match(/([\d.]+)\s*x\s*([\d.]+)/i);
+  if (m && size.x > 1e-6 && size.z > 1e-6) {
+    sy = Math.sqrt((parseFloat(m[1]) / size.x) * (parseFloat(m[2]) / size.z));
+  }
+  const roofH = parseFloat(document.getElementById("scan-roof").value) || 3;
+  const geo = new THREE.PlaneGeometry(size.x * 1.05, size.z * 1.05);
+  roofPlane = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    color: 0xff8c42, transparent: true, opacity: 0.22,
+    side: THREE.DoubleSide, depthWrite: false,
+  }));
+  roofPlane.rotation.x = -Math.PI / 2;
+  roofPlane.position.set(
+    (box.min.x + box.max.x) / 2,
+    box.min.y + roofH / sy,
+    (box.min.z + box.max.z) / 2
+  );
+  scene.add(roofPlane);
+}
+
+document.getElementById("scan-roof").addEventListener("input", updateRoofPlane);
+document.getElementById("scan-footprint").addEventListener("input", () => {
+  if (scanMode.value === "layout") updateRoofPlane();
+});
+
+// Voxels cache hint for layout mode.
+function updateVoxelsNote(s) {
+  const note = document.getElementById("scan-voxels-note");
+  if (!note) return;
+  if (s && s.voxels) {
+    note.textContent = `cached voxels: ${s.voxels.voxel} m grid, ${s.voxels.solid} solid — Run reuses them`;
+  } else {
+    note.textContent = "no cached voxels yet — Run scans them first";
+  }
+}
+function refreshVoxelsNote() {
+  fetch(`${baseUrl()}/api/scan`).then(r => r.json()).then(updateVoxelsNote).catch(() => {});
+}
+refreshVoxelsNote();
+
+// Track the last same-origin model URL so the path field prefills from
+// whatever the user is currently looking at.
+let lastModelPath = "";
+const _fetchGlb = fetchGlb;
+fetchGlb = async function (url, label) {
+  try {
+    const u = new URL(url, location.href);
+    if (u.origin === location.origin && /\/api\/scene\.glb$/.test(u.pathname) === false) {
+      lastModelPath = decodeURIComponent(u.pathname.replace(/^\//, ""));
+      const pathInput = document.getElementById("scan-path");
+      if (pathInput && !pathInput.value) pathInput.value = lastModelPath;
+    }
+  } catch { /* non-URL */ }
+  const r = await _fetchGlb(url, label);
+  // Persist the last successfully loaded model so a page refresh
+  // restores it instead of falling back to the live scene.
+  try {
+    const u = new URL(url, location.href);
+    if (u.origin === location.origin && root) {
+      localStorage.setItem("viewer_last_model", JSON.stringify({
+        url: u.pathname + u.search,
+        label,
+      }));
+    }
+  } catch { /* non-URL */ }
+  updateRoofPlane(); // new model → re-place the roof plane
+  return r;
+};
+
+async function pollScan() {
+  try {
+    const res = await fetch(`${baseUrl()}/api/scan`);
+    const s = await res.json();
+    scanStatus.textContent = s.running ? `running: ${s.mode} — ${s.progress}` : (s.progress || "idle");
+    scanStatus.style.color = s.running ? "#ffd94f" : "#888";
+    updateVoxelsNote(s);
+    if (!s.running && scanPoll) {
+      clearInterval(scanPoll);
+      scanPoll = null;
+    }
+  } catch (e) {
+    scanStatus.textContent = `status failed: ${e.message}`;
+  }
+}
+
+document.getElementById("btn-scan-run").onclick = async () => {
+  const body = {
+    path: document.getElementById("scan-path").value.trim(),
+    mode: scanMode.value,
+    footprint: document.getElementById("scan-footprint").value.trim() || null,
+  };
+  if (!body.path) {
+    scanStatus.textContent = "no model path";
+    return;
+  }
+  if (scanMode.value === "voxels") {
+    body.voxel = parseFloat(document.getElementById("scan-voxel").value) || 0.5;
+    if (document.getElementById("scan-animate").checked) body.animate = true;
+  } else if (scanMode.value === "layout") {
+    body.algo = document.getElementById("scan-algo").value;
+    body.roof_h = parseFloat(document.getElementById("scan-roof").value) || 3;
+    body.min_len = parseFloat(document.getElementById("scan-minlen").value) || 1;
+  } else if (scanMode.value === "fit" || scanMode.value === "sheets") {
+    // fit/sheets take just path + footprint (target_step stays default).
+  } else {
+    body.pause_ms = parseInt(document.getElementById("scan-pause").value, 10);
+  }
+  try {
+    const res = await fetch(`${baseUrl()}/api/scan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      scanStatus.textContent = `start failed: ${res.status} ${await res.text()}`;
+      return;
+    }
+    scanStatus.textContent = "starting…";
+    if (!scanPoll) scanPoll = setInterval(pollScan, 1000);
+    pollScan();
+  } catch (e) {
+    scanStatus.textContent = `start failed: ${e.message}`;
+  }
+};
+
+document.getElementById("btn-scan-stop").onclick = async () => {
+  await fetch(`${baseUrl()}/api/scan`, { method: "DELETE" });
+  scanStatus.textContent = "stop requested…";
+};
+
+document.getElementById("btn-scan-clear").onclick = async () => {
+  await fetch(`${baseUrl()}/api/annotations`, { method: "DELETE" });
+};
+
+setInterval(() => { if (scanPoll) pollScan(); }, 5000); // safety net
+pollScan(); // initial status
 const photosOpen = bindAccordion("acc-photos-header", "acc-photos-body", "acc-photos-caret", "viewer_photos_open", true);
 bindAccordion("acc-videos-header", "acc-videos-body", "acc-videos-caret", "viewer_videos_open", false);
 bindAccordion("acc-debug-header", "acc-debug-body", "acc-debug-caret", "viewer_debug_open", false);
@@ -439,53 +594,94 @@ function showDebug() {
     .catch(() => {});
 }
 
-// --- projects popup ----------------------------------------------------
-// Saved scenes listed by scene-api (/api/projects) as a hierarchical tree;
-// wide button along the top opens the popup, click a scene to view it.
-const projectsEl = document.getElementById("projects");
+// --- projects (inside the overview panel) --------------------------------
+// Saved scenes listed by scene-api (/api/projects) as a hierarchical tree,
+// rendered into the Projects accordion; click a scene to view it.
+const projectsList = document.getElementById("projects-list");
+
+// Edit mode: tombstone projects from the picker. Restoring a
+// tombstoned project is done by the agent (POST /api/projects/tombstone
+// with disabled:false).
+let editMode = localStorage.getItem("viewer_edit_mode") === "1";
+const btnEdit = document.getElementById("btn-edit");
+
+function setEditMode(on) {
+  editMode = on;
+  localStorage.setItem("viewer_edit_mode", on ? "1" : "0");
+  btnEdit.classList.toggle("active", on);
+  btnEdit.textContent = on ? "✓ Done" : "✎ Edit";
+  refreshProjects(); // re-render with/without tombstones
+}
+btnEdit.onclick = () => setEditMode(!editMode);
+btnEdit.classList.toggle("active", editMode);
+if (editMode) btnEdit.textContent = "✓ Done";
 
 function renderProjectTree(node, container, depth) {
   for (const child of node.children || []) {
     const isScene = !!child.url;
+    const disabled = !!child.disabled;
+    if (disabled && !editMode) {
+      renderProjectTree(child, container, depth);
+      continue;
+    }
     const row = document.createElement("div");
-    row.className = "p-node " + (isScene ? "p-scene" : "p-dir");
+    row.className = "p-node " + (isScene ? "p-scene" : "p-dir") + (disabled ? " tombstoned" : "");
     row.style.paddingLeft = 8 + depth * 14 + "px";
-    row.textContent = (isScene ? "" : "▸ ") + child.name.replace(/\.glb$/i, "");
-    if (isScene) {
+    const label = document.createElement("span");
+    label.className = "p-label";
+    label.textContent = (isScene ? (disabled ? "† " : "") : "▸ ") + child.name.replace(/\.glb$/i, "");
+    row.appendChild(label);
+    if (isScene && !disabled) {
       row.onclick = () => {
-        projectsEl.style.display = "none";
         fetchGlb(new URL(child.url, baseUrl()).href, child.name);
       };
+    } else if (disabled) {
+      row.title = "tombstoned — ask the agent to re-enable";
+    }
+    if (isScene && editMode) {
+      const x = document.createElement("span");
+      x.className = "tomb-x";
+      x.textContent = "✕";
+      x.title = disabled ? "tombstoned" : "tombstone this project";
+      if (!disabled) {
+        x.onclick = async (e) => {
+          e.stopPropagation();
+          try {
+            await fetch(new URL("/api/projects/tombstone", baseUrl()).href, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ url: child.url, disabled: true }),
+            });
+            row.classList.add("tombstoned");
+            label.textContent = "† " + child.name.replace(/\.glb$/i, "");
+            x.title = "tombstoned";
+            x.onclick = null;
+            x.style.opacity = ".35";
+            x.style.cursor = "default";
+          } catch (err) {
+            setStatus(`tombstone failed: ${err.message}`, true);
+          }
+        };
+      }
+      row.appendChild(x);
     }
     container.appendChild(row);
     renderProjectTree(child, container, depth + 1);
   }
 }
 
-async function toggleProjects() {
-  const open = projectsEl.style.display !== "block";
-  if (open) {
-    const list = document.getElementById("projects-list");
-    list.textContent = "loading…";
-    try {
-      const tree = await (await fetch(new URL("/api/projects", baseUrl()).href)).json();
-      list.textContent = "";
-      renderProjectTree(tree, list, 0);
-      if (!list.children.length) list.textContent = "no saved scenes found";
-    } catch (e) {
-      list.textContent = `failed: ${e.message}`;
-    }
+async function refreshProjects() {
+  projectsList.textContent = "loading…";
+  try {
+    const tree = await (await fetch(new URL("/api/projects", baseUrl()).href)).json();
+    projectsList.textContent = "";
+    renderProjectTree(tree, projectsList, 0);
+    if (!projectsList.children.length) projectsList.textContent = "no saved scenes found";
+  } catch (e) {
+    projectsList.textContent = `failed: ${e.message}`;
   }
-  projectsEl.style.display = open ? "block" : "none";
 }
-
-document.getElementById("btn-projects").onclick = toggleProjects;
-document.addEventListener("click", (e) => {
-  if (projectsEl.style.display === "block" &&
-      !projectsEl.contains(e.target) && e.target.id !== "btn-projects") {
-    projectsEl.style.display = "none";
-  }
-});
+refreshProjects();
 
 // --- scene tree ------------------------------------------------------------
 // Hierarchical outliner built from the loaded GLB; lives inside the
@@ -574,21 +770,7 @@ const photoCamRoot = new THREE.Group();
 scene.add(photoCamRoot);
 const photoCamObjects = new Map(); // photo id -> { cam, sig }
 let showPhotoCams = localStorage.getItem("viewer_photo_cams") !== "0";
-
-const btnCams = document.getElementById("btn-cams");
-function updateCamsButton() {
-  btnCams.textContent = showPhotoCams ? "📐 Cameras ✓" : "📐 Cameras";
-  btnCams.style.background = showPhotoCams ? "#2b4a37" : "";
-}
-btnCams.onclick = () => {
-  showPhotoCams = !showPhotoCams;
-  localStorage.setItem("viewer_photo_cams", showPhotoCams ? "1" : "0");
-  photoCamRoot.visible = showPhotoCams;
-  updateCamsButton();
-  log("info", `photo cameras ${showPhotoCams ? "shown" : "hidden"}`);
-};
 photoCamRoot.visible = showPhotoCams;
-updateCamsButton();
 
 // --- spatial feature overlays (extras.part.features) ----------------------
 // Semantic plane regions on parts (feature #21): a rectangle in the node's
@@ -607,22 +789,9 @@ const ROLE_COLORS = {
 const featureOverlays = []; // per-mesh overlay groups from the last load
 let showFeatures = localStorage.getItem("viewer_features") !== "0";
 
-const btnFeatures = document.getElementById("btn-features");
-function updateFeaturesButton() {
-  btnFeatures.textContent = showFeatures ? "📋 Features ✓" : "📋 Features";
-  btnFeatures.style.background = showFeatures ? "#2b4a37" : "";
-}
-btnFeatures.onclick = () => {
-  showFeatures = !showFeatures;
-  localStorage.setItem("viewer_features", showFeatures ? "1" : "0");
-  applyFeatureVisibility();
-  updateFeaturesButton();
-  log("info", `feature overlays ${showFeatures ? "shown" : "hidden"}`);
-};
 function applyFeatureVisibility() {
   for (const g of featureOverlays) g.visible = showFeatures;
 }
-updateFeaturesButton();
 
 function addFeatureOverlays(model) {
   model.updateMatrixWorld(true);
@@ -769,18 +938,39 @@ function clearModel() {
   if (content) { content.innerHTML = ""; content.classList.add("empty"); content.textContent = "no scene loaded"; }
 }
 
+// Meshes stripped by external tools (e.g. manifold weld/decimate drop
+// materials) get GLTFLoader's default material — fully metallic, which
+// renders black with no environment map. Detect that signature (white,
+// metalness 1, roughness 1, no map) and give them a neutral default.
+function defaultMissingMaterials(root) {
+  let fixed = 0;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (!mat) return;
+    if (mat.isMeshStandardMaterial && !mat.map && mat.metalness === 1 &&
+        mat.roughness === 1 && mat.color && mat.color.getHex() === 0xffffff) {
+      o.material = new THREE.MeshStandardMaterial({ color: 0xbfb8ae, roughness: 0.9, metalness: 0 });
+      fixed++;
+    }
+  });
+  return fixed;
+}
+
 function loadGlb(buffer, label) {
   log("debug", `${label}: parsing ${buffer.byteLength} bytes`);
   new GLTFLoader().parse(buffer, "", (gltf) => {
     clearModel();
     featureOverlays.length = 0;
     root = gltf.scene;
+    const fixed = defaultMissingMaterials(root);
     scene.add(root);
     buildTreePanel(root);
     const n = addLabels(root);
     const nf = addFeatureOverlays(root);
     frame(root);
     setStatus(`${label} — ${gltf.scene.children.length} root node(s)`);
+    if (fixed) log("debug", `${label}: default-material ${fixed} mesh(es) with none`);
     if (n) log("debug", `${label}: rendered ${n} part label(s)`);
     if (nf) log("debug", `${label}: rendered ${nf} feature overlay(s)`);
   }, (err) => setStatus(`parse error: ${err}`, true));
@@ -914,6 +1104,75 @@ document.getElementById("file").addEventListener("change", async (e) => {
 
 const liveUrl = () => new URL("/api/scene.glb", baseUrl()).href;
 
+// --- annotations (transient overlay boxes from tools) ---------------------
+// Tools (e.g. wall-scan visualization) POST box lists to
+// /api/annotations; scene-api bumps the annotation_rev and every viewer
+// re-fetches and redraws. Rendered as yellow-style wireframe boxes.
+let annotationGroup = null;
+
+let annotationsQueued = false;
+let annotationsLastRefresh = 0;
+
+async function refreshAnnotations() {
+  // Scans can post ~60 updates/s; rebuild at most ~3x/s and coalesce.
+  const now = performance.now();
+  if (now - annotationsLastRefresh < 300) {
+    if (!annotationsQueued) {
+      annotationsQueued = true;
+      setTimeout(() => { annotationsQueued = false; refreshAnnotations(); }, 300);
+    }
+    return;
+  }
+  annotationsLastRefresh = performance.now();
+  try {
+    const res = await fetch(`${baseUrl()}/api/annotations`);
+    if (!res.ok) return;
+    const list = await res.json();
+    if (annotationGroup) {
+      scene.remove(annotationGroup);
+      for (const child of annotationGroup.children) {
+        child.geometry.dispose();
+        child.material.dispose();
+      }
+      annotationGroup = null;
+    }
+    if (!list.length) return;
+    // Merge boxes into ONE LineSegments per color (a 0.1 m voxel scan
+    // produces tens of thousands of boxes; per-box objects would be
+    // tens of thousands of draw calls).
+    const pattern = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)).attributes.position.array;
+    const byColor = new Map();
+    for (const a of list) {
+      const key = a.color || "#ffd94f";
+      if (!byColor.has(key)) byColor.set(key, []);
+      byColor.get(key).push(a);
+    }
+    annotationGroup = new THREE.Group();
+    for (const [color, items] of byColor) {
+      const positions = new Float32Array(items.length * pattern.length);
+      for (let i = 0; i < items.length; i++) {
+        const a = items[i];
+        const base = i * pattern.length;
+        for (let v = 0; v < pattern.length; v += 3) {
+          positions[base + v] = pattern[v] * a.size[0] + a.center[0];
+          positions[base + v + 1] = pattern[v + 1] * a.size[1] + a.center[1];
+          positions[base + v + 2] = pattern[v + 2] * a.size[2] + a.center[2];
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      annotationGroup.add(new THREE.LineSegments(
+        geo,
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 })
+      ));
+    }
+    scene.add(annotationGroup);
+    log("debug", `annotations: ${list.length} box(es) in ${byColor.size} batch(es)`);
+  } catch (e) {
+    log("debug", `annotations refresh failed: ${e}`);
+  }
+}
+
 function connectLive() {
   if (liveEvents) liveEvents.close();
   // SSE: scene-api sends a named "changed" event on every scene change;
@@ -939,6 +1198,9 @@ function connectLive() {
     refreshVideoBadge();
     showVids();
   });
+  liveEvents.addEventListener("annotations", (ev) => {
+    refreshAnnotations();
+  });
   liveEvents.onerror = (ev) => {
     // EventSource reconnects by itself while readyState is CONNECTING;
     // if it gave up entirely (CLOSED), retry on our own after a pause.
@@ -955,12 +1217,25 @@ function connectLive() {
 // Live by default: connect on startup (scene-api must be running; the
 // auto-reconnect handles it coming up later). Open Model and Projects
 // remain available for offline viewing.
-btnRefresh.style.display = "";
 connectLive();
 refreshPhotoCams();
-fetchGlb(liveUrl(), "live scene");
-
-btnRefresh.onclick = () => fetchGlb(liveUrl(), "live scene");
+// Restore the last project/model the user was viewing; fall back to the
+// live scene if nothing is stored or it no longer loads.
+(function restoreLastModel() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem("viewer_last_model") || "null"); } catch { }
+  if (saved && saved.url) {
+    const target = new URL(saved.url, location.href).href;
+    fetch(target, { method: "HEAD" })
+      .then((r) => {
+        if (r.ok) fetchGlb(target, saved.label || saved.url);
+        else fetchGlb(liveUrl(), "live scene");
+      })
+      .catch(() => fetchGlb(liveUrl(), "live scene"));
+  } else {
+    fetchGlb(liveUrl(), "live scene");
+  }
+})();
 
 const dropEl = document.getElementById("drop");
 addEventListener("dragover", (e) => { e.preventDefault(); dropEl.style.display = "flex"; });

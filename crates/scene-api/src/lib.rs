@@ -14,7 +14,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, options, put};
+use axum::routing::{get, options, post, put};
 use axum::Router;
 use scene_core::Scene;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,64 @@ pub struct AppState {
     logs: Arc<Mutex<LogBuffer>>,
     photos: Arc<Mutex<PhotoStore>>,
     videos: Arc<Mutex<VideoStore>>,
+    /// Transient overlay boxes (e.g. wall-scan probe/plane visualization).
+    annotations: Arc<Mutex<Vec<Annotation>>>,
+    /// Bumped when annotations change; SSE clients re-fetch the list.
+    annotation_rev: Arc<tokio::sync::watch::Sender<u64>>,
+    /// User-initiated scan runner state (viewer Scan panel).
+    scan: Arc<ScanState>,
+}
+
+/// Voxel grid from the most recent voxels-mode run, so layout mode can
+/// reuse it instead of rescanning.
+struct CachedVoxels {
+    result: scene_core::voxels::VoxelResult,
+    footprint: Option<String>,
+    voxel: f64,
+    step: f64,
+}
+
+/// State of the at-most-one background scan started via POST /api/scan.
+pub struct ScanState {
+    pub running: std::sync::atomic::AtomicBool,
+    pub cancel: std::sync::atomic::AtomicBool,
+    /// Stop signal for external scanners (MCP-driven visualizations): they
+    /// poll GET /api/scan/stop, which returns and clears this flag.
+    pub stop: std::sync::atomic::AtomicBool,
+    pub mode: Mutex<String>,
+    pub progress: Mutex<String>,
+    /// Voxel grid cache for layout mode.
+    last_voxels: Mutex<Option<CachedVoxels>>,
+    /// Stored wall-grid fit ("fit" mode); "sheets" scans with it.
+    fit: Mutex<Option<scene_core::wallgrid::GridFit>>,
+}
+
+impl Default for ScanState {
+    fn default() -> Self {
+        ScanState {
+            running: std::sync::atomic::AtomicBool::new(false),
+            cancel: std::sync::atomic::AtomicBool::new(false),
+            stop: std::sync::atomic::AtomicBool::new(false),
+            mode: Mutex::new(String::new()),
+            progress: Mutex::new(String::new()),
+            last_voxels: Mutex::new(None),
+            fit: Mutex::new(None),
+        }
+    }
+}
+
+/// A translucent overlay box in scene coordinates, drawn by the viewer.
+/// Short-lived by design: tools overwrite the whole list each update.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: String,
+    pub center: [f32; 3],
+    pub size: [f32; 3],
+    /// CSS color for the wireframe, default yellow.
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 /// Ring buffer of browser-viewer log entries. The viewer POSTs its
@@ -370,14 +428,18 @@ impl Default for AppState {
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         let (photo_rev, _) = tokio::sync::watch::channel(0);
         let (video_rev, _) = tokio::sync::watch::channel(0);
+        let (annotation_rev, _) = tokio::sync::watch::channel(0);
         AppState {
             scene: Default::default(),
             version: Arc::new(version),
             photo_rev: Arc::new(photo_rev),
             video_rev: Arc::new(video_rev),
+            annotation_rev: Arc::new(annotation_rev),
             logs,
             photos: Default::default(),
             videos: Default::default(),
+            annotations: Default::default(),
+            scan: Default::default(),
         }
     }
 }
@@ -389,14 +451,18 @@ impl AppState {
         let (version_tx, _) = tokio::sync::watch::channel(0);
         let (photo_tx, _) = tokio::sync::watch::channel(0);
         let (video_tx, _) = tokio::sync::watch::channel(0);
+        let (annotation_tx, _) = tokio::sync::watch::channel(0);
         AppState {
             scene: Arc::new(RwLock::new(scene)),
             version: Arc::new(version_tx),
             photo_rev: Arc::new(photo_tx),
             video_rev: Arc::new(video_tx),
+            annotation_rev: Arc::new(annotation_tx),
             logs,
             photos: Default::default(),
             videos: Default::default(),
+            annotations: Default::default(),
+            scan: Default::default(),
         }
     }
 }
@@ -430,14 +496,44 @@ struct ProjectNode {
     children: Vec<ProjectNode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disabled: Option<bool>,
+}
+
+/// Tombstoned projects (hidden from the picker, restorable via
+/// /api/projects/tombstone). Stored in work/.tombstones.json so it
+/// travels with the gitignored workspace.
+fn tombstones_path() -> std::path::PathBuf {
+    static_path("work").join(".tombstones.json")
+}
+
+fn load_tombstones() -> std::collections::HashSet<String> {
+    std::fs::read_to_string(tombstones_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn save_tombstones(set: &std::collections::HashSet<String>) {
+    let path = tombstones_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut list: Vec<String> = set.iter().cloned().collect();
+    list.sort();
+    if let Ok(json) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(&path, json);
+    }
 }
 
 async fn projects() -> impl axum::response::IntoResponse {
     use axum::Json;
-    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None };
+    let tombstones = load_tombstones();
+    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None, disabled: None };
     for root_name in ["fixtures", "work"] {
         let root = static_path(root_name);
-        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None };
+        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None, disabled: None };
         // Collect (relative dir, name) for every .glb, then build the tree.
         let mut scenes: Vec<(String, String)> = Vec::new();
         let mut stack = vec![(root, String::new())];
@@ -452,10 +548,17 @@ async fn projects() -> impl axum::response::IntoResponse {
                 } else if name.to_ascii_lowercase().ends_with(".glb") {
                     scenes.push((rel.clone(), name));
                 }
+                // other files (e.g. .tombstones.json) are ignored
             }
         }
         scenes.sort();
         for (dir, name) in scenes {
+            let url = if dir.is_empty() {
+                format!("/{root_name}/{name}")
+            } else {
+                format!("/{root_name}/{dir}/{name}")
+            };
+            let disabled = tombstones.contains(&url);
             let mut cur = &mut node;
             if !dir.is_empty() {
                 for part in dir.split('/') {
@@ -467,6 +570,7 @@ async fn projects() -> impl axum::response::IntoResponse {
                                 name: part.to_string(),
                                 children: Vec::new(),
                                 url: None,
+                                disabled: None,
                             });
                             cur.children.len() - 1
                         }
@@ -477,11 +581,8 @@ async fn projects() -> impl axum::response::IntoResponse {
             cur.children.push(ProjectNode {
                 name: name.clone(),
                 children: Vec::new(),
-                url: Some(if dir.is_empty() {
-                    format!("/{root_name}/{name}")
-                } else {
-                    format!("/{root_name}/{dir}/{name}")
-                }),
+                url: Some(url),
+                disabled: if disabled { Some(true) } else { None },
             });
         }
         tree.children.push(node);
@@ -489,17 +590,57 @@ async fn projects() -> impl axum::response::IntoResponse {
     Json(tree)
 }
 
+#[derive(Deserialize)]
+struct TombstoneReq {
+    /// Project url path as listed by /api/projects (e.g. "/work/x.glb").
+    url: String,
+    disabled: bool,
+}
+
+/// Tombstone or restore a project. Used by the viewer's edit toggle and
+/// by the agent to re-enable projects.
+async fn set_tombstone(
+    State(_state): State<AppState>,
+    axum::Json(req): axum::Json<TombstoneReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") && !req.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", req.url));
+    }
+    let mut set = load_tombstones();
+    if req.disabled {
+        set.insert(req.url.clone());
+    } else {
+        set.remove(&req.url);
+    }
+    save_tombstones(&set);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/viewer/") }))
         .route("/health", get(health))
+        .route("/favicon.ico", get(favicon))
         .route("/api/tree", get(tree))
         .route("/api/projects", get(projects))
+        .route("/api/projects/tombstone", post(set_tombstone))
         .route("/api/bom", get(bom))
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
+        .route(
+            "/api/annotations",
+            get(list_annotations).post(put_annotations).delete(clear_annotations),
+        )
+        .route(
+            "/api/scan",
+            get(scan_status).post(scan_start).delete(scan_stop),
+        )
+        .route(
+            "/api/scan/stop",
+            get(scan_stop_status),
+        )
         .route(
             "/api/photos",
             get(list_photos).post(post_photo).delete(clear_photos),
@@ -535,6 +676,18 @@ pub fn router(state: AppState) -> Router {
 
 async fn health() -> &'static str {
     "ok"
+}
+
+/// Site favicon (embedded at build time from assets/favicon.ico).
+async fn favicon() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/x-icon"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_bytes!("../../../assets/favicon.ico").as_slice(),
+    )
+        .into_response()
 }
 
 async fn tree(State(state): State<AppState>) -> Response {
@@ -662,6 +815,578 @@ struct PhotoMeta {
     bytes: usize,
     ts_ms: u64,
     camera: Option<PhotoCamera>,
+}
+
+// --- annotations (transient overlay boxes) ---------------------------------
+
+async fn list_annotations(State(state): State<AppState>) -> Response {
+    let body = state.annotations.lock().expect("annotation lock").clone();
+    ([(header::CONTENT_TYPE, "application/json")], serde_json::to_string(&body).unwrap_or_else(|_| "[]".into())).into_response()
+}
+
+/// POST replaces the whole annotation list (the tool owns the set).
+async fn put_annotations(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let list: Vec<Annotation> = match serde_json::from_slice(&body) {
+        Ok(list) => list,
+        Err(e) => return bad_request(e),
+    };
+    *state.annotations.lock().expect("annotation lock") = list;
+    let rev = *state.annotation_rev.borrow() + 1;
+    let _ = state.annotation_rev.send(rev);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+async fn clear_annotations(State(state): State<AppState>) -> Response {
+    state.annotations.lock().expect("annotation lock").clear();
+    let rev = *state.annotation_rev.borrow() + 1;
+    let _ = state.annotation_rev.send(rev);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+// --- user-initiated scans (viewer Scan panel) -------------------------------
+
+#[derive(Clone, Deserialize)]
+struct ScanRequest {
+    /// Model file to scan, relative to the server cwd (e.g.
+    /// "work/decimated/building-v2-welded-mat.glb").
+    path: String,
+    /// "voxels" or "walls".
+    mode: String,
+    /// Scale to real dimensions, e.g. "10x12" (width x depth, metres).
+    footprint: Option<String>,
+    /// Voxel edge length in metres (voxels mode, default 0.5).
+    voxel: Option<f64>,
+    /// Spacing between voxel centers (voxels mode, default = voxel).
+    step: Option<f64>,
+    /// Pause in ms after each solid voxel while visualizing (default 25).
+    /// Accepted for old-client compatibility; scans are parallel and the
+    /// 15ms publish gate paces updates, so no artificial pacing is applied.
+    #[allow(dead_code)]
+    sleep_ms: Option<u64>,
+    /// Stream partial results while the sweep runs (printer animation).
+    /// Default off: publish once with the final set.
+    animate: Option<bool>,
+    /// Pause in ms per sweep step while visualizing (walls mode, default 200).
+    pause_ms: Option<u64>,
+    /// Layout algorithm (layout mode; currently only "planslice").
+    algo: Option<String>,
+    /// Roof height in metres above the floor (layout mode, default 3.0).
+    roof_h: Option<f64>,
+    /// Minimum wall segment length in metres (layout mode, default 1.0).
+    min_len: Option<f64>,
+    /// Desired wall-grid voxel edge in metres (fit/sheets mode, default
+    /// 0.09; k adapts to the measured wall thickness).
+    target_step: Option<f64>,
+}
+
+async fn scan_status(State(state): State<AppState>) -> Response {
+    let cached = state.scan.last_voxels.lock().expect("scan voxels").as_ref().map(|v| {
+        serde_json::json!({
+            "voxel": v.voxel,
+            "step": v.step,
+            "footprint": v.footprint,
+            "dims": v.result.dims,
+            "solid": v.result.solid,
+        })
+    });
+    let body = serde_json::json!({
+        "running": state.scan.running.load(std::sync::atomic::Ordering::Relaxed),
+        "mode": *state.scan.mode.lock().expect("scan mode"),
+        "progress": *state.scan.progress.lock().expect("scan progress"),
+        "voxels": cached,
+    });
+    ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+async fn scan_stop(State(state): State<AppState>) -> Response {
+    state
+        .scan
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    state
+        .scan
+        .stop
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+/// Returns and clears the external stop flag, so the next scan starts clean.
+async fn scan_stop_status(State(state): State<AppState>) -> Response {
+    let stop = state
+        .scan
+        .stop
+        .swap(false, std::sync::atomic::Ordering::Relaxed);
+    ([(header::CONTENT_TYPE, "application/json")], format!("{{\"stop\":{stop}}}"))
+        .into_response()
+}
+
+async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
+    if state.scan.running.load(std::sync::atomic::Ordering::Relaxed) {
+        return (
+            StatusCode::CONFLICT,
+            "a scan is already running",
+        )
+            .into_response();
+    }
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let req: ScanRequest = match serde_json::from_slice(&body) {
+        Ok(req) => req,
+        Err(e) => return bad_request(e),
+    };
+    if req.mode != "voxels"
+        && req.mode != "walls"
+        && req.mode != "layout"
+        && req.mode != "fit"
+        && req.mode != "sheets"
+    {
+        return bad_request("mode must be \"voxels\", \"walls\", \"layout\", \"fit\" or \"sheets\"");
+    }
+    if req.mode == "layout" {
+        let algo = req.algo.as_deref().unwrap_or("planslice");
+        if algo != "planslice" {
+            return bad_request(format!("unknown layout algorithm: {algo}"));
+        }
+    }
+    if !std::path::Path::new(&req.path).is_file() {
+        return bad_request(format!("not a file: {}", req.path));
+    }
+    state
+        .scan
+        .running
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    state
+        .scan
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    state
+        .scan
+        .stop
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    *state.scan.mode.lock().expect("scan mode") = req.mode.clone();
+    *state.scan.progress.lock().expect("scan progress") = "starting".into();
+    let task_state = state.clone();
+    let task_req = req.clone();
+    tokio::task::spawn_blocking(move || {
+        // A panic inside a scan must still clear the running flag.
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_scan(&task_req, &task_state)
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("scan panicked")));
+        task_state
+            .scan
+            .running
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let msg = match res {
+            Ok(summary) => format!("done: {summary}"),
+            Err(e) => format!("failed: {e}"),
+        };
+        *task_state.scan.progress.lock().expect("scan progress") = msg;
+    });
+    ([(header::CONTENT_TYPE, "application/json")], "\"started\"".to_string()).into_response()
+}
+
+/// The background scan body: import the GLB, run the chosen algorithm
+/// with visualization callbacks that publish into the annotation store.
+fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
+    use std::sync::atomic::Ordering;
+    let publish = |list: &[Annotation]| {
+        *state.annotations.lock().expect("annotation lock") = list.to_vec();
+        let rev = *state.annotation_rev.borrow() + 1;
+        let _ = state.annotation_rev.send(rev);
+    };
+    let cancelled = || state.scan.cancel.load(Ordering::Relaxed);
+    let set_progress = |s: &str| *state.scan.progress.lock().expect("scan progress") = s.to_string();
+
+    let scene = scene_gltf::import_glb(std::path::Path::new(&req.path))?;
+    let tris = scene_core::sweep::triangles(&scene)?;
+    if tris.is_empty() {
+        anyhow::bail!("no mesh triangles");
+    }
+    let scale: [f64; 3] = match &req.footprint {
+        Some(fp) => {
+            let (w, d) = fp
+                .split_once(['x', 'X'])
+                .ok_or_else(|| anyhow::anyhow!("footprint expects WxD, got {fp}"))?;
+            let w: f64 = w.trim().parse()?;
+            let d: f64 = d.trim().parse()?;
+            let (mins, maxs) = scene_core::sweep::bbox(&tris);
+            let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+            scene_core::sweep::suggested_scale(dims, [w, d])
+        }
+        None => [1.0; 3],
+    };
+    let div = |v: &[f32; 3]| {
+        [
+            (v[0] as f64 / scale[0]) as f32,
+            (v[1] as f64 / scale[1]) as f32,
+            (v[2] as f64 / scale[2]) as f32,
+        ]
+    };
+    match req.mode.as_str() {
+        "voxels" => {
+            let params = scene_core::voxels::VoxelParams {
+                origin: None,
+                voxel: req.voxel.unwrap_or(0.5),
+                step: req.step.unwrap_or_else(|| req.voxel.unwrap_or(0.5)),
+            };
+            let animate = req.animate.unwrap_or(false);
+            // The callback only fills the queue at scan speed (fast); the
+            // animated reveal is a separate consumer below that drains it
+            // at a fixed rate, so pacing never blocks the scan.
+            let mut boxes: Vec<Annotation> = Vec::new();
+            let mut n_solid = 0usize;
+            let mut cb = |ev: &scene_core::voxels::VoxelEvent| {
+                let scene_core::voxels::VoxelEvent::Voxel { index, center, size, solid } = ev;
+                if cancelled() {
+                    return; // the scan loop checks the flag per layer
+                }
+                if !*solid {
+                    return;
+                }
+                n_solid += 1;
+                boxes.push(Annotation {
+                    id: format!("vox-{}-{}-{}", index[0], index[1], index[2]),
+                    center: div(center),
+                    size: div(size),
+                    color: Some("#ffd94f".into()),
+                    label: None,
+                });
+            };
+            let result =
+                scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), Some(&state.scan.cancel))?;
+            if animate && !boxes.is_empty() {
+                // Reveal in ~60 steps over ~3 seconds, cancellable.
+                let chunk = (boxes.len() / 60).max(1);
+                let mut end = 0usize;
+                while end < boxes.len() {
+                    if cancelled() {
+                        break;
+                    }
+                    end = (end + chunk).min(boxes.len());
+                    set_progress(&format!("revealing {}/{} boxes", end, boxes.len()));
+                    publish(&boxes[..end]);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            if !cancelled() {
+                publish(&boxes);
+            }
+            *state.scan.last_voxels.lock().expect("scan voxels") = Some(CachedVoxels {
+                result: result.clone(),
+                footprint: req.footprint.clone(),
+                voxel: params.voxel,
+                step: params.step,
+            });
+            Ok(format!(
+                "{} voxels, {} solid",
+                result.tested, result.solid
+            ))
+        }
+        "fit" => {
+            set_progress("fitting wall grid");
+            let fp = scene_core::wallgrid::FitParams {
+                target_step: req.target_step.unwrap_or(0.09),
+                ..Default::default()
+            };
+            let fit = scene_core::wallgrid::fit(&scene, scale, &fp, Some(&state.scan.cancel))?;
+            // Visualize: full-height thin slabs on the fitted outer wall
+            // planes, one color per side, divided by scale like the MCP
+            // tool does (the viewer shows the raw unscaled GLB).
+            {
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let colors = ["#ff6b6b", "#4d8dff", "#46d17a", "#35d6e0"];
+                let mut list: Vec<Annotation> = Vec::new();
+                for (i, s) in fit.sides.iter().enumerate() {
+                    let (a, b) = {
+                        let axis = if s.side.starts_with('x') { 0usize } else { 2usize };
+                        (axis, if axis == 0 { 2 } else { 0 })
+                    };
+                    let div = |v: f64, sc: f64| (v / sc) as f32;
+                    let mut center = [0.0f32; 3];
+                    let mut size = [0.0f32; 3];
+                    center[a] = div(s.plane, scale[a]);
+                    size[a] = 0.06;
+                    center[b] = div((mins[b] + maxs[b]) / 2.0, scale[b]);
+                    size[b] = div(maxs[b] - mins[b], scale[b]);
+                    center[1] = div((mins[1] + maxs[1]) / 2.0, scale[1]);
+                    size[1] = div(maxs[1] - mins[1], scale[1]);
+                    list.push(Annotation {
+                        id: format!("fit-{}", s.side),
+                        center,
+                        size,
+                        color: Some(colors[i % 4].into()),
+                        label: None,
+                    });
+                }
+                publish(&list);
+            }
+            *state.scan.fit.lock().expect("scan fit") = Some(fit.clone());
+            set_progress("fitted");
+            Ok(scene_core::wallgrid::report(&fit))
+        }
+        "sheets" => {
+            // Use the stored fit; run one automatically if missing.
+            let fit = state.scan.fit.lock().expect("scan fit").clone();
+            let fit = match fit {
+                Some(f) => f,
+                None => {
+                    set_progress("fitting wall grid (none stored)");
+                    let fp = scene_core::wallgrid::FitParams {
+                        target_step: req.target_step.unwrap_or(0.09),
+                        ..Default::default()
+                    };
+                    let f = scene_core::wallgrid::fit(&scene, scale, &fp, Some(&state.scan.cancel))?;
+                    *state.scan.fit.lock().expect("scan fit") = Some(f.clone());
+                    f
+                }
+            };
+            set_progress("scanning at fitted step");
+            let params = scene_core::voxels::VoxelParams {
+                voxel: fit.step,
+                step: fit.step,
+                origin: Some(fit.origin),
+            };
+            let result = scene_core::voxels::voxel_scan(
+                &scene,
+                scale,
+                &params,
+                None,
+                Some(&state.scan.cancel),
+            )?;
+            set_progress("labeling sheets");
+            let labels = scene_core::wallgrid::label_walls(&fit, &result);
+            // Publish every classified voxel as a colored box.
+            let colors: [(u8, &str); 4] =
+                [(1, "#46d17a"), (2, "#b5892f"), (3, "#4d8dff"), (4, "#888888")];
+            let [dx, dy, dz] = labels.dims;
+            let origin = result.origin;
+            let step = result.step;
+            let div = |v: f64, sc: f64| (v / sc) as f32;
+            let mut all: Vec<Annotation> = Vec::new();
+            for xi in 0..dx {
+                for yi in 0..dy {
+                    for zi in 0..dz {
+                        let c = labels.class[(xi * dy + yi) * dz + zi];
+                        if c == 0 {
+                            continue;
+                        }
+                        let color = colors.iter().find(|(cc, _)| *cc == c).map(|(_, h)| *h).unwrap_or("#888888");
+                        all.push(Annotation {
+                            id: format!("sheet-{xi}-{yi}-{zi}"),
+                            center: [
+                                div(origin[0] + (xi as f64 + 0.5) * step, scale[0]),
+                                div(origin[1] + (yi as f64 + 0.5) * step, scale[1]),
+                                div(origin[2] + (zi as f64 + 0.5) * step, scale[2]),
+                            ],
+                            size: [div(step, scale[0]), div(step, scale[1]), div(step, scale[2])],
+                            color: Some(color.into()),
+                            label: None,
+                        });
+                    }
+                }
+            }
+            // Publish once — publish() replaces the whole annotation list,
+            // so chunked publishes would leave only the last chunk.
+            set_progress(&format!("painting {} boxes", all.len()));
+            if !cancelled() {
+                publish(&all);
+            }
+            set_progress("labeled");
+            Ok(scene_core::wallgrid::label_report(&fit, &labels))
+        }
+        "layout" => {
+            let roof_h = req.roof_h.unwrap_or(3.0);
+            let min_len = req.min_len.unwrap_or(1.0);
+            let vox = req.voxel.unwrap_or(0.25);
+            let step = req.step.unwrap_or(vox);
+
+            // Reuse the cached voxel grid when footprint and resolution
+            // match; otherwise scan quietly (no live visualization).
+            let cached_ok = state
+                .scan
+                .last_voxels
+                .lock()
+                .expect("scan voxels")
+                .as_ref()
+                .map_or(false, |c| {
+                    c.footprint == req.footprint
+                        && (c.voxel - vox).abs() < 1e-9
+                        && (c.step - step).abs() < 1e-9
+                });
+            let vresult = if cached_ok {
+                state
+                    .scan
+                    .last_voxels
+                    .lock()
+                    .expect("scan voxels")
+                    .as_ref()
+                    .unwrap()
+                    .result
+                    .clone()
+            } else {
+                set_progress("scanning voxels");
+                let params = scene_core::voxels::VoxelParams { voxel: vox, step, origin: None };
+                let r = scene_core::voxels::voxel_scan(
+                    &scene,
+                    scale,
+                    &params,
+                    None,
+                    Some(&state.scan.cancel),
+                )?;
+                *state.scan.last_voxels.lock().expect("scan voxels") = Some(CachedVoxels {
+                    result: r.clone(),
+                    footprint: req.footprint.clone(),
+                    voxel: vox,
+                    step,
+                });
+                r
+            };
+
+            set_progress("extracting walls");
+            let grid = vresult.to_grid();
+            let params = scene_core::layout::LayoutParams {
+                band_min: 0.3,
+                band_max: roof_h,
+                min_len,
+                opening_min: 0.6,
+                min_top: (roof_h - 1.0).max(1.0),
+                door_max: 2.0,
+            };
+            let layout = scene_core::layout::extract(&grid, &params);
+
+            // Segment boxes in raw model coordinates (divide by scale).
+            let seg_annotation = |s: &scene_core::layout::WallSegment| {
+                let (run, cross) = if s.axis == 0 { (0usize, 2usize) } else { (2usize, 0usize) };
+                let mut c = [0.0f32; 3];
+                let mut sz = [0.0f32; 3];
+                c[run] = ((s.lo + s.hi) / 2.0 / scale[run]) as f32;
+                sz[run] = ((s.hi - s.lo) / scale[run]) as f32;
+                c[cross] = ((s.offset_lo + s.offset_hi) / 2.0 / scale[cross]) as f32;
+                sz[cross] = ((s.offset_hi - s.offset_lo) / scale[cross]) as f32;
+                c[1] = ((s.base + s.top) / 2.0 / scale[1]) as f32;
+                sz[1] = ((s.top - s.base) / scale[1]) as f32;
+                Annotation {
+                    id: format!("wall-{}-{:?}", s.axis, c),
+                    center: c,
+                    size: sz,
+                    color: Some(if s.axis == 0 { "#46d17a".into() } else { "#35d6e0".into() }),
+                    label: None,
+                }
+            };
+            let mut boxes: Vec<Annotation> = Vec::new();
+            for s in &layout.segments {
+                boxes.push(seg_annotation(s));
+                for (i, o) in s.openings.iter().enumerate() {
+                    let (run, cross) = if s.axis == 0 { (0usize, 2usize) } else { (2usize, 0usize) };
+                    let mut c = [0.0f32; 3];
+                    let mut sz = [0.0f32; 3];
+                    c[run] = ((o.start + o.end) / 2.0 / scale[run]) as f32;
+                    sz[run] = ((o.end - o.start) / scale[run]) as f32;
+                    c[cross] = ((s.offset_lo + s.offset_hi) / 2.0 / scale[cross]) as f32;
+                    sz[cross] = ((s.offset_hi - s.offset_lo) / scale[cross] * 1.3) as f32;
+                    c[1] = ((o.sill + o.top) / 2.0 / scale[1]) as f32;
+                    sz[1] = ((o.top - o.sill) / scale[1]) as f32;
+                    boxes.push(Annotation {
+                        id: format!("open-{}-{i}-{:?}", s.axis, c),
+                        center: c,
+                        size: sz,
+                        color: Some("#ff5252".into()),
+                        label: None,
+                    });
+                }
+            }
+            publish(&boxes);
+            let walls = layout.segments.len();
+            let opens: usize = layout.segments.iter().map(|s| s.openings.len()).sum();
+            let vdims = vresult.dims;
+            Ok(format!(
+                "{walls} walls, {opens} openings (voxels {vdims:?} @ {vox} m)"
+            ))
+        }
+        "walls" => {
+            let params = scene_core::scan::ScanParams {
+                step: 0.25,
+                hstep: 0.25,
+                hlo: 0.3,
+                hhi: 3.0,
+                margin: 4.0,
+            };
+            let pause = std::time::Duration::from_millis(req.pause_ms.unwrap_or(200));
+            let (bmin, _) = scene_core::sweep::bbox(&tris);
+            let band_y0 = bmin[1] * scale[1] + params.hlo;
+            let band_y1 = bmin[1] * scale[1] + params.hhi;
+            let mut planes: Vec<Annotation> = Vec::new();
+            let mut last_side = String::new();
+            let mut last_move = f64::NEG_INFINITY;
+            let mut cb = |ev: &scene_core::scan::ScanEvent| {
+                use scene_core::scan::ScanEvent;
+                if cancelled() {
+                    return; // the scan loop checks the flag per row
+                }
+                match ev {
+                    ScanEvent::Probe { side, center, size } => {
+                        let axis = if side.starts_with('x') { 2 } else { 0 };
+                        if *side != last_side {
+                            last_side = side.clone();
+                            last_move = f64::NEG_INFINITY;
+                            set_progress(&format!("scanning side {side}"));
+                        }
+                        let cur = center[axis] as f64;
+                        if cur <= last_move + 1e-6 {
+                            return;
+                        }
+                        last_move = cur;
+                        std::thread::sleep(pause);
+                        let mut c = div(center);
+                        let mut s = div(size);
+                        c[1] = ((band_y0 + band_y1) / 2.0 / scale[1]) as f32;
+                        s[1] = ((band_y1 - band_y0) / scale[1]) as f32;
+                        let mut list = planes.clone();
+                        list.push(Annotation {
+                            id: "probe".into(),
+                            center: c,
+                            size: s,
+                            color: Some("#ffd94f".into()),
+                            label: None,
+                        });
+                        publish(&list);
+                    }
+                    ScanEvent::Plane { side, center, size, .. } => {
+                        let color = match side.as_str() {
+                            "x-" => "#ff6b6b",
+                            "x+" => "#4d8dff",
+                            "z-" => "#46d17a",
+                            _ => "#35d6e0",
+                        };
+                        planes.push(Annotation {
+                            id: format!("plane-{side}-{}", planes.len()),
+                            center: div(center),
+                            size: div(size),
+                            color: Some(color.into()),
+                            label: None,
+                        });
+                    }
+                }
+            };
+            let scans =
+                scene_core::scan::scan(&scene, scale, &params, Some(&mut cb), Some(&state.scan.cancel))?;
+            publish(&planes);
+            let summary = scans
+                .iter()
+                .map(|sc| format!("{}: {} cells hit", sc.side, sc.hits.iter().flatten().count()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Ok(summary)
+        }
+        _ => anyhow::bail!("unknown mode"),
+    }
 }
 
 async fn list_photos(State(state): State<AppState>) -> Response {
@@ -878,7 +1603,9 @@ async fn events(State(state): State<AppState>) -> Response {
         .map(|p| format!("event: photos\ndata: {p}\n\n"));
     let videos = tokio_stream::wrappers::WatchStream::new(state.video_rev.subscribe())
         .map(|v| format!("event: videos\ndata: {v}\n\n"));
-    let stream = tokio_stream::StreamExt::merge(changed, photos).merge(videos);
+    let annotations = tokio_stream::wrappers::WatchStream::new(state.annotation_rev.subscribe())
+        .map(|v| format!("event: annotations\ndata: {v}\n\n"));
+    let stream = tokio_stream::StreamExt::merge(changed, photos).merge(videos).merge(annotations);
     let body = Body::from_stream(stream.map(|s| Ok::<_, Infallible>(bytes::Bytes::from(s))));
     (
         [

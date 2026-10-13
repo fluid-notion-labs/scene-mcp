@@ -12,3 +12,6 @@ context.md
 explorations
 meshy-*.glb
 work/
+
+# local-only MCP override
+.pi/

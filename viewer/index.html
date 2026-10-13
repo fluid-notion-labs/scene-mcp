@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
+<link rel="icon" href="/favicon.ico">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>scene-mcp viewer</title>
@@ -21,10 +22,6 @@
     border-radius: 6px; padding: 5px 10px; cursor: pointer;
   }
   button:hover, label.file:hover { background: #3a414a; }
-  #api-url {
-    background: #22262b; color: #ddd; border: 1px solid #444;
-    border-radius: 6px; padding: 5px 8px; width: 190px;
-  }
   #info {
     position: fixed; bottom: 8px; left: 8px; z-index: 10;
     background: rgba(20, 23, 26, .85); border: 1px solid #333;
@@ -36,25 +33,28 @@
     position: fixed; top: 8px; right: 8px; z-index: 10;
     font-size: 12px; color: #888;
   }
-  #btn-projects {
-    padding: 5px 16px; font-weight: 500;
-  }
-  #projects {
-    position: fixed; top: 44px; left: 8px; z-index: 16;
-    background: rgba(20, 23, 26, .97); border: 1px solid #333;
-    border-radius: 6px; width: 280px; max-height: 60vh;
-    overflow-y: auto; display: none;
-  }
-  #projects .p-node {
+
+  #projects-list .p-node {
     display: flex; align-items: center; gap: 4px;
     font-size: 12px; padding: 3px 8px; color: #ccc;
   }
   #projects-list { display: block; }
   #projects-list .p-node { display: flex; align-items: center; gap: 4px; }
-  #projects .p-dir { color: #888; }
-  #projects .p-scene { cursor: pointer; border-radius: 4px; }
-  #projects .p-scene:hover { background: #2b3037; color: #fff; }
-  #projects .p-note { color: #666; font-size: 10px; padding: 6px 8px; }
+  #projects-list .p-dir { color: #888; }
+  #projects-list .p-scene { cursor: pointer; border-radius: 4px; }
+  #projects-list .p-scene:hover { background: #2b3037; color: #fff; }
+  #projects-list .p-note { color: #666; font-size: 10px; padding: 6px 8px; }
+  #projects-list .p-node .tomb-x {
+    margin-left: auto; padding: 0 6px; cursor: pointer;
+    color: #888; font-size: 12px;
+  }
+  #projects-list .p-node .tomb-x:hover { color: #ff6b6b; }
+  #projects-list .p-node.tombstoned .p-label {
+    text-decoration: line-through; color: #666;
+  }
+  #projects-list .p-node.tombstoned { cursor: default; }
+  #projects-list .p-node.tombstoned .tomb-x { opacity: .35; cursor: default; }
+  #btn-edit.active { color: #ffd94f; border-color: #665522; background: #332e1e; }
   #drop {
     position: fixed; inset: 0; z-index: 20; display: none;
     background: rgba(0,0,0,.6);
@@ -135,27 +135,52 @@
 </head>
 <body>
 <div id="bar">
-  <button id="btn-overview" title="Overview: display settings, photos, videos">☰</button>
-  <button id="btn-projects" title="Saved scenes">Projects ▾</button>
+  <button id="btn-overview" title="Overview: projects, display settings, photos, videos">☰</button>
   <label class="file">Open Model <input id="file" type="file" accept=".glb" hidden></label>
   <label class="file" title="Upload photos & videos for reconstruction (SfM)">SFM <input id="sfm" type="file" accept="image/*,video/*" multiple hidden></label>
-  <button id="btn-cams" title="Photo camera poses (coming later)" disabled>📐 Cameras</button>
-  <button id="btn-features" title="Spatial feature overlays (fix/attach/bear/support/seal/align/service planes)">📋 Features</button>
-  <button id="btn-refresh" title="Re-fetch from API server" style="display:none">↻</button>
-  <input id="api-url" value="" placeholder="api base (blank = this server)" title="scene-api base URL — blank when served by scene-api itself">
   <span style="color:#666">drag &amp; drop a .glb anywhere</span>
 </div>
 <div id="status"></div>
 <div id="info"></div>
 <div id="toast"></div>
 <div id="overview">
-  <div class="panel-header" id="overview-header"><h3>Overview</h3><span><span class="caret" id="overview-caret">▾</span><button class="clear" id="btn-overview-close">✕</button></span></div>
   <div id="overview-body">
-    <div class="acc" id="ov-settings" style="border-top:none">
+    <div class="acc" id="ov-projects" style="border-top:none">
+      <div class="panel-header acc-header" id="acc-projects-header"><h3>Projects</h3><span><button class="clear" id="btn-edit" title="Edit mode: tombstone projects">✎</button><span class="caret" id="acc-projects-caret">▾</span></span></div>
+      <div class="acc-body" id="acc-projects-body"><div id="projects-list">loading…</div></div>
+    </div>
+    <div class="acc" id="ov-settings">
       <div class="panel-header acc-header" id="acc-settings-header"><h3>Settings</h3><span class="caret" id="acc-settings-caret">▸</span></div>
       <div class="acc-body" id="acc-settings-body">
         <label class="set-row">Ambient <input id="set-ambient" type="range" min="0" max="3" step="0.05"><span class="val" id="set-ambient-val"></span></label>
         <label class="set-row"><input id="set-directional" type="checkbox"> Directional light</label>
+      </div>
+    </div>
+    <div class="acc" id="ov-scan">
+      <div class="panel-header acc-header" id="acc-scan-header"><h3>🔬 Scan</h3><span class="caret" id="acc-scan-caret">▸</span></div>
+      <div class="acc-body" id="acc-scan-body" style="display:none">
+        <label class="set-row">Mode <select id="scan-mode"><option value="voxels">Voxels</option><option value="walls">Walls</option><option value="layout">Layout</option><option value="fit">Fit grid</option><option value="sheets">Sheets</option></select></label>
+        <label class="set-row">Model <input id="scan-path" type="text" placeholder="work/…glb" style="flex:1;min-width:0"></label>
+        <label class="set-row">Footprint <input id="scan-footprint" type="text" value="10x12" style="width:70px" title="WxD metres; blank = raw"></label>
+        <div id="scan-voxel-params">
+          <label class="set-row">Voxel <input id="scan-voxel" type="number" value="0.5" min="0.05" step="0.05" style="width:70px"> m</label>
+          <label class="set-row"><input id="scan-animate" type="checkbox"> Animate sweep</label>
+        </div>
+        <div id="scan-walls-params" style="display:none">
+          <label class="set-row">Pause <input id="scan-pause" type="number" value="200" min="0" step="25" style="width:70px"> ms</label>
+        </div>
+        <div id="scan-layout-params" style="display:none">
+          <label class="set-row">Algorithm <select id="scan-algo"><option value="planslice">Plan-slice run-length</option></select></label>
+          <label class="set-row">Roof height <input id="scan-roof" type="number" value="3" min="0.5" step="0.1" style="width:70px"> m</label>
+          <label class="set-row">Min wall <input id="scan-minlen" type="number" value="1" min="0.1" step="0.1" style="width:70px"> m</label>
+          <div id="scan-voxels-note" style="color:#888;font-size:11px">no cached voxels yet — Run scans them first</div>
+        </div>
+        <div class="set-row" style="gap:8px">
+          <button class="clear" id="btn-scan-run">▶ Run</button>
+          <button class="clear" id="btn-scan-stop">■ Stop</button>
+          <button class="clear" id="btn-scan-clear">Clear boxes</button>
+        </div>
+        <div id="scan-status" style="color:#888;font-size:12px">idle</div>
       </div>
     </div>
     <div class="acc" id="ov-tree">
@@ -176,7 +201,7 @@
     </div>
   </div>
 </div>
-<div id="projects"><div class="p-node p-dir">saved scenes</div><div id="projects-list">loading…</div><div class="p-note">click to view; open via <code>scene_open</code> in the MCP session to edit</div></div>
+
 <div id="drop">drop GLB to load</div>
 <canvas id="c"></canvas>
 <script type="importmap">

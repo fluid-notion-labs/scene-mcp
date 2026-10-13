@@ -223,6 +223,79 @@ pub struct SweepBboxParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScanWallsParams {
+    /// GLB file to analyse (e.g. work/decimated/building-v2-welded.glb).
+    pub path: String,
+    /// Scale the report to real dimensions, e.g. "10x12" (width x depth, metres).
+    pub footprint: Option<String>,
+    /// Probe cell size along the side and depth (metres, default 0.25).
+    pub step: Option<f64>,
+    /// Height slice thickness (metres, default 0.25).
+    pub hstep: Option<f64>,
+    /// Bottom of scanned band above bbox bottom (metres, default 0.3).
+    pub hlo: Option<f64>,
+    /// Top of scanned band above bbox bottom (metres, default 3.0).
+    pub hhi: Option<f64>,
+    /// How deep to probe inward from the bbox face (metres, default 4.0).
+    pub margin: Option<f64>,
+    /// Show the scan in the viewer: yellow wireframe box at the current
+    /// probe position (throttled), plane boxes as sides complete. Boxes
+    /// are drawn in the GLB's raw coordinate frame so they line up with
+    /// the un-scaled model. Left visible after the scan; POST [] clears.
+    pub visualize: Option<bool>,
+    /// Pause per sweep step in ms when visualizing (default 200). 0 = run
+    /// as fast as possible.
+    pub pause_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VoxelScanParams {
+    /// GLB file to analyse (e.g. work/decimated/building-v2-welded-mat.glb).
+    pub path: String,
+    /// Scale to real dimensions, e.g. "10x12" (width x depth, metres).
+    pub footprint: Option<String>,
+    /// Voxel edge length in metres (default 0.5).
+    pub voxel: Option<f64>,
+    /// Spacing between voxel centers in metres (default = voxel).
+    pub step: Option<f64>,
+    /// Pause in ms after each solid voxel is found while visualizing
+    /// (default 25; 0 = run without visualization pauses).
+    /// Accepted for compatibility; no longer used for pacing.
+    #[allow(dead_code)]
+    pub sleep_ms: Option<u64>,
+    /// Stream partial results while the sweep runs (printer animation).
+    /// Default off: post once with the final set.
+    pub animate: Option<bool>,
+    /// Use the stored wall-grid fit (fit_wall_grid, same footprint scale):
+    /// voxel edge = fitted step, grid anchored to the outer wall planes,
+    /// plus interior-air flood fill in the report. Overrides voxel/step.
+    pub align: Option<bool>,
+    /// Include per-layer solid counts in the report.
+    pub debug: Option<bool>,
+}
+
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LabelWallsParams {
+    pub path: String,
+    /// Scale to real dimensions, e.g. "10x12" (must match the fit).
+    pub footprint: Option<String>,
+    /// Draw the classified voxels in the viewer.
+    pub visualize: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FitWallGridParams {
+    pub path: String,
+    /// Scale to real dimensions, e.g. "10x12" (width x depth, metres).
+    pub footprint: Option<String>,
+    /// Desired voxel edge in metres (default 0.09); k adapts.
+    pub target_step: Option<f64>,
+    /// Draw the fitted wall planes in the viewer.
+    pub visualize: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DetectObjectsParams {
     pub image: String,
     /// Phrases to locate, e.g. ["the building", "bicycle"].
@@ -268,6 +341,9 @@ pub struct SceneServer {
 struct SessionState {
     scene: Scene,
     path: Option<PathBuf>,
+    /// Last successful `fit_wall_grid` result, consumed by `voxel_scan
+    /// align: true`.
+    fit: Option<scene_core::wallgrid::GridFit>,
 }
 
 fn err(e: SceneError) -> McpError {
@@ -302,6 +378,7 @@ impl SceneServer {
             state: std::sync::Arc::new(Mutex::new(SessionState {
                 scene: Scene::new(),
                 path: None,
+                fit: None,
             })),
         }
     }
@@ -861,6 +938,410 @@ impl SceneServer {
         };
         let scaled = p.footprint.is_some();
         let out = scene_core::sweep::report(&tris, axis, slabs, threshold, scale, scaled);
+        Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
+    }
+
+    #[tool(description = "Wall-plane search inside a GLB's bounding box. For each of the four vertical sides (x-, x+, z-, z+), probes small cells inward from the bounding-box face and records the first mesh hit per cell; then extracts the dominant distance clusters (planes). The dominant plane per side is where the wall mostly is. Returns per-side histograms, extracted planes (distance, coverage, height extent, extent along the side) and ASCII face maps. Use footprint \"10x12\" to scale to real dimensions.")]
+    fn scan_walls(
+        &self,
+        Parameters(p): Parameters<ScanWallsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let tris = scene_core::sweep::triangles(&scene)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+        if tris.is_empty() {
+            return Err(tool_err(
+                ErrorCode::INVALID_PARAMS,
+                "no imported mesh triangles found",
+            ));
+        }
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let params = scene_core::scan::ScanParams {
+            step: p.step.unwrap_or(0.25),
+            hstep: p.hstep.unwrap_or(0.25),
+            hlo: p.hlo.unwrap_or(0.3),
+            hhi: p.hhi.unwrap_or(3.0),
+            margin: p.margin.unwrap_or(4.0),
+        };
+        // Visualization: yellow probe box at the current column (throttled
+        // to ~4 Hz), plane boxes as sides complete. Coordinates are
+        // divided by the scale so boxes line up with the raw GLB the
+        // viewer displays.
+        let base = if p.visualize.unwrap_or(false) { crate::http::api_base() } else { None };
+        let mut planes: Vec<serde_json::Value> = Vec::new();
+        // The viewer's Stop button sets a stop flag on the API; poll it and
+        // trip the cancel signal so the scan actually ends.
+        let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+        let mut last_stop_check = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let pause = std::time::Duration::from_millis(p.pause_ms.unwrap_or(200));
+        // Sweep visualization state: a full-height yellow bar that marches
+        // along the current wall, one strip per step with a deliberate
+        // pause so the sweep is watchable. The bar's height covers the
+        // whole scan band, computed from the mesh bbox + hlo/hhi.
+        let (bmin, _) = scene_core::sweep::bbox(&tris);
+        let band_y0 = bmin[1] * scale[1] + params.hlo;
+        let band_y1 = bmin[1] * scale[1] + params.hhi;
+        let mut last_side = String::new();
+        let mut last_move = f64::NEG_INFINITY;
+        let mut cb = |ev: &scene_core::scan::ScanEvent| {
+            use scene_core::scan::ScanEvent;
+            let Some(base) = &base else { return };
+            let div = |v: &[f32; 3]| {
+                [v[0] as f64 / scale[0], v[1] as f64 / scale[1], v[2] as f64 / scale[2]]
+            };
+            match ev {
+                ScanEvent::Probe { side, center, size } => {
+                    if last_stop_check.elapsed() >= std::time::Duration::from_millis(500) {
+                        last_stop_check = std::time::Instant::now();
+                        if crate::http::http_get_text(&format!("{base}/api/scan/stop"))
+                            .map(|t| t.contains("true"))
+                            .unwrap_or(false)
+                        {
+                            cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    // Moving axis: along z for x sides, along x for z sides.
+                    let axis = if side.starts_with('x') { 2 } else { 0 };
+                    if *side != last_side {
+                        last_side = side.clone();
+                        last_move = f64::NEG_INFINITY;
+                    }
+                    // Post only during the first height row's pass over each
+                    // strip (strip coords increase monotonically there;
+                    // later rows restart lower, so cur <= last_move).
+                    let cur = center[axis] as f64;
+                    if cur <= last_move + 1e-6 {
+                        return;
+                    }
+                    last_move = cur;
+                    // Pause so the sweep is visible.
+                    std::thread::sleep(pause);
+                    let mut c = div(center);
+                    let mut s = div(size);
+                    c[1] = (band_y0 + band_y1) / 2.0 / scale[1];
+                    s[1] = (band_y1 - band_y0) / scale[1];
+                    let mut list = planes.clone();
+                    list.push(json!({
+                        "id": "probe", "color": "#ffd94f",
+                        "center": c, "size": s,
+                    }));
+                    let body = serde_json::to_vec(&list).unwrap_or_default();
+                    let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+                }
+                ScanEvent::Plane { side, center, size, .. } => {
+                    let color = match side.as_str() {
+                        "x-" => "#ff6b6b",
+                        "x+" => "#4d8dff",
+                        "z-" => "#46d17a",
+                        _ => "#35d6e0",
+                    };
+                    planes.push(json!({
+                        "id": format!("plane-{side}-{}", planes.len()), "color": color,
+                        "center": div(center), "size": div(size),
+                    }));
+                }
+            }
+        };
+        let scans = scene_core::scan::scan(&scene, scale, &params, Some(&mut cb), Some(&cancel_flag))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("scan failed: {e}")))?;
+        // Leave the found planes on screen (drop the probe box).
+        if let Some(base) = &base {
+            let body = serde_json::to_vec(&planes).unwrap_or_default();
+            let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+        }
+        let out = format!(
+            "scale: [{:.4}, {:.4}, {:.4}]\n{}",
+            scale[0], scale[1], scale[2],
+            scene_core::scan::report(&scans, &params, 0.25)
+        );
+        Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
+    }
+
+    #[tool(description = "Label wall sheets on the wall-anchored voxel grid (run fit_wall_grid first, then voxel_scan or this tool). Requires the stored fit (same footprint scale). Classifies wall voxels as outer sheet / core / inner sheet per facade using the anchored column endpoints; columns where an endpoint is missing are reported as mismatches (openings, slab overlaps). Optionally visualizes: green outer sheet, amber core, blue inner sheet, grey other solid. Returns per-side column counts and class totals.")]
+    fn label_walls(
+        &self,
+        Parameters(p): Parameters<LabelWallsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let fit = self
+            .state
+            .lock()
+            .unwrap()
+            .fit
+            .clone()
+            .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, "no wall-grid fit: run fit_wall_grid first"))?;
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let tris = scene_core::sweep::triangles(&scene)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+        if tris.is_empty() {
+            return Err(tool_err(ErrorCode::INVALID_PARAMS, "no imported mesh triangles found"));
+        }
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let params = scene_core::voxels::VoxelParams {
+            voxel: fit.step,
+            step: fit.step,
+            origin: Some(fit.origin),
+        };
+        let result = scene_core::voxels::voxel_scan(&scene, scale, &params, None, None)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("voxel scan failed: {e}")))?;
+        let labels = scene_core::wallgrid::label_walls(&fit, &result);
+        if p.visualize.unwrap_or(false) {
+            if let Some(base) = crate::http::api_base() {
+                // Color every solid voxel by class. Boxes are centered at
+                // grid coordinates, divided by scale for the viewer.
+                let colors = [
+                    (1u8, "#46d17a"), (2u8, "#b5892f"), (3u8, "#4d8dff"), (4u8, "#888888"),
+                ];
+                let [dx, dy, dz] = labels.dims;
+                let origin = result.origin;
+                let step = result.step;
+                let mut boxes = Vec::new();
+                'outer: for xi in 0..dx {
+                    for yi in 0..dy {
+                        for zi in 0..dz {
+                            let c = labels.class[(xi * dy + yi) * dz + zi];
+                            if c == 0 {
+                                continue;
+                            }
+                            if boxes.len() >= 120_000 {
+                                // escape hatch: too many voxels to draw
+                                boxes.push(serde_json::json!({"id": "truncated", "color": "#ff0000", "center": [0, 0, 0], "size": [0, 0, 0]}));
+                                break 'outer;
+                            }
+                            let center = [
+                                (origin[0] + (xi as f64 + 0.5) * step) / scale[0],
+                                (origin[1] + (yi as f64 + 0.5) * step) / scale[1],
+                                (origin[2] + (zi as f64 + 0.5) * step) / scale[2],
+                            ];
+                            let size = [step / scale[0], step / scale[1], step / scale[2]];
+                            let color = colors.iter().find(|(cc, _)| *cc == c).map(|(_, hex)| *hex).unwrap_or("#888888");
+                            boxes.push(serde_json::json!({
+                                "id": format!("sheet-{xi}-{yi}-{zi}"), "color": color,
+                                "center": center, "size": size,
+                            }));
+                        }
+                    }
+                }
+                let body = serde_json::to_vec(&boxes).unwrap_or_default();
+                let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+            }
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(scene_core::wallgrid::label_report(&fit, &labels))]))
+    }
+
+    #[tool(description = "Fit a wall-anchored voxel grid to a GLB building model. Finds the dominant outer wall plane per side (like scan_walls), measures the wall slab thickness per side with fine inward rays, and derives a grid whose voxel edge is thickness/k (k chosen near a 90 mm target), with the origin shifted so the outer wall planes land on voxel boundary planes. Stores the fit for voxel_scan align:true and reports thickness (mm), k, step, per-side medians and plane residuals. Use footprint \"10x12\" to scale to real dimensions.")]
+    fn fit_wall_grid(
+        &self,
+        Parameters(p): Parameters<FitWallGridParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let tris = scene_core::sweep::triangles(&scene)
+                    .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let fp = scene_core::wallgrid::FitParams {
+            target_step: p.target_step.unwrap_or(0.09),
+            ..Default::default()
+        };
+        let fit = scene_core::wallgrid::fit(&scene, scale, &fp, None)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("fit failed: {e}")))?;
+        self.state.lock().unwrap().fit = Some(fit.clone());
+        // Visualization: full-height thin slabs on the fitted outer wall
+        // planes, one color per side, divided by scale like scan_walls.
+        if p.visualize.unwrap_or(false) {
+            if let Some(base) = crate::http::api_base() {
+                let tris = scene_core::sweep::triangles(&scene)
+                    .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let colors = ["#ff6b6b", "#4d8dff", "#46d17a", "#35d6e0"];
+                let mut list = Vec::new();
+                for (i, s) in fit.sides.iter().enumerate() {
+                    let (a, b, _) = {
+                        let axis = match s.side.as_bytes()[0] {
+                            b'x' => 0usize,
+                            _ => 2usize,
+                        };
+                        (axis, if axis == 0 { 2 } else { 0 }, s.side.as_bytes()[1] as char)
+                    };
+                    let mut center = [0.0f64; 3];
+                    let mut size = [0.0f64; 3];
+                    center[a] = s.plane / scale[a];
+                    size[a] = 0.06;
+                    center[b] = (mins[b] / scale[b] + maxs[b] / scale[b]) / 2.0;
+                    size[b] = (maxs[b] - mins[b]) / scale[b];
+                    center[1] = (mins[1] / scale[1] + maxs[1] / scale[1]) / 2.0;
+                    size[1] = (maxs[1] - mins[1]) / scale[1];
+                    list.push(json!({
+                        "id": format!("fit-{}", s.side), "color": colors[i % 4],
+                        "center": center, "size": size,
+                    }));
+                }
+                let body = serde_json::to_vec(&list).unwrap_or_default();
+                let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+            }
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(scene_core::wallgrid::report(&fit))]))
+    }
+
+    #[tool(description = "Exhaustive voxel occupancy scan of a GLB mesh's bounding box. Sweeps a grid of voxels through the whole bbox (layers bottom-up, like a printer), classifying each as solid (intersects the mesh, exact triangle-voxel clipping) or open. Visualizes in the viewer: solid voxels appear as yellow wireframe boxes as the sweep progresses. Use footprint \"10x12\" to scale to real dimensions.")]
+    fn voxel_scan(
+        &self,
+        Parameters(p): Parameters<VoxelScanParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let scene = scene_gltf::import_glb(&PathBuf::from(&p.path))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("import failed: {e}")))?;
+        let tris = scene_core::sweep::triangles(&scene)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("triangles failed: {e}")))?;
+        if tris.is_empty() {
+            return Err(tool_err(ErrorCode::INVALID_PARAMS, "no imported mesh triangles found"));
+        }
+        let scale: [f64; 3] = match &p.footprint {
+            Some(fp) => {
+                let (w, d) = fp
+                    .split_once(['x', 'X'])
+                    .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, format!("footprint expects WxD, got {fp}")))?;
+                let w: f64 = w.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint width: {fp}")))?;
+                let d: f64 = d.trim().parse().map_err(|_| tool_err(ErrorCode::INVALID_PARAMS, format!("bad footprint depth: {fp}")))?;
+                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+                scene_core::sweep::suggested_scale(dims, [w, d])
+            }
+            None => [1.0; 3],
+        };
+        let params = if p.align.unwrap_or(false) {
+            let fit = self
+                .state
+                .lock()
+                .unwrap()
+                .fit
+                .clone()
+                .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, "no wall-grid fit: run fit_wall_grid first (same footprint scale)"))?;
+            scene_core::voxels::VoxelParams {
+                voxel: fit.step,
+                step: fit.step,
+                origin: Some(fit.origin),
+            }
+        } else {
+            scene_core::voxels::VoxelParams {
+                voxel: p.voxel.unwrap_or(0.5),
+                step: p.step.unwrap_or_else(|| p.voxel.unwrap_or(0.5)),
+                origin: None,
+            }
+        };
+        let base = crate::http::api_base();
+        let animate = p.animate.unwrap_or(false);
+        let mut solid_boxes: Vec<serde_json::Value> = Vec::new();
+        let mut layer_counts: Vec<usize> = Vec::new();
+        let mut last_post = std::time::Instant::now();
+        let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+        let mut last_stop_check = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let mut cb = |ev: &scene_core::voxels::VoxelEvent| {
+            use scene_core::voxels::VoxelEvent;
+            let VoxelEvent::Voxel { index, center, size, solid } = ev;
+            while layer_counts.len() <= index[1] {
+                layer_counts.push(0);
+            }
+            if !*solid {
+                return;
+            }
+            if last_stop_check.elapsed() >= std::time::Duration::from_millis(500) {
+                last_stop_check = std::time::Instant::now();
+                if let Some(base) = &base {
+                    if crate::http::http_get_text(&format!("{base}/api/scan/stop"))
+                        .map(|t| t.contains("true"))
+                        .unwrap_or(false)
+                    {
+                        cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            layer_counts[index[1]] += 1;
+            if base.is_none() {
+                return;
+            }
+            solid_boxes.push(json!({
+                "id": format!("vox-{}-{}-{}", index[0], index[1], index[2]),
+                "color": "#ffd94f",
+                "center": [center[0] as f64 / scale[0], center[1] as f64 / scale[1], center[2] as f64 / scale[2]],
+                "size": [size[0] as f64 / scale[0], size[1] as f64 / scale[1], size[2] as f64 / scale[2]],
+            }));
+            // Post the accumulated box list so it grows in the viewer.
+            // Only in animate mode; otherwise the final post after the
+            // scan covers it.
+            if animate && last_post.elapsed() >= std::time::Duration::from_millis(15) {
+                last_post = std::time::Instant::now();
+                let body = serde_json::to_vec(&solid_boxes).unwrap_or_default();
+                if let Some(base) = &base {
+                    let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+                }
+            }
+        };
+        let result = scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), Some(&cancel_flag))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("voxel scan failed: {e}")))?;
+        // Interior air classification for anchored scans.
+        let mut result = result;
+        if p.align.unwrap_or(false) {
+            result.interior = scene_core::voxels::interior_fill(&result);
+        }
+        // Final post with the complete solid set.
+        if let Some(base) = &base {
+            let body = serde_json::to_vec(&solid_boxes).unwrap_or_default();
+            let _ = crate::http::http_post_json(&format!("{base}/api/annotations"), &body);
+        }
+        let mut out = format!(
+            "scale: [{:.4}, {:.4}, {:.4}]\n{}",
+            scale[0], scale[1], scale[2],
+            scene_core::voxels::report(&result)
+        );
+        if p.debug.unwrap_or(false) {
+            out.push_str("layer solid counts (y bottom-up):\n");
+            for (y, n) in layer_counts.iter().enumerate() {
+                out.push_str(&format!("  y{y}: {n}\n"));
+            }
+        }
         Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
     }
 

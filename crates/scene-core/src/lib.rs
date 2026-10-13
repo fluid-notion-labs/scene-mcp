@@ -6,7 +6,9 @@
 
 pub mod arena;
 pub mod error;
+pub mod scan;
 pub mod feature;
+pub mod layout;
 pub mod material;
 pub mod mesh;
 pub mod part;
@@ -14,6 +16,8 @@ pub mod primitive;
 pub mod scene;
 pub mod sweep;
 pub mod transform;
+pub mod voxels;
+pub mod wallgrid;
 
 pub use arena::{Node, NodeArena, NodeId, ROOT};
 pub use error::SceneError;
