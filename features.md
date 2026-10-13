@@ -445,3 +445,12 @@ Classify wall voxels by air
   Walls mode with `debug: true` draws every first-hit cell in the side
   color; per-side report shows histogram bins, extracted planes with
   coverage, seed match notes. Commit `ed45f96`.
+- [x] 44. **Generation task journal + `scene-gen status`.** *Shipped
+  2026-10-13.* Generation tasks used to poll silently — a killed CLI
+  lost the (billed) task id. `scene-gen` now journals every submitted
+  task (`backend`, id, kind, images, timestamp) to `tmp/gen-tasks.json`
+  immediately after the backend accepts it; the poll loop prints status
+  + progress + elapsed on every change (flushed, so redirected logs are
+  live). `scene-gen status [TASK_ID]` lists the journal (newest first)
+  and queries Meshy for live status/progress/`model_urls.glb`; task
+  journal is provider-agnostic (Tripo logs here too once it grows one).

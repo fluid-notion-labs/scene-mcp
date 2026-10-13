@@ -28,6 +28,9 @@ pub enum Error {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+
     #[error("http: {0}")]
     Http(String),
 }

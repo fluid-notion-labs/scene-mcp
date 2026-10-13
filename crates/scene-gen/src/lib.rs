@@ -17,6 +17,7 @@
 
 pub mod error;
 pub mod glb_info;
+pub mod journal;
 pub mod meshy;
 pub mod tripo;
 

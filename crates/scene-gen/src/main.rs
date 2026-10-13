@@ -8,6 +8,7 @@
 //!                     [--model-version V] [--no-texture]
 //!                     [--texture-quality standard|detailed|extreme]
 //!                     [--footprint WxD] [--api-key KEY]
+//!   scene-gen status [TASK_ID]   task journal + live backend status
 //!   scene-gen single <image> [same options as massing]
 //!
 //! `massing` uses 2-4 views (semantic order [front, left, back, right];
@@ -20,6 +21,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::exit;
+
+use serde_json::Value;
 
 use scene_gen::{Availability, GenOptions, GenProvider, GenInput};
 use scene_core::sweep;
@@ -72,6 +75,71 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or_else(|| -> Box<dyn std::error::Error> { usage().into() })?;
 
     match cmd.as_str() {
+        "status" => {
+            let wanted = args.get(1).cloned();
+            let provider = MeshyProvider::default();
+            let entries: Vec<_> = scene_gen::journal::load()?;
+            if entries.is_empty() {
+                println!("no recorded tasks in {}", scene_gen::journal::path().display());
+                return Ok(());
+            }
+            for e in entries.iter().rev() {
+                if let Some(w) = &wanted {
+                    if e.task_id != *w {
+                        continue;
+                    }
+                }
+                if e.backend != "meshy" {
+                    println!("{} {}: backend {} not queryable here", e.backend, e.task_id, e.backend);
+                    continue;
+                }
+                let endpoint = if e.kind == "image" {
+                    "/openapi/v1/image-to-3d"
+                } else {
+                    "/openapi/v1/multi-image-to-3d"
+                };
+                match provider.query_task(endpoint, &e.task_id) {
+                    Ok(v) => {
+                        let status = v.get("status").and_then(Value::as_str).unwrap_or("?");
+                        let progress = v
+                            .get("progress")
+                            .and_then(Value::as_u64)
+                            .map(|p| format!(" {p}%"))
+                            .unwrap_or_default();
+                        let error = v
+                            .get("task_error")
+                            .map(|e| e.to_string())
+                            .unwrap_or_default();
+                        let glb = v
+                            .pointer("/model_urls/glb")
+                            .and_then(Value::as_str)
+                            .unwrap_or("-");
+                        println!(
+                            "{} {} {}{}{}\n  images: {}  submitted: {}s ago\n  glb: {}",
+                            e.backend,
+                            e.task_id,
+                            status,
+                            progress,
+                            if error == "null" || error.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({error})")
+                            },
+                            e.images.len(),
+                            (std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0)
+                                .saturating_sub(e.created_ms))
+                                / 1000,
+                            glb,
+                        );
+                    }
+                    Err(err) => println!("{} {}: query failed: {err}", e.backend, e.task_id),
+                }
+            }
+            Ok(())
+        }
         "probe" => {
             let backend = pick_backend(&args[1..])?;
             match backend.provider().probe() {
