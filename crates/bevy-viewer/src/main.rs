@@ -305,7 +305,7 @@ fn auto_screenshot(
     mut elapsed: Local<f32>,
     mut count: Local<u32>,
     headless: Res<headless::Headless>,
-    mut shot: ResMut<headless::ShotRequest>,
+    mut shot: Option<ResMut<headless::ShotRequest>>,
     mut pending: ResMut<state::PendingUploads>,
 ) {
     // GLB loading and first-frame shader compilation take a few seconds on
@@ -319,7 +319,9 @@ fn auto_screenshot(
         if headless.0 {
             // Offscreen target: the readback plugin saves the next frame.
             eprintln!("[viewer] auto_screenshot -> {path}");
-            shot.0 = Some(path);
+            if let Some(ref mut s) = shot {
+                s.0 = Some(path);
+            }
         } else {
             eprintln!("[viewer] auto_screenshot -> {path}");
             commands
