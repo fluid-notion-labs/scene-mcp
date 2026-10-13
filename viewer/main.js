@@ -511,7 +511,6 @@ document.getElementById("btn-scan-run").onclick = async () => {
   }
   if (scanMode.value === "voxels") {
     body.voxel = parseFloat(document.getElementById("scan-voxel").value) || 0.5;
-    body.step = parseFloat(document.getElementById("scan-step").value) || body.voxel;
     body.sleep_ms = parseInt(document.getElementById("scan-sleep").value, 10) || 0;
   } else if (scanMode.value === "layout") {
     body.algo = document.getElementById("scan-algo").value;
