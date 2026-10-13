@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Install or update the scene-mcp server in ~/.pi/agent/mcp.json
+# Usage: ./tools/install-mcp
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BINARY="$REPO_ROOT/target/release/scene-mcp"
+CONFIG_DIR="$HOME/.pi/agent"
+CONFIG="$CONFIG_DIR/mcp.json"
+
+# Build release binary if missing
+if [[ ! -x "$BINARY" ]]; then
+    echo "Building scene-mcp (release)..."
+    cd "$REPO_ROOT"
+    cargo build --release -p scene-mcp
+fi
+
+# Ensure config directory exists
+mkdir -p "$CONFIG_DIR"
+
+# Write config
+SCENE_API_URL="http://127.0.0.1:8788/api/scene"
+
+cat > "$CONFIG" <<EOF
+{
+  "mcpServers": {
+    "scene-mcp": {
+      "command": "$BINARY",
+      "env": {
+        "SCENE_API_URL": "$SCENE_API_URL"
+      }
+    }
+  }
+}
+EOF
+
+echo "Installed scene-mcp -> $CONFIG"
+echo "  binary: $BINARY"
+echo "  SCENE_API_URL: $SCENE_API_URL"
+echo ""
+echo "Start the API server with:"
+echo "  SCENE_API_ADDR=127.0.0.1:8788 cargo run -p scene-api"
