@@ -860,6 +860,9 @@ struct ScanRequest {
     /// Spacing between voxel centers (voxels mode, default = voxel).
     step: Option<f64>,
     /// Pause in ms after each solid voxel while visualizing (default 25).
+    /// Accepted for old-client compatibility; scans are parallel and the
+    /// 15ms publish gate paces updates, so no artificial pacing is applied.
+    #[allow(dead_code)]
     sleep_ms: Option<u64>,
     /// Pause in ms per sweep step while visualizing (walls mode, default 200).
     pause_ms: Option<u64>,
@@ -1018,7 +1021,6 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                 voxel: req.voxel.unwrap_or(0.5),
                 step: req.step.unwrap_or_else(|| req.voxel.unwrap_or(0.5)),
             };
-            let sleep = std::time::Duration::from_millis(req.sleep_ms.unwrap_or(25));
             let mut boxes: Vec<Annotation> = Vec::new();
             let mut last_post = std::time::Instant::now() - std::time::Duration::from_secs(1);
             let mut n_solid = 0usize;
@@ -1041,7 +1043,6 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                 if last_post.elapsed() >= std::time::Duration::from_millis(15) {
                     last_post = std::time::Instant::now();
                     set_progress(&format!("layer {}, {n_solid} solid", index[1]));
-                    std::thread::sleep(sleep);
                     publish(&boxes);
                 }
             };
