@@ -14,6 +14,10 @@
 
 use bevy::app::AppExit;
 use bevy_egui::EguiPlugin;
+
+pub mod api;
+
+use api::ApiEvents;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::settings::{RenderCreation, WgpuSettings, WgpuFeatures, WgpuLimits};
 use bevy::render::RenderPlugin;
@@ -48,6 +52,13 @@ fn main() {
     let path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "fixtures/sample.glb".to_string());
+    // scene-api base: --api flag wins, then SCENE_API_URL, then this
+    // checkout's port (8788; the sibling checkout owns 8787).
+    let api_base = std::env::args()
+        .position(|a| a == "--api")
+        .and_then(|i| std::env::args().nth(i + 1))
+        .or_else(|| std::env::var("SCENE_API_URL").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
     // Screenshot destination; work/ is gitignored scratch.
     std::fs::create_dir_all("work/screenshots").expect("create work/screenshots");
 
@@ -112,11 +123,38 @@ fn main() {
             },
         ))
         .insert_resource(ScenePath(path))
+        .insert_resource(api::spawn(&api_base))
+        .insert_resource(ApiEvents::default())
         .add_plugins(EguiPlugin::default())
         .add_systems(Startup, setup)
-        .add_systems(Update, (orbit_camera, screenshot_on_f12, auto_screenshot))
+        .add_systems(
+            Update,
+            (
+                orbit_camera,
+                screenshot_on_f12,
+                auto_screenshot,
+                api::poll_api,
+                log_api_events,
+            ),
+        )
         .add_systems(bevy_egui::EguiPrimaryContextPass, hello_egui)
         .run();
+}
+
+/// Temporary consumer of API events (replaced by the state module next);
+/// keeps the console visible while wiring the client.
+fn log_api_events(mut events: ResMut<ApiEvents>) {
+    while let Some(ev) = events.0.pop_front() {
+        match ev {
+            api::ApiEvent::Error(m) => eprintln!("[api] error: {m}"),
+            api::ApiEvent::Toast(m) => eprintln!("[api] toast: {m}"),
+            api::ApiEvent::ServerUp(up) => {
+                eprintln!("[api] server {}", if up { "reachable" } else { "unreachable" })
+            }
+            api::ApiEvent::Sse(kind) => eprintln!("[api] sse {kind:?}"),
+            _ => {}
+        }
+    }
 }
 
 /// Minimal smoke test for the egui/GL stack; replaced by the real UI in

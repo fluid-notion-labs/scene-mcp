@@ -10,3 +10,8 @@ bevy = "0.19"
 bevy_render = { version = "0.19", features = ["gles"] }
 # UI panels (viewer-ui-spec.md port). 0.42 pairs with bevy 0.19.
 bevy_egui = "0.42"
+# HTTP + SSE client to scene-api. Plain http:// to localhost; no TLS needed.
+ureq = { version = "3", default-features = false, features = ["json"] }
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
