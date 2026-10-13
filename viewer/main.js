@@ -570,7 +570,7 @@ document.getElementById("btn-scan-wallgrid").onclick = async () => {
   scanMode.value = "fit";
   if (!await startScan({ path, footprint, mode: "fit" })) return;
   const fit = await waitScanDone();
-  if (fit.progress !== "fitted") {
+  if (fit.mode !== "fit" || !fit.progress.startsWith("done")) {
     scanStatus.textContent = `wallgrid: fit did not complete (${fit.progress || "?"})`;
     return;
   }
