@@ -498,16 +498,11 @@ Classify wall voxels by air
   moved to port 8789 — the stale pre-#46 release scene-api still on
   8787 silently strips tex_coords/texture from pushed scenes.*
 
-◀ HERE
-
-- [ ] 48. **Google Photorealistic 3D Tiles import (read-only, foreign
-  geometry).** *Queued 2026-10-13. Follow-up to 47. Google Map Tiles
-  API serves 3D Tiles whose leaf content is `.glb` — walk the tileset
-  JSON (serde_json + reqwest, API key required), fetch leaf GLBs,
-  import through the existing foreign-geometry path (preserved
-  verbatim, non-editable), re-rooted into scene coordinates. ToS: no
-  caching beyond session — tiles live in `tmp/` only, never committed;
-  attribution required; display-use restrictions apply.* Acceptance:
-  importing a small tileset around a landmark shows the photoreal
-  mesh in the viewer alongside editable scene content; no fetched
-  bytes land in git or `work/`.
+- [x] 48. **Google Photorealistic 3D Tiles import — punted 2026-10-13.**
+  *Closed without starting: API key + Google display-ToS friction not
+  worth it while the scene-geo path (terrain + imagery, no key) covers
+  the geo need. Revisit if photoreal city meshes become necessary.*
+  Approach for the record: Google Map Tiles API serves 3D Tiles whose
+  leaf content is `.glb` — walk the tileset JSON (serde_json + reqwest),
+  fetch leaf GLBs, import through the existing foreign-geometry path,
+  tiles in `tmp/` only (no caching beyond session per ToS).
