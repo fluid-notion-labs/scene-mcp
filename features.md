@@ -483,3 +483,32 @@ Classify wall voxels by air
   scene and exporting produces a GLB that renders identically in the
   viewer (texture + UVs intact); primitive meshes without UVs are
   unaffected.
+- [ ] 47. **Satellite terrain import (`get_terrain` tool).** *Queued
+  2026-10-13. Data sources validated by probe (`tmp/geo-probe/`):
+  AWS Terrain Tiles terrarium PNGs (`s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`,
+  elevation = `R*256 + G + B/256 - 32768`, no key) and ESRI World
+  Imagery (`server.arcgisonline.com/.../tile/{z}/{y}/{x}`, JPEG, no
+  key, attribution required). Probe checked Grand Canyon z12
+  (min 721 m river / max 2314 m rim) and Matterhorn z11 (max 4355 m vs
+  true 4478 m) — relief is real.* New `get_terrain {lat, lon, zoom}`
+  MCP tool: fetch the terrarium tile, decode to a metres elevation
+  grid, build a heightmap grid mesh (Y-up, metres), drape the matching
+  ESRI tile as texture, import through the scene-gltf pipeline as
+  editable scene geometry (depends on 46 for UVs/texture surviving the
+  round trip; v0 can fall back to untextured). `reqwest` + `image` +
+  web-mercator math only — no gdal. Attribution string stored in scene
+  metadata/extras. Acceptance: `get_terrain 36.1069 -112.0939 12` adds
+  a recognisable Grand Canyon terrain patch to the scene that renders
+  textured in the viewer; elevation at the request point matches the
+  probe (~777 m).
+- [ ] 48. **Google Photorealistic 3D Tiles import (read-only, foreign
+  geometry).** *Queued 2026-10-13. Follow-up to 47. Google Map Tiles
+  API serves 3D Tiles whose leaf content is `.glb` — walk the tileset
+  JSON (serde_json + reqwest, API key required), fetch leaf GLBs,
+  import through the existing foreign-geometry path (preserved
+  verbatim, non-editable), re-rooted into scene coordinates. ToS: no
+  caching beyond session — tiles live in `tmp/` only, never committed;
+  attribution required; display-use restrictions apply.* Acceptance:
+  importing a small tileset around a landmark shows the photoreal
+  mesh in the viewer alongside editable scene content; no fetched
+  bytes land in git or `work/`.
