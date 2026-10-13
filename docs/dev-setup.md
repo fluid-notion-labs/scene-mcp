@@ -36,12 +36,16 @@ servers without touching the shared file:
 - `~/.pi/agent/mcp.json` — `scene-mcp` runs `cargo run -p scene-mcp` with
   `cwd` = the sibling checkout and `SCENE_API_URL=...8787/api/scene`.
   Other pi sessions anywhere get this.
-- Both checkouts also carry a committed project override `.pi/mcp.json`
+- Both checkouts also carry a project override `.pi/mcp.json`
   (same server name, no `cwd` — defaults to the session dir):
   `scene-mcp-materials` → `SCENE_API_URL=...8788/api/scene`,
   `scene-mcp` → `SCENE_API_URL=...8787/api/scene`. A pi session opened in
   either repo runs *that* checkout's `scene-mcp` and pushes to *its*
-  scene-api, regardless of the user-level file.
+  scene-api, regardless of the user-level file. This checkout's override
+  is **local-only** (gitignored) and runs the **release binary**
+  `target/release/scene-mcp` directly — scans execute in the MCP process,
+  and debug builds are ~10x slower. Run `cargo build --release -p
+  scene-mcp` after changing scan code or the tools go stale.
 
 `cargo run` in the project config means each session start rebuilds if
 needed — MCP tool changes are picked up automatically, no manual step.
