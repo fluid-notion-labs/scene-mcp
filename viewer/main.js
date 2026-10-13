@@ -302,6 +302,14 @@ document.getElementById("sfm").addEventListener("change", (e) => {
   uploadVideos(files);
 });
 
+// Camera capture: opens the device camera (rear on mobile) and uploads
+// the taken photo straight into the reference photos.
+document.getElementById("camera").addEventListener("change", (e) => {
+  const files = [...e.target.files].filter((f) => f.type.startsWith("image/"));
+  e.target.value = "";
+  if (files.length) uploadPhotos(files);
+});
+
 log("info", `viewer ${VERSION} started (log level ${logLevel})`);
 
 const statusEl = document.getElementById("status");
