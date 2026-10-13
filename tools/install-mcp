@@ -18,7 +18,7 @@ if [[ ! -x "$BINARY" ]]; then
 fi
 
 # Write config
-SCENE_API_URL="http://127.0.0.1:8788/api/scene"
+SCENE_API_URL="http://127.0.0.1:8787/api/scene"
 
 cat > "$CONFIG" <<EOF
 {
@@ -38,4 +38,4 @@ echo "  binary: $BINARY"
 echo "  SCENE_API_URL: $SCENE_API_URL"
 echo ""
 echo "Start the API server with:"
-echo "  SCENE_API_ADDR=127.0.0.1:8788 cargo run -p scene-api"
+echo "  SCENE_API_ADDR=127.0.0.1:8787 cargo run -p scene-api"
