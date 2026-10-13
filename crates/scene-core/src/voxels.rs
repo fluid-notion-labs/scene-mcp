@@ -126,24 +126,56 @@ pub fn voxel_scan(
     }
 
     // Bucket triangles by voxel index range covered by their AABB
-    // (expanded by half a voxel for boundary cases).
-    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); dims[0] * dims[1] * dims[2]];
+    // (expanded by half a voxel for boundary cases). Stored as CSR
+    // (counts, offsets, flat list) — one allocation per triangle list
+    // bucket would blow up memory at fine voxel sizes.
+    let nbuckets = dims[0] * dims[1] * dims[2];
+    let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    let mut count = vec![0u32; nbuckets];
+    let mut ranges: Vec<[[u32; 2]; 3]> = Vec::with_capacity(boxes.len());
     for (ti, (bmin, bmax)) in boxes.iter().enumerate() {
-        let mut range = [[0usize; 2]; 3];
+        if ti % 4096 == 0 && cancelled() {
+            anyhow::bail!("scan cancelled");
+        }
+        let mut range = [[0u32; 2]; 3];
         for a in 0..3 {
             let lo = ((bmin[a] - voxel / 2.0 - mins[a]) / step).floor();
             let hi = ((bmax[a] + voxel / 2.0 - mins[a]) / step).floor();
-            range[a][0] = lo.max(0.0) as usize;
-            range[a][1] = (hi as usize).min(dims[a] - 1);
+            range[a][0] = lo.max(0.0) as u32;
+            range[a][1] = (hi as usize).min(dims[a] - 1) as u32;
         }
         for x in range[0][0]..=range[0][1] {
             for y in range[1][0]..=range[1][1] {
                 for z in range[2][0]..=range[2][1] {
-                    buckets[(x * dims[1] + y) * dims[2] + z].push(ti as u32);
+                    count[(x as usize * dims[1] + y as usize) * dims[2] + z as usize] += 1;
+                }
+            }
+        }
+        ranges.push(range);
+    }
+    let mut offset = Vec::with_capacity(nbuckets + 1);
+    let mut total = 0u32;
+    for c in &count {
+        offset.push(total);
+        total += *c;
+    }
+    offset.push(total);
+    let mut fill = offset.clone();
+    let mut bucket_items = vec![0u32; total as usize];
+    for (ti, range) in ranges.iter().enumerate() {
+        let [xr, yr, zr] = *range;
+        for x in xr[0]..=xr[1] {
+            for y in yr[0]..=yr[1] {
+                for z in zr[0]..=zr[1] {
+                    let b = (x as usize * dims[1] + y as usize) * dims[2] + z as usize;
+                    bucket_items[fill[b] as usize] = ti as u32;
+                    fill[b] += 1;
                 }
             }
         }
     }
+    drop(fill);
+    drop(count);
 
     // Layers build bottom-up; within a layer the x-columns run in
     // parallel (rayon). A finished layer's events are replayed on the
@@ -169,8 +201,10 @@ pub fn voxel_scan(
                 for z in 0..dims[2] {
                     let cz = mins[2] + (z as f32 + 0.5) * step;
                     let center = [cx, cy, cz];
+                    let b = (x * dims[1] + y) * dims[2] + z;
                     let mut hit = false;
-                    for &ti in &buckets[(x * dims[1] + y) * dims[2] + z] {
+                    let bucket = &bucket_items[offset[b] as usize..offset[b + 1] as usize];
+                    for &ti in bucket {
                         scratch.clear();
                         scratch.extend_from_slice(&scaled[ti as usize]);
                         for a in 0..3 {
