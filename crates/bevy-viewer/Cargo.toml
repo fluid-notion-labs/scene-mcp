@@ -14,8 +14,10 @@ bevy_egui = "0.40"
 # inspector and our UI share one bevy_egui/egui (two copies = two render
 # passes, inspector windows would never draw).
 bevy-inspector-egui = "0.37"
+rfd = "0.15"								# native file dialogs (open model, sfm uploads)
 # HTTP + SSE client to scene-api. Plain http:// to localhost; no TLS needed.
 ureq = { version = "3", default-features = false, features = ["json"] }
 base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+crossbeam-channel = "0.5.17"

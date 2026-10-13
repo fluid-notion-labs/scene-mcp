@@ -120,6 +120,37 @@ pub fn save_persist(
 
 // --- runtime state --------------------------------------------------------
 
+/// The Scan accordion's form fields (not persisted; the web viewer only
+/// prefills the model path from the currently loaded model).
+#[derive(Clone)]
+pub struct ScanForm {
+    pub mode: String,      // voxels | walls | layout
+    pub model: String,     // path on the server
+    pub footprint: String, // "WxD" metres, blank = raw scale
+    pub voxel: f32,
+    pub animate: bool,
+    pub pause_ms: i64,
+    pub algo: String,
+    pub roof_h: f32,
+    pub min_len: f32,
+}
+
+impl Default for ScanForm {
+    fn default() -> Self {
+        Self {
+            mode: "voxels".into(),
+            model: String::new(),
+            footprint: String::new(),
+            voxel: 0.5,
+            animate: false,
+            pause_ms: 200,
+            algo: "planslice".into(),
+            roof_h: 3.0,
+            min_len: 1.0,
+        }
+    }
+}
+
 /// Node of the outliner tree (built by scene.rs from the loaded GLB).
 #[derive(Clone)]
 pub struct OutlinerNode {
@@ -149,9 +180,23 @@ pub struct App {
     pub scan_poll_due: f64, // next scheduled GET /api/scan (elapsed secs)
     pub outliner: Vec<OutlinerNode>,
     pub selected: Option<Entity>,
+    pub scan_form: ScanForm,
     pub model_url: Option<String>,
     pub model_label: String,
     pub show_features: bool,
+}
+
+/// Find a node by entity anywhere in the outliner tree.
+pub fn find_outliner<'a>(nodes: &'a [OutlinerNode], sel: Entity) -> Option<&'a OutlinerNode> {
+    for n in nodes {
+        if n.entity == sel {
+            return Some(n);
+        }
+        if let Some(found) = find_outliner(&n.children, sel) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Process queued API events; drive follow-up requests.
