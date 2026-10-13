@@ -329,6 +329,15 @@ fn auto_screenshot(
                 .observe(save_to_disk(path));
         }
     }
+    // Headless mode: once the last auto shot is queued and processed
+    // (readback completed + uploaded), exit so the process doesn't spin
+    // forever at 60 fps.
+    if headless.0 && *count >= 4 {
+        let shot_done = shot.as_ref().map_or(true, |s| s.0.is_none());
+        if shot_done && pending.0.is_empty() {
+            commands.write_message(AppExit::Success);
+        }
+    }
 }
 
 fn screenshot_on_f12(
