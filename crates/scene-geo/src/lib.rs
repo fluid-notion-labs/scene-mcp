@@ -28,8 +28,12 @@ pub enum GeoError {
     LatOutOfRange { lat: f64 },
     #[error("zoom {0} out of range 0..=15")]
     ZoomOutOfRange(u32),
-    #[error("samples {0} out of range 32..=256 (DEM native resolution)")]
+    #[error("samples {0} out of range 32..=512")]
     SamplesOutOfRange(u32),
+    #[error("span {0:.0} m out of range 500..=300000")]
+    SpanOutOfRange(f64),
+    #[error("zoom {zoom} needs {count} tiles for this span (max 64) — lower the zoom")]
+    TooManyTiles { zoom: u32, count: u32 },
     #[error("tile fetch failed: {0}")]
     Fetch(#[from] ureq::Error),
     #[error("tile download/decode failed: {0}")]
@@ -72,6 +76,253 @@ pub fn deg2tile_f(lat: f64, lon: f64, zoom: u32) -> (f64, f64) {
 /// Width/height of one web-mercator tile at the given latitude, metres.
 pub fn tile_size_meters(lat: f64, zoom: u32) -> f64 {
     EARTH_CIRCUMFERENCE_M * lat.to_radians().cos() / f64::from(1u32 << zoom)
+}
+
+/// A terrain patch covering a lat/lon-centered square, stitched from a
+/// rectangle of web-mercator tiles. Origin (0,0,0) is the requested
+/// lat/lon at ground level.
+pub struct AreaPatch {
+    pub mesh: MeshData,
+    pub texture: TextureData,
+    pub attribution: String,
+    pub elevation_at_point: f64,
+    pub zoom: u32,
+    /// Inclusive tile range covered: (x_min, y_min, x_max, y_max).
+    pub tiles: (u32, u32, u32, u32),
+    pub span_m: f64,
+}
+
+/// Default zoom for an area fetch: the highest zoom keeping the tile
+/// count ≤ 4 per side (≤ 16 tiles total).
+pub fn default_area_zoom(lat: f64, span_m: f64) -> u32 {
+    let mut z = 0;
+    while z < 15 && span_m / tile_size_meters(lat, z + 1) <= 4.0 {
+        z += 1;
+    }
+    z
+}
+
+/// DEM mosaic across a rectangle of tiles, sampled by global fractional
+/// tile coordinates (integer part selects the tile, fraction the pixel).
+struct DemMosaic {
+    tiles: std::collections::HashMap<(u32, u32), Vec<f32>>,
+}
+
+impl DemMosaic {
+    /// Outside the mosaic reads sea level (0 m) — only reachable for a
+    /// malformed box, since the tile range always covers it.
+    fn sample(&self, tfx: f64, tfy: f64) -> f64 {
+        let tx = tfx.floor();
+        let ty = tfy.floor();
+        match self.tiles.get(&(tx as u32, ty as u32)) {
+            Some(tile) => sample_bilinear(tile, tfx - tx, tfy - ty),
+            None => 0.0,
+        }
+    }
+}
+
+/// Geometry of an area patch: the box in global fractional tile coords
+/// plus the mesh mapping (origin at box center, metres).
+struct AreaGeom {
+    tfx_w: f64,
+    tfx_e: f64,
+    tfy_n: f64,
+    tfy_s: f64,
+    x0: u32,
+    y0: u32,
+    nx: u32,
+    ny: u32,
+    span_m: f64,
+    elev0: f64,
+}
+
+/// Fetch a terrain patch covering a `span_m`-metre square centered on
+/// (lat, lon), stitched from `zoom`-level tiles. Blocking network I/O —
+/// call from `spawn_blocking`.
+pub fn fetch_terrain_area(
+    lat: f64,
+    lon: f64,
+    span_m: f64,
+    zoom: u32,
+    samples: u32,
+) -> Result<AreaPatch, GeoError> {
+    if !(-85.051_1..=85.051_1).contains(&lat) {
+        return Err(GeoError::LatOutOfRange { lat });
+    }
+    if zoom > 15 {
+        return Err(GeoError::ZoomOutOfRange(zoom));
+    }
+    if !(32..=512).contains(&samples) {
+        return Err(GeoError::SamplesOutOfRange(samples));
+    }
+    if !(500.0..=300_000.0).contains(&span_m) {
+        return Err(GeoError::SpanOutOfRange(span_m));
+    }
+
+    // Box edges as fractional tile coords. Longitude is linear in
+    // mercator x; latitude edges mapped separately (mercator y).
+    let half_lat = (span_m / 2.0) / 110_574.0;
+    let half_lon = (span_m / 2.0) / (111_320.0 * lat.to_radians().cos());
+    let (tfx_w, _) = deg2tile_f(lat, lon - half_lon, zoom);
+    let (tfx_e, _) = deg2tile_f(lat, lon + half_lon, zoom);
+    let (_, tfy_n) = deg2tile_f(lat + half_lat, lon, zoom);
+    let (_, tfy_s) = deg2tile_f(lat - half_lat, lon, zoom);
+    let x0 = tfx_w.floor() as u32;
+    let x1 = tfx_e.floor() as u32;
+    let y0 = tfy_n.floor() as u32;
+    let y1 = tfy_s.floor() as u32;
+    let nx = x1 - x0 + 1;
+    let ny = y1 - y0 + 1;
+    if nx * ny > 64 {
+        return Err(GeoError::TooManyTiles { zoom, count: nx * ny });
+    }
+
+    let mut dem_tiles = std::collections::HashMap::new();
+    let mut canvas = image::RgbImage::new(nx * DEM_RES, ny * DEM_RES);
+    for ty in y0..=y1 {
+        for tx in x0..=x1 {
+            let dem_bytes = http_get(&format!(
+                "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{zoom}/{tx}/{ty}.png"
+            ))?;
+            dem_tiles.insert((tx, ty), decode_dem(&dem_bytes)?);
+            let img_bytes = http_get(&format!(
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ty}/{tx}"
+            ))?;
+            let tile_img = image::load_from_memory(&img_bytes)?.to_rgb8();
+            image::imageops::replace(
+                &mut canvas,
+                &tile_img,
+                i64::from((tx - x0) * DEM_RES),
+                i64::from((ty - y0) * DEM_RES),
+            );
+        }
+    }
+
+    let mut jpg = Vec::new();
+    image::DynamicImage::ImageRgb8(canvas)
+        .write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)?;
+
+    let mosaic = DemMosaic { tiles: dem_tiles };
+    let (ptx, pty) = deg2tile_f(lat, lon, zoom);
+    let elev0 = mosaic.sample(ptx, pty);
+    let geom = AreaGeom {
+        tfx_w,
+        tfx_e,
+        tfy_n,
+        tfy_s,
+        x0,
+        y0,
+        nx,
+        ny,
+        span_m,
+        elev0,
+    };
+    let mesh = build_area_mesh(&mosaic, &geom, samples);
+
+    Ok(AreaPatch {
+        texture: TextureData { mime: "image/jpeg".into(), bytes: jpg },
+        attribution: "Terrain: Mapzen/AWS Terrain Tiles | Imagery: Esri World Imagery".into(),
+        elevation_at_point: elev0,
+        zoom,
+        tiles: (x0, y0, x1, y1),
+        span_m,
+        mesh,
+    })
+}
+
+/// Heightmap grid over the area box. Origin (0,0,0) is the box center
+/// (the requested lat/lon) at ground level; north = +Z, east = +X.
+fn build_area_mesh(mosaic: &DemMosaic, geom: &AreaGeom, samples: u32) -> MeshData {
+    let n = samples as usize;
+    let ny = f64::from(geom.ny);
+    let nx = f64::from(geom.nx);
+    let mut mesh = MeshData::default();
+    mesh.positions.reserve_exact(n * n * 3);
+    mesh.tex_coords.reserve_exact(n * n * 2);
+
+    for i in 0..n {
+        let v = i as f64 / (n - 1) as f64;
+        for j in 0..n {
+            let u = j as f64 / (n - 1) as f64;
+            // Global fractional tile coords of this grid point.
+            let g_x = geom.tfx_w + u * (geom.tfx_e - geom.tfx_w);
+            let g_y = geom.tfy_edge(v);
+            let elev = mosaic.sample(g_x, g_y);
+            mesh.positions.extend_from_slice(&[
+                ((u - 0.5) * geom.span_m) as f32,
+                (elev - geom.elev0) as f32,
+                ((0.5 - v) * geom.span_m) as f32,
+            ]);
+            // UVs map into the mosaic image (mosaic spans nx × ny tiles).
+            mesh.tex_coords
+                .extend_from_slice(&[((g_x - f64::from(geom.x0)) / nx) as f32, ((g_y - f64::from(geom.y0)) / ny) as f32]);
+        }
+    }
+    mesh.indices = grid_indices(n);
+    mesh.normals = vertex_normals(&mesh.positions, &mesh.indices);
+    mesh
+}
+
+impl AreaGeom {
+    /// Global fractional tile y for grid row fraction v (linear between
+    /// the north and south edge coords; mercator curvature across ≤ 300 km
+    /// is negligible at this precision).
+    fn tfy_edge(&self, v: f64) -> f64 {
+        self.tfy_n + v * (self.tfy_s - self.tfy_n)
+    }
+}
+
+/// Grid index buffer for an n×n vertex grid. Quad corners:
+/// a=(i,j), b=(i,j+1), c=(i+1,j+1), d=(i+1,j); (a,b,c) and (a,c,d) are
+/// CCW seen from above (+Y front face) given east=+X, north=+Z.
+fn grid_indices(n: usize) -> Vec<u32> {
+    let mut idx = Vec::with_capacity((n - 1) * (n - 1) * 6);
+    for i in 0..n - 1 {
+        for j in 0..n - 1 {
+            let a = (i * n + j) as u32;
+            let b = a + 1;
+            let c = a + n as u32 + 1;
+            let d = a + n as u32;
+            idx.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+    idx
+}
+
+/// Area-weighted per-vertex normals from a triangle soup.
+fn vertex_normals(positions: &[f32], indices: &[u32]) -> Vec<f32> {
+    let pos = |idx: u32| -> [f32; 3] {
+        let o = idx as usize * 3;
+        positions[o..o + 3].try_into().unwrap()
+    };
+    let mut acc = vec![0.0f32; positions.len()];
+    for tri in indices.chunks_exact(3) {
+        let (p0, p1, p2) = (pos(tri[0]), pos(tri[1]), pos(tri[2]));
+        let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+        let cross = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        for &v in tri {
+            let o = v as usize * 3;
+            for k in 0..3 {
+                acc[o + k] += cross[k];
+            }
+        }
+    }
+    acc.chunks_exact(3)
+        .map(|c| {
+            let len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+            if len > 1e-9 {
+                [c[0] / len, c[1] / len, c[2] / len]
+            } else {
+                [0.0, 1.0, 0.0]
+            }
+        })
+        .flatten()
+        .collect()
 }
 
 /// Fetch a terrain patch: terrarium DEM + matching Esri imagery for the
@@ -185,54 +436,8 @@ fn build_heightmap_mesh(dem: &[f32], fx: f64, fy: f64, size_m: f64, samples: u32
         }
     }
 
-    // Grid indices. Quad corners: a=(i,j), b=(i,j+1), c=(i+1,j+1), d=(i+1,j).
-    // (a,b,c) and (a,c,d) are CCW seen from above (+Y front face) given
-    // east=+X, north=+Z.
-    for i in 0..n - 1 {
-        for j in 0..n - 1 {
-            let a = (i * n + j) as u32;
-            let b = a + 1;
-            let c = a + n as u32 + 1;
-            let d = a + n as u32;
-            mesh.indices.extend_from_slice(&[a, b, c, a, c, d]);
-        }
-    }
-
-    // Area-weighted face normals accumulated per vertex, then normalized.
-    let pos = |idx: u32| -> [f32; 3] {
-        let o = idx as usize * 3;
-        mesh.positions[o..o + 3].try_into().unwrap()
-    };
-    let mut acc = vec![0.0f32; n * n * 3];
-    for tri in mesh.indices.chunks_exact(3) {
-        let (p0, p1, p2) = (pos(tri[0]), pos(tri[1]), pos(tri[2]));
-        let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-        let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
-        let cross = [
-            e1[1] * e2[2] - e1[2] * e2[1],
-            e1[2] * e2[0] - e1[0] * e2[2],
-            e1[0] * e2[1] - e1[1] * e2[0],
-        ];
-        for &v in tri {
-            let o = v as usize * 3;
-            for k in 0..3 {
-                acc[o + k] += cross[k];
-            }
-        }
-    }
-    mesh.normals = acc
-        .chunks_exact(3)
-        .map(|c| {
-            let len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-            if len > 1e-9 {
-                [c[0] / len, c[1] / len, c[2] / len]
-            } else {
-                [0.0, 1.0, 0.0]
-            }
-        })
-        .flatten()
-        .collect();
-
+    mesh.indices = grid_indices(n);
+    mesh.normals = vertex_normals(&mesh.positions, &mesh.indices);
     mesh
 }
 
@@ -313,12 +518,72 @@ mod tests {
     }
 
     #[test]
+    fn dem_mosaic_reads_across_tiles() {
+        let mut mosaic = DemMosaic { tiles: Default::default() };
+        mosaic.tiles.insert((0, 0), vec![100.0; 256 * 256]);
+        mosaic.tiles.insert((1, 0), vec![200.0; 256 * 256]);
+        assert_eq!(mosaic.sample(0.5, 0.5), 100.0);
+        assert_eq!(mosaic.sample(1.5, 0.5), 200.0);
+        // Tile boundary: floor selects the tile, so 0.999 → tile 0.
+        assert_eq!(mosaic.sample(0.999, 0.5), 100.0);
+        assert_eq!(mosaic.sample(1.001, 0.5), 200.0);
+        // Missing tile → sea level.
+        assert_eq!(mosaic.sample(5.5, 5.5), 0.0);
+    }
+
+    #[test]
+    fn area_mesh_origin_size_and_uvs() {
+        // Two-tile mosaic, flat 100 m everywhere.
+        let mut mosaic = DemMosaic { tiles: Default::default() };
+        mosaic.tiles.insert((10, 20), vec![100.0; 256 * 256]);
+        mosaic.tiles.insert((11, 20), vec![100.0; 256 * 256]);
+        let geom = AreaGeom {
+            tfx_w: 10.5,
+            tfx_e: 11.5,
+            tfy_n: 20.25,
+            tfy_s: 20.75,
+            x0: 10,
+            y0: 20,
+            nx: 2,
+            ny: 1,
+            span_m: 10_000.0,
+            elev0: 100.0,
+        };
+        let mesh = build_area_mesh(&mosaic, &geom, 32);
+        assert_eq!(mesh.vertex_count(), 32 * 32);
+        assert_eq!(mesh.indices.len(), 31 * 31 * 6);
+        let xs: Vec<f32> = mesh.positions.chunks_exact(3).map(|p| p[0]).collect();
+        let zs: Vec<f32> = mesh.positions.chunks_exact(3).map(|p| p[2]).collect();
+        let ys: Vec<f32> = mesh.positions.chunks_exact(3).map(|p| p[1]).collect();
+        assert_eq!(xs.iter().cloned().fold(f32::INFINITY, f32::min), -5000.0);
+        assert_eq!(xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max), 5000.0);
+        assert_eq!(zs.iter().cloned().fold(f32::INFINITY, f32::min), -5000.0);
+        assert_eq!(zs.iter().cloned().fold(f32::NEG_INFINITY, f32::max), 5000.0);
+        assert!(ys.iter().all(|y| y.abs() < 1e-5), "flat at elev0 → y=0");
+        // UVs: u spans [0.5/2, 1.5/2], v spans [0.25, 0.75].
+        let us: Vec<f32> = mesh.tex_coords.chunks_exact(2).map(|c| c[0]).collect();
+        let vs: Vec<f32> = mesh.tex_coords.chunks_exact(2).map(|c| c[1]).collect();
+        assert!((us.iter().cloned().fold(f32::INFINITY, f32::min) - 0.25).abs() < 1e-5);
+        assert!((us.iter().cloned().fold(f32::NEG_INFINITY, f32::max) - 0.75).abs() < 1e-5);
+        assert!((vs.iter().cloned().fold(f32::INFINITY, f32::min) - 0.25).abs() < 1e-5);
+        assert!((vs.iter().cloned().fold(f32::NEG_INFINITY, f32::max) - 0.75).abs() < 1e-5);
+    }
+
+    #[test]
+    fn default_area_zoom_caps_tile_count() {
+        // Tile at z is 40075 km / 2^z; default keeps ≤4 tiles per side.
+        assert_eq!(default_area_zoom(0.0, 5_000.0), 14); // tile 2.4 km → ~2/side
+        assert_eq!(default_area_zoom(0.0, 25_000.0), 12); // tile 9.8 km → ~2.5/side
+        assert_eq!(default_area_zoom(0.0, 200_000.0), 9); // tile 78 km → ~2.5/side
+    }
+
+    #[test]
     fn fetch_rejects_bad_params() {
         let e = fetch_terrain(89.9, 0.0, 12, 64).unwrap_err();
         assert!(matches!(e, GeoError::LatOutOfRange { .. }));
         let e = fetch_terrain(0.0, 0.0, 16, 64).unwrap_err();
         assert!(matches!(e, GeoError::ZoomOutOfRange(16)));
-        // Out-of-range samples are clamped, not rejected (32 floor).
+        // Out-of-range samples are rejected (32 floor).
         let e = fetch_terrain(0.0, 0.0, 15, 8).unwrap_err();
         assert!(matches!(e, GeoError::SamplesOutOfRange(8)));
     }

@@ -203,6 +203,23 @@ pub struct ExportGlbParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetTerrainAreaParams {
+    /// Latitude in decimal degrees (WGS84). Box center.
+    pub lat: f64,
+    /// Longitude in decimal degrees (WGS84). Box center.
+    pub lon: f64,
+    /// Patch size in metres (square, centered on lat/lon). E.g. 25000 = 25 km.
+    pub span_m: f64,
+    /// Source zoom 0..15 (default: highest zoom keeping ≤4 tiles/side).
+    /// Higher = finer imagery/DEM, more tiles to fetch.
+    pub zoom: Option<u32>,
+    /// Grid resolution, 32..=512 (default 256).
+    pub samples: Option<u32>,
+    /// Parent node id; omit for scene root.
+    pub parent: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetTerrainParams {
     /// Latitude in decimal degrees (WGS84).
     pub lat: f64,
@@ -960,6 +977,65 @@ impl SceneServer {
             "Added '{}' id={} — tile z{} x{} y{} ({} m wide), elevation at request point {:.1} m ASL (mesh y=0 there; terrain hangs below). {} verts, {} tris, textured. Attribution: {}",
             name, id, patch.zoom, patch.tile_x, patch.tile_y,
             (size_m * 10.0).round() / 10.0,
+            patch.elevation_at_point,
+            st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.vertex_count()).unwrap_or(0),
+            st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.triangle_count()).unwrap_or(0),
+            patch.attribution,
+        ))]))
+    }
+
+    #[tool(description = "Import a real-world terrain patch covering a square area (span_m metres per side) centered on a lat/lon, stitched from multiple map tiles with one draped aerial-image mosaic. Metres, Y-up; ground at the request point is y=0 (its real elevation is reported). Use for areas spanning several single-tile patches (e.g. span_m 25000 = 25 km). Attribution is stored in the node's part notes.")]
+    async fn get_terrain_area(
+        &self,
+        Parameters(p): Parameters<GetTerrainAreaParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let zoom = p.zoom.unwrap_or_else(|| scene_geo::default_area_zoom(p.lat, p.span_m));
+        let samples = p.samples.unwrap_or(256);
+        let (lat, lon, span) = (p.lat, p.lon, p.span_m);
+        let patch = tokio::task::spawn_blocking(move || {
+            scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples)
+        })
+        .await
+        .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch panicked: {e}")))?
+        .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch failed: {e}")));
+        let patch = patch?;
+
+        let name = format!(
+            "Terrain {:.4},{:.4} {:.0}km",
+            p.lat,
+            p.lon,
+            patch.span_m / 1000.0
+        );
+        let mut st = self.state.lock().unwrap();
+        let id = st
+            .scene
+            .add_primitive(
+                &name,
+                Primitive::Imported { mesh: patch.mesh, texture: Some(patch.texture) },
+                p.parent,
+                Some(Transform::at(glam::Vec3::ZERO)),
+            )
+            .map_err(err)?;
+        let (x0, y0, x1, y1) = patch.tiles;
+        let tile_range = if (x0, y0) == (x1, y1) {
+            format!("x{x0} y{y0}")
+        } else {
+            format!("x{x0}-{x1} y{y0}-{y1}")
+        };
+        st.scene
+            .set_part_info(
+                id,
+                Some(PartInfo {
+                    part_id: format!("terrain-area-z{}-{}", patch.zoom, tile_range.replace(' ', "")),
+                    notes: Some(patch.attribution.clone()),
+                    ..Default::default()
+                }),
+            )
+            .map_err(err)?;
+        push::scene(&st.scene);
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Added '{}' id={} — {:.0} km square at z{} (tiles {}), elevation at request point {:.1} m ASL (mesh y=0 there). {} verts, {} tris, textured. Attribution: {}",
+            name, id, patch.span_m / 1000.0, patch.zoom, tile_range,
             patch.elevation_at_point,
             st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.vertex_count()).unwrap_or(0),
             st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.triangle_count()).unwrap_or(0),
