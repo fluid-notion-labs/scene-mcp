@@ -38,13 +38,16 @@ Overview                                   (floating panel, 280px, under hamburg
     model      text input, path on server (prefilled from last loaded model)
     footprint  text "WxD" metres (e.g. 10x12); blank = raw scale
     voxels params: voxel size m (step defaults to voxel size server-side),
-                 sleep ms
+                 animate checkbox (default off; on = boxes reveal over ~3s
+                 from a queue drained at a fixed rate, off = appear at once)
     walls params: pause ms
     layout params: algorithm (planslice), roof height m, min wall length m,
                  cache note ("no cached voxels yet — Run scans them first")
-    actions    ▶ Run | ■ Stop | Clear boxes; status line (idle/progress/done)
+    actions    ▶ Run | ■ Stop | Clear boxes; status line (idle/progress/
+                 revealing N/M/done)
     behaviour  POST /api/scan (409 if busy); poll GET /api/scan 1s;
-                 DELETE /api/scan = cancel; results arrive as annotations
+                 DELETE /api/scan = cancel (also stops the reveal);
+                 results arrive as annotations
   Scene                       (accordion, open by default)
     outliner   tree of loaded GLB nodes; click row → select + highlight box
   Photos                      (accordion, open by default, count badge)

@@ -864,6 +864,9 @@ struct ScanRequest {
     /// 15ms publish gate paces updates, so no artificial pacing is applied.
     #[allow(dead_code)]
     sleep_ms: Option<u64>,
+    /// Stream partial results while the sweep runs (printer animation).
+    /// Default off: publish once with the final set.
+    animate: Option<bool>,
     /// Pause in ms per sweep step while visualizing (walls mode, default 200).
     pause_ms: Option<u64>,
     /// Layout algorithm (layout mode; currently only "planslice").
@@ -1021,8 +1024,11 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                 voxel: req.voxel.unwrap_or(0.5),
                 step: req.step.unwrap_or_else(|| req.voxel.unwrap_or(0.5)),
             };
+            let animate = req.animate.unwrap_or(false);
+            // The callback only fills the queue at scan speed (fast); the
+            // animated reveal is a separate consumer below that drains it
+            // at a fixed rate, so pacing never blocks the scan.
             let mut boxes: Vec<Annotation> = Vec::new();
-            let mut last_post = std::time::Instant::now() - std::time::Duration::from_secs(1);
             let mut n_solid = 0usize;
             let mut cb = |ev: &scene_core::voxels::VoxelEvent| {
                 let scene_core::voxels::VoxelEvent::Voxel { index, center, size, solid } = ev;
@@ -1040,15 +1046,26 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                     color: Some("#ffd94f".into()),
                     label: None,
                 });
-                if last_post.elapsed() >= std::time::Duration::from_millis(15) {
-                    last_post = std::time::Instant::now();
-                    set_progress(&format!("layer {}, {n_solid} solid", index[1]));
-                    publish(&boxes);
-                }
             };
             let result =
                 scene_core::voxels::voxel_scan(&scene, scale, &params, Some(&mut cb), Some(&state.scan.cancel))?;
-            publish(&boxes);
+            if animate && !boxes.is_empty() {
+                // Reveal in ~60 steps over ~3 seconds, cancellable.
+                let chunk = (boxes.len() / 60).max(1);
+                let mut end = 0usize;
+                while end < boxes.len() {
+                    if cancelled() {
+                        break;
+                    }
+                    end = (end + chunk).min(boxes.len());
+                    set_progress(&format!("revealing {}/{} boxes", end, boxes.len()));
+                    publish(&boxes[..end]);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            if !cancelled() {
+                publish(&boxes);
+            }
             *state.scan.last_voxels.lock().expect("scan voxels") = Some(CachedVoxels {
                 result: result.clone(),
                 footprint: req.footprint.clone(),

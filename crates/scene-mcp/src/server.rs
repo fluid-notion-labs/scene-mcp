@@ -263,6 +263,9 @@ pub struct VoxelScanParams {
     /// Accepted for compatibility; no longer used for pacing.
     #[allow(dead_code)]
     pub sleep_ms: Option<u64>,
+    /// Stream partial results while the sweep runs (printer animation).
+    /// Default off: post once with the final set.
+    pub animate: Option<bool>,
     /// Include per-layer solid counts in the report.
     pub debug: Option<bool>,
 }
@@ -1068,6 +1071,7 @@ impl SceneServer {
             step: p.step.unwrap_or_else(|| p.voxel.unwrap_or(0.5)),
         };
         let base = crate::http::api_base();
+        let animate = p.animate.unwrap_or(false);
         let mut solid_boxes: Vec<serde_json::Value> = Vec::new();
         let mut layer_counts: Vec<usize> = Vec::new();
         let mut last_post = std::time::Instant::now();
@@ -1107,9 +1111,9 @@ impl SceneServer {
                 "size": [size[0] as f64 / scale[0], size[1] as f64 / scale[1], size[2] as f64 / scale[2]],
             }));
             // Post the accumulated box list so it grows in the viewer.
-            // The 15ms gate paces posts; the scan itself is parallel and
-            // fast, so no artificial pause is needed.
-            if last_post.elapsed() >= std::time::Duration::from_millis(15) {
+            // Only in animate mode; otherwise the final post after the
+            // scan covers it.
+            if animate && last_post.elapsed() >= std::time::Duration::from_millis(15) {
                 last_post = std::time::Instant::now();
                 let body = serde_json::to_vec(&solid_boxes).unwrap_or_default();
                 if let Some(base) = &base {

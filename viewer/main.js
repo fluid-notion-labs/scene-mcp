@@ -511,7 +511,7 @@ document.getElementById("btn-scan-run").onclick = async () => {
   }
   if (scanMode.value === "voxels") {
     body.voxel = parseFloat(document.getElementById("scan-voxel").value) || 0.5;
-    body.sleep_ms = parseInt(document.getElementById("scan-sleep").value, 10) || 0;
+    if (document.getElementById("scan-animate").checked) body.animate = true;
   } else if (scanMode.value === "layout") {
     body.algo = document.getElementById("scan-algo").value;
     body.roof_h = parseFloat(document.getElementById("scan-roof").value) || 3;
