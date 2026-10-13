@@ -470,3 +470,16 @@ Classify wall voxels by air
   `work/decimated/building-v3-dec-mat.glb` from scratch with no
   manual steps; a rerun with `--from massing` reuses the existing
   intermediates.
+- [ ] 46. **Preserve UVs + material/texture through the scene-gltf round
+  trip.** *Queued 2026-10-13. `scene-core::MeshData` holds
+  positions/normals/indices only, so `import_glb` → `export_glb`
+  silently drops TEXCOORD_0, materials, textures and images (manifold's
+  writer had the same gap; UV support there is coming upstream).*
+  Extend MeshData with optional `tex_coords: Vec<f32>` and a
+  material/texture sidecar (image bytes, mime, sampler, material
+  params), thread through the GLB reader/writer and the extras mapping,
+  keep verbatim on round trip like geometry already is. Acceptance:
+  importing `work/decimated/building-v3-manifold-uv-tex.glb` into a
+  scene and exporting produces a GLB that renders identically in the
+  viewer (texture + UVs intact); primitive meshes without UVs are
+  unaffected.
