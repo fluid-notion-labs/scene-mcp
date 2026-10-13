@@ -311,23 +311,26 @@ user-approved scope discussion)
   - [x] 35n. other — render-coated masonry block.
   Acceptance: each family recognisable as its real-world product in the
   viewer; new primitives unit-tested and GLB round-trip clean.
-- [ ] 36. **Bevy desktop viewer (`crates/bevy-viewer`).** *Requested
+- [x] 36. **Bevy desktop viewer (`crates/bevy-viewer`).** *Requested
   2026-10-13 — the agent needs to see what it built (screenshots), and a
   native client beats the browser for serious interaction.* Bevy app
   consuming the same scene-api endpoints; GLB stays the only contract.
-  M-B0 (this): window, orbit camera, lights, ground plane, GLB load
-  from a file argument (default `fixtures/sample.glb`), F12 screenshot
-  to `work/screenshots/`. Next: M-B1 scene mirror (entity hierarchy
-  from the GLB, extras → components), M-B2 interaction (raycast pick,
-  live sync via SSE), M-B3 screenshot → `/api/photos` so the agent
-  reads it via `get_viewer_photo`. ◀ HERE
+  **M-B0** (skeleton): window, orbit camera, lights, ground plane, GLB load
+  from a file argument (default `fixtures/sample.glb`), F12 screenshot to
+  `work/screenshots/`. **M-B1** (scene mirror): entity hierarchy from the
+  GLB, extras (`scene_id`, `part`, `primitive`) → ECS components so the
+  outliner inspects the scene-core tree. **M-B2** (interaction): raycast
+  pick from camera-through-cursor to AABB intersection sets `app.selected`;
+  live sync via SSE already wired. **M-B3** (screenshot → agent): F12 and
+  auto-screenshots POST to `/api/photos` as base64 data URLs so
+  `get_viewer_photo` returns native viewer frames.
   Acceptance: `cargo run -p bevy-viewer` renders the sample workbench;
-  F12 writes a PNG.
+  F12 writes a PNG; headless mode (`--headless`) writes PNGs without a
+  window; `get_viewer_photos` sees them.
   M-B0 done 2026-10-13: renders boneyard GLB on r600/HD 5770 via GL 4.6
   (patch forks fluid-notion-labs/bevy-r600 + wgpu-r600: bevy display
-  handle, naga shadow-lod, bevy_pbr
-  point-shadow sampling; see docs/architecture.md). F12 + auto shots
-  land in `work/screenshots/`.
+  handle, naga shadow-lod, bevy_pbr point-shadow sampling; see
+  docs/architecture.md). M-B1–M-B3 done 2026-10-13.
 - [x] 34. **Bbox sweep mesh analysis.** *Requested 2026-10-12 (out of
   order, shipped on direct user request).* Slice a GLB's mesh into slabs
   along an axis and report width/depth extent per slab; steps in the

@@ -356,12 +356,28 @@ selected set of sharp, overlapping frames for SfM.
 
 ## Bevy desktop viewer (`crates/bevy-viewer`)
 
-Native desktop client for M-B0 (feature #36): window, orbit camera,
-lights, ground plane, GLB load via `WorldAssetRoot`, screenshots.
-Pointer to a GLB path (CLI arg, default `fixtures/sample.glb`) is the
-only input — no server communication yet (M-B1+ adds scene sync).
-Controls: right-drag orbit, wheel zoom, F12 screenshot; auto screenshots
-every ~3s to `work/screenshots/shot-NNN.png`.
+Native desktop client for feature #36 (M-B0–B3): window, orbit camera,
+lights, ground plane, GLB load via `WorldAssetRoot`, headless offscreen
+rendering, and async scene-api client (SSE + HTTP). CLI arg points to a
+GLB (default `fixtures/sample.glb`); `--headless` skips the window and
+auto-exits after 4 shots.
+
+Controls: right-drag orbit, wheel zoom, **left-click pick** (raycast to
+AABB intersection sets `app.selected`), F12 screenshot; auto screenshots
+every ~3s land in `work/screenshots/` **and are POSTed to `/api/photos`**
+so the agent reads them via `get_viewer_photo`.
+
+**M-B1 scene mirror:** after the GLB loads, the `await_scene` system
+recursively walks the spawned entity hierarchy and parses `GltfExtras`
+JSON into typed ECS components (`SceneNodeId`, `NodePart`) so the
+outliner inspects the scene-core tree.
+
+**M-B2 interaction / live sync:** raycast pick (slab-method AABB test);
+SSE listener in `api.rs` already refreshes the scene on `Changed` events.
+
+**M-B3 screenshot → agent:** `pending.0.push(path)` in the screenshot
+systems + `state::poll_uploads` (reads the file once it appears on disk
+and re-queues if not ready yet) → `ApiRequest::UploadPhotos`.
 
 The GLB is the only contract: it loads the same files scene-api serves.
 
@@ -477,7 +493,7 @@ crates/scene-frames/  video → frames: LRU frame grabber, blur ranking,
                       JPG export (ffmpeg subprocess, CLI-first)
 crates/scene-sfm/     SfM provider trait + COLMAP backend, binary model
                       parser (CLI-first)
-crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0)
+crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0–B3)
 vendor/               local checkouts of patch forks (untracked):
                       bevy-r600, wgpu-r600, upstream bevy reference
 viewer/               minimal three.js browser viewer (no build step)

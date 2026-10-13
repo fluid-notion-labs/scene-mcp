@@ -22,6 +22,7 @@ pub mod state;
 pub mod ui;
 
 use api::ApiEvents;
+use bevy::camera::primitives::Aabb;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::settings::{RenderCreation, WgpuSettings, WgpuFeatures, WgpuLimits};
 use bevy::render::RenderPlugin;
@@ -157,6 +158,7 @@ fn main() {
         .insert_resource(api::spawn(&api_base))
         .insert_resource(ApiEvents::default())
         .insert_resource(state::App::default())
+        .insert_resource(state::PendingUploads::default())
         .add_message::<scene::LoadModel>()
         .add_plugins(EguiPlugin::default())
         // Dev aid for the UI port: shared bevy_egui 0.40 (pinned in Cargo.toml).
@@ -171,10 +173,12 @@ fn main() {
                 orbit_camera,
                 screenshot_on_f12,
                 auto_screenshot,
+                pick_entity,
                 api::poll_api,
                 state::process_api_events,
                 state::save_persist,
                 state::tick_toasts,
+                state::poll_uploads,
                 scene::handle_load_model,
                 scene::await_scene,
             ),
@@ -302,6 +306,7 @@ fn auto_screenshot(
     mut count: Local<u32>,
     headless: Res<headless::Headless>,
     mut shot: ResMut<headless::ShotRequest>,
+    mut pending: ResMut<state::PendingUploads>,
 ) {
     // GLB loading and first-frame shader compilation take a few seconds on
     // this machine, so keep shooting every few seconds instead of once.
@@ -310,6 +315,7 @@ fn auto_screenshot(
         *elapsed = 0.0;
         let path = format!("work/screenshots/shot-{:03}.png", *count);
         *count += 1;
+        pending.0.push(path.clone());
         if headless.0 {
             // Offscreen target: the readback plugin saves the next frame.
             eprintln!("[viewer] auto_screenshot -> {path}");
@@ -328,12 +334,79 @@ fn screenshot_on_f12(
     keys: Res<ButtonInput<KeyCode>>,
     mut counter: Local<u32>,
     headless: Res<headless::Headless>,
+    mut pending: ResMut<state::PendingUploads>,
 ) {
     if !headless.0 && keys.just_pressed(KeyCode::F12) {
         *counter += 1;
         let path = format!("work/screenshots/shot-{:03}.png", *counter);
+        pending.0.push(path.clone());
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));
     }
+}
+
+// --- M-B2: raycast pick --------------------------------------------------
+
+/// Left-click on a 3D mesh sets `app.selected` (mirrors outliner click).
+fn pick_entity(
+    mouse: Res<ButtonInput<MouseButton>>,
+    q_window: Query<&Window>,
+    camera_q: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    targets: Query<(Entity, &Aabb, &GlobalTransform)>,
+    headless: Res<headless::Headless>,
+    mut app: ResMut<state::App>,
+) {
+    if headless.0 || !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let Ok(window) = q_window.single() else { return };
+    let Some(cursor) = window.cursor_position() else { return };
+    let Ok((camera, cam_transform)) = camera_q.single() else { return };
+    let Ok(ray) = camera.viewport_to_world(cam_transform, cursor) else { return };
+    let ray_origin = ray.origin;
+    let ray_dir = Vec3::from(ray.direction);
+
+    let mut best: Option<(Entity, f32)> = None;
+    for (entity, aabb, gt) in &targets {
+        let center: Vec3 = gt.transform_point(aabb.center.into());
+        let he = Vec3::from(aabb.half_extents) * gt.scale();
+        let min = center - he;
+        let max = center + he;
+        if let Some(t) = ray_aabb_intersection(ray_origin, ray_dir, min, max) {
+            if best.map_or(true, |(_, bt)| t < bt) {
+                best = Some((entity, t));
+            }
+        }
+    }
+    if let Some((entity, _)) = best {
+        app.selected = Some(entity);
+    }
+}
+
+/// Slab method for ray vs AABB.
+fn ray_aabb_intersection(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut tmin = 0.0f32;
+    let mut tmax = f32::INFINITY;
+    for i in 0..3 {
+        let d = dir[i];
+        if d.abs() < f32::EPSILON {
+            if origin[i] < min[i] || origin[i] > max[i] {
+                return None;
+            }
+            continue;
+        }
+        let inv_d = 1.0 / d;
+        let mut t0 = (min[i] - origin[i]) * inv_d;
+        let mut t1 = (max[i] - origin[i]) * inv_d;
+        if inv_d < 0.0 {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        tmin = tmin.max(t0);
+        tmax = tmax.min(t1);
+        if tmin > tmax {
+            return None;
+        }
+    }
+    if tmin > 0.0 { Some(tmin) } else { None }
 }

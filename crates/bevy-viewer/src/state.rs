@@ -94,6 +94,39 @@ pub fn load_persist(mut commands: Commands) {
     });
 }
 
+/// Paths of screenshots waiting to be uploaded to `/api/photos`.
+#[derive(Resource, Default)]
+pub struct PendingUploads(pub Vec<String>);
+
+/// Drain pending screenshot paths: when the file exists on disk, read it
+/// and queue an `UploadPhotos` request. Files that aren't ready yet are
+/// re-enqueued for the next frame (windowed screenshots may take a few
+/// frames to land from the GPU readback).
+pub fn poll_uploads(
+    mut pending: ResMut<PendingUploads>,
+    api: Res<Api>,
+) {
+    if pending.0.is_empty() {
+        return;
+    }
+    let mut remaining = Vec::new();
+    for path in pending.0.drain(..) {
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "screenshot.png".into());
+                let _ = api
+                    .tx
+                    .send(ApiRequest::UploadPhotos { files: vec![(name, bytes)] });
+            }
+            Err(_) => remaining.push(path),
+        }
+    }
+    pending.0 = remaining;
+}
+
 /// Write the settings out at most once per second when dirty.
 pub fn save_persist(
     persist: Res<Persist>,
