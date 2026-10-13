@@ -2,8 +2,17 @@
 
 Status as of 2026-10-13, mid-session. Written as a handoff: pick up from
 here on the new projects drive. Spec of record:
-`../scene-mcp/docs/viewer.ui-spec.md` (web viewer `viewer/main.js`
+`../scene-mcp/docs/viewer-ui-spec.md` (web viewer `viewer/main.js`
 v0.12-features is the behavioural source of truth).
+
+Relevant pi sessions (find under `~/.pi/agent/sessions/<dir>/`):
+
+- `01a128e2-72f7-7194-a090-7984177773a5` (cwd `nursery/scene-mcp`,
+  started 2026-10-11 02:54) — authored `viewer-ui-spec.md` and the web
+  viewer v0.12 features it describes.
+- `01a12f0c-007d-7620-a3db-4201a276ec2b` (cwd `scene-mcp-materials`,
+  started 2026-10-12 07:37) — bevy-on-r600 exploration: fork patches,
+  first GLB render, why this app exists.
 
 ## Where things stand
 
