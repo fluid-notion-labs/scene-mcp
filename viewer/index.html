@@ -168,7 +168,9 @@
         </div>
         <div id="scan-walls-params" style="display:none">
           <label class="set-row">Pause <input id="scan-pause" type="number" value="200" min="0" step="25" style="width:70px"> ms</label>
+          <label class="set-row"><input id="scan-debug" type="checkbox"> Debug: show probe hits</label>
         </div>
+        <label class="set-row">Seeds <span id="seed-count" style="color:#0cc">0</span> <button class="clear" id="btn-seed-clear" title="Remove all wall seeds">clear</button></label>
         <div id="scan-layout-params" style="display:none">
           <label class="set-row">Algorithm <select id="scan-algo"><option value="planslice">Plan-slice run-length</option></select></label>
           <label class="set-row">Roof height <input id="scan-roof" type="number" value="3" min="0.5" step="0.1" style="width:70px"> m</label>
@@ -182,6 +184,12 @@
           <button class="clear" id="btn-scan-clear">Clear boxes</button>
         </div>
         <div id="scan-status" style="color:#888;font-size:12px">idle</div>
+      </div>
+    </div>
+    <div class="acc" id="ov-scans">
+      <div class="panel-header acc-header" id="acc-scans-header"><h3>🗂 Scans</h3><span class="caret" id="acc-scans-caret">▸</span></div>
+      <div class="acc-body" id="acc-scans-body" style="display:none">
+        <div id="scans-list" style="color:#888;font-size:12px">no scans yet</div>
       </div>
     </div>
     <div class="acc" id="ov-tree">

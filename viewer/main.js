@@ -483,6 +483,8 @@ fetchGlb = async function (url, label) {
   return r;
 };
 
+let scanWasRunning = false;
+
 async function pollScan() {
   try {
     const res = await fetch(`${baseUrl()}/api/scan`);
@@ -490,6 +492,11 @@ async function pollScan() {
     scanStatus.textContent = s.running ? `running: ${s.mode} — ${s.progress}` : (s.progress || "idle");
     scanStatus.style.color = s.running ? "#ffd94f" : "#888";
     updateVoxelsNote(s);
+    if (!s.running && scanWasRunning) {
+      // A scan just finished (or failed) — refresh the history list.
+      refreshScans();
+    }
+    scanWasRunning = s.running;
     if (!s.running && scanPoll) {
       clearInterval(scanPoll);
       scanPoll = null;
@@ -498,6 +505,93 @@ async function pollScan() {
     scanStatus.textContent = `status failed: ${e.message}`;
   }
 }
+
+// --- scan history (🗂 Scans accordion) --------------------------------------
+// Completed scans are kept by scene-api (report + final annotation set);
+// "show" swaps the live overlay back to that scan's output.
+async function refreshScans() {
+  const el = document.getElementById("scans-list");
+  if (!el) return;
+  try {
+    const res = await fetch(`${baseUrl()}/api/scans`);
+    if (!res.ok) return;
+    const scans = await res.json();
+    if (!scans.length) {
+      el.textContent = "no scans yet";
+      return;
+    }
+    el.innerHTML = "";
+    for (const s of scans.slice().reverse()) {
+      const row = document.createElement("div");
+      row.style.cssText = "margin-bottom:4px;border-bottom:1px solid #333;padding-bottom:4px";
+      const firstLine = (s.report || "").split("\n")[0];
+      const when = new Date(s.ts_ms).toLocaleTimeString();
+      row.innerHTML =
+        `<div style="display:flex;gap:6px;align-items:baseline">` +
+        `<span style="color:#bbb">#${s.id}</span>` +
+        `<span style="color:#8cf">${s.mode}</span>` +
+        (s.footprint ? `<span style="color:#888">${s.footprint}</span>` : "") +
+        `<span style="color:#555;font-size:10px">${when}</span>` +
+        `<span style="margin-left:auto;display:flex;gap:4px">` +
+        `<button class="clear" data-act="show" data-id="${s.id}" title="Show this scan's boxes">show</button>` +
+        `<button class="clear" data-act="del" data-id="${s.id}" title="Delete this scan record">✕</button>` +
+        `</span></div>` +
+        `<div style="color:#777;font-size:11px;word-break:break-word">${firstLine.replace(/</g, "&lt;")}</div>`;
+      row.querySelectorAll("button").forEach((b) => {
+        b.onclick = async () => {
+          const id = b.dataset.id;
+          if (b.dataset.act === "show") {
+            await fetch(`${baseUrl()}/api/scans/${id}/show`, { method: "POST" });
+          } else {
+            await fetch(`${baseUrl()}/api/scans/${id}`, { method: "DELETE" });
+            refreshScans();
+          }
+        };
+      });
+      el.appendChild(row);
+    }
+  } catch (e) {
+    log("debug", `scans refresh failed: ${e}`);
+  }
+}
+bindAccordion("acc-scans-header", "acc-scans-body", "acc-scans-caret", "viewer_scans_open", false);
+document.getElementById("acc-scans-header").addEventListener("click", () => setTimeout(refreshScans, 0));
+
+// --- wall seeds (click a wall → known-good plane point) ---------------------
+// The next wall scan snaps its plane for that side to the seed.
+let lastHit = null; // { point: [x,y,z], normal: [x,y,z] } from the latest click
+
+async function refreshSeedCount() {
+  try {
+    const seeds = await (await fetch(`${baseUrl()}/api/seeds`)).json();
+    document.getElementById("seed-count").textContent = String(seeds.length);
+  } catch { /* server may be down */ }
+}
+
+document.getElementById("btn-seed-clear").onclick = async () => {
+  await fetch(`${baseUrl()}/api/seeds`, { method: "DELETE" });
+  refreshSeedCount();
+};
+
+function addSeedButton() {
+  if (!lastHit) return;
+  const btn = document.createElement("button");
+  btn.className = "clear";
+  btn.textContent = "🧩 Wall seed";
+  btn.title = "Treat this clicked point as a known-good wall plane for the next wall scan";
+  btn.onclick = async () => {
+    await fetch(`${baseUrl()}/api/seeds`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(lastHit),
+    });
+    refreshSeedCount();
+  };
+  infoEl.appendChild(document.createElement("br"));
+  infoEl.appendChild(btn);
+}
+
+
 
 async function startScan(body) {
   try {
@@ -541,6 +635,9 @@ document.getElementById("btn-scan-run").onclick = async () => {
     // fit/sheets take just path + footprint (target_step stays default).
   } else {
     body.pause_ms = parseInt(document.getElementById("scan-pause").value, 10);
+    if (scanMode.value === "walls" && document.getElementById("scan-debug").checked) {
+      body.debug = true;
+    }
   }
   await startScan(body);
 };
@@ -589,6 +686,8 @@ document.getElementById("btn-scan-clear").onclick = async () => {
 
 setInterval(() => { if (scanPoll) pollScan(); }, 5000); // safety net
 pollScan(); // initial status
+refreshSeedCount();
+refreshScans();
 const photosOpen = bindAccordion("acc-photos-header", "acc-photos-body", "acc-photos-caret", "viewer_photos_open", true);
 bindAccordion("acc-videos-header", "acc-videos-body", "acc-videos-caret", "viewer_videos_open", false);
 bindAccordion("acc-debug-header", "acc-debug-body", "acc-debug-caret", "viewer_debug_open", false);
@@ -1298,8 +1397,19 @@ renderer.domElement.addEventListener("pointerdown", (e) => {
   pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   ray.setFromCamera(pointer, camera);
   const hit = ray.intersectObjects(root ? [root] : [], true)[0];
-  if (!hit) { infoEl.style.display = "none"; selectNode(null); return; }
+  if (!hit) { infoEl.style.display = "none"; selectNode(null); lastHit = null; return; }
   selectNode(hit.object);
+  if (hit.point) {
+    // World-space point and normal for wall seeding (raw GLB axes: the
+    // viewer applies no transform to the model root).
+    const nrm = hit.face
+      ? hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize()
+      : null;
+    lastHit = {
+      point: [hit.point.x, hit.point.y, hit.point.z],
+      normal: nrm ? [nrm.x, nrm.y, nrm.z] : [0, 0, 0],
+    };
+  }
   showNodeInfo(hit.object);
 });
 
@@ -1319,11 +1429,13 @@ function showNodeInfo(obj) {
             ? `<br><span style="color:#999">features: ${u.part.features.map((f) => `${f.id} (${f.role})`).join(", ")}</span>`
             : "") : "");
       infoEl.style.display = "block";
+      addSeedButton();
       return;
     }
   }
   infoEl.innerHTML = `<b>${obj.name || "(unnamed)"}</b><br><span style="color:#999">no extras</span>`;
   infoEl.style.display = "block";
+  addSeedButton();
 }
 
 addEventListener("resize", () => {
