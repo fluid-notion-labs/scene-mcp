@@ -37,18 +37,15 @@ explorations repo (which symlinks this directory as `research/scene-mcp/scene-mc
 
 ## Status
 
-M0–M2 done, plus viewer/scene-api stack:
+M0–M2 done, plus viewer/scene-api stack and native desktop viewer:
 - 23 MCP tools live over stdio (rmcp 3.5), scene tree as a resource (`scene://tree`).
-- `scene-core`: arena tree, TRS transforms, box/cylinder/plane meshes, reparent cycle check, BOM aggregation, part materials (kind + spec + treatment, `docs/materials.md`), serde round trips. Builds for `wasm32-unknown-unknown`.
+- `scene-core`: arena tree, TRS transforms, box/cylinder/plane meshes, reparent cycle check, BOM aggregation, part materials (kind + spec + treatment, `docs/materials.md`), spatial features, serde round trips. Builds for `wasm32-unknown-unknown`.
 - `scene-gltf`: GLB export (gltf-json + binary buffer) and import. Own exports round trip with names, hierarchy, part metadata, stable ids (`extras.scene_id`) and parametric dimensions; foreign GLBs import as opaque meshes.
 - `scene-api` + `viewer/`: local HTTP API (tree, BOM, GLB, SSE events, photo upload, viewer log relay) and the browser viewer with live MCP→viewer sync, reference photos and photo-camera frusta.
+- `bevy-viewer` (#36, shipped): native Bevy desktop client (windowed + headless), orbit camera, GLB load, raycast picking, live SSE sync, and screenshot relay to `/api/photos` so the agent reads them via `get_viewer_photo`.
 
-Current front — video → 3D (SfM) pipeline, cursor at **#23** in `features.md`:
-- `scene-frames` (#22, shipped): video → frame set (decode, blur ranking, selection, JPG export).
-- `scene-sfm` (#23, in progress): `SfmProvider` trait + COLMAP backend; visloc/glomap/hloc planned (see `docs/sfm-providers.md`). GPU runs go through the RunPod + R2 runner (`docs/gpu-runner.md`, `scripts/remote-sfm/`).
-- #24 next: import recovered camera poses back into the scene as photo-camera frusta.
-
-Also queued: M3 (workflow-grade authoring — first workflow pack), M3.5 (validate_scene), M4 (parts catalogue).
+Feature queue is complete through #36 — nothing currently in `features.md`.
+Next planning question: what goes into M3 (workflow-grade authoring)?
 
 ## Dev
 
