@@ -144,7 +144,7 @@
   <label class="file" title="Take a photo with the device camera and upload it">📷 <input id="camera" type="file" accept="image/*" capture="environment" hidden></label>
   <span style="color:#666">drag &amp; drop a .glb anywhere</span>
 </div>
-<div id="statuswrap"><button id="btn-downrez" title="Downrez: decimate current model toward half the triangles (client-side meshopt, keeps texture; view only — not saved to the server)">⤓½</button><div id="status"></div></div>
+<div id="statuswrap"><button id="btn-downrez" title="Downrez: decimate current model toward half the triangles (client-side meshopt, keeps texture)">⤓½</button><button id="btn-save-downrez" style="display:none" title="Save the downrezzed model to work/decimated (via /api/save-glb, with triangle count)">save</button><div id="status"></div></div>
 <div id="info"></div>
 <div id="toast"></div>
 <div id="overview">

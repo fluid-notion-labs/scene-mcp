@@ -678,6 +678,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tree", get(tree))
         .route("/api/projects", get(projects))
         .route("/api/projects/tombstone", post(set_tombstone))
+        .route("/api/save-glb", post(save_glb))
         .route("/api/bom", get(bom))
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
@@ -822,6 +823,58 @@ async fn put_scene(State(state): State<AppState>, req: Request) -> Response {
     let _ = state.version.send(version);
     tracing::debug!(version, bytes = body.len(), source, "scene replaced");
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Save a GLB body into `work/decimated/`. Used by the viewer's
+/// downrez save button: the decimation happens client-side (saves
+/// server CPU), the API just persists the result. `tris` (query) is
+/// recorded in the response for the client to display; the file name
+/// normally already carries it.
+#[derive(Deserialize)]
+struct SaveGlbQuery {
+    /// File name (sanitized); ".glb" is appended when missing.
+    name: String,
+    /// Triangle count reported by the client after client-side
+    /// decimation, echoed in the response.
+    tris: Option<usize>,
+}
+
+async fn save_glb(
+    axum::extract::Query(q): axum::extract::Query<SaveGlbQuery>,
+    req: Request,
+) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 256 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => return bad_request(e),
+    };
+    let clean: String = q
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .collect();
+    if clean.is_empty() || clean.starts_with('.') || clean.contains("..") {
+        return bad_request(format!("invalid name: {}", q.name));
+    }
+    let name = if clean.to_ascii_lowercase().ends_with(".glb") {
+        clean
+    } else {
+        format!("{clean}.glb")
+    };
+    let dir = static_path("work").join("decimated");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return bad_request("cannot create work/decimated");
+    }
+    let path = dir.join(&name);
+    if std::fs::write(&path, &body).is_err() {
+        return bad_request(format!("write failed: {name}"));
+    }
+    let url = format!("/work/decimated/{name}");
+    tracing::info!(bytes = body.len(), tris = q.tris, "saved {url}");
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({ "path": url, "tris": q.tris, "bytes": body.len() }).to_string(),
+    )
+        .into_response()
 }
 
 /// Accept viewer log entries (batched POSTs from the viewer's console

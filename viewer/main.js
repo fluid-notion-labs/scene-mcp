@@ -1248,6 +1248,7 @@ async function fetchGlb(url, label) {
 // the decimated model keeps its texture mapping. View only: the result
 // replaces the on-screen model but is not persisted to the server.
 let lastGlb = null; // { buffer, label } — set by loadGlb
+let lastDown = null; // { buffer, label, tris } — set when downrez succeeds
 
 function parseGlb(buffer) {
   const dv = new DataView(buffer);
@@ -1361,15 +1362,43 @@ document.getElementById("btn-downrez").onclick = async () => {
       }
     }
     if (!touched) throw new Error("no decimatable primitives");
+    const tris = after / 3;
     const newBin = new Uint8Array(appendLen);
     newBin.set(bin, 0);
     let o = bin.length;
     for (const p of parts) { newBin.set(p, o); o += p.length; }
     const outBuf = buildGlb(json, newBin);
     log("info", `downrez: ${before} → ${after} indices across ${touched} primitive(s)`);
-    loadGlb(outBuf, `${lastGlb.label} ⤓½`);
+    const label = `${lastGlb.label} ⤓½`;
+    lastDown = { buffer: outBuf, label, tris };
+    document.getElementById("btn-save-downrez").style.display = "";
+    setStatus(`downrezzed to ${Math.round(tris).toLocaleString()} triangles — use save to keep it`);
+    loadGlb(outBuf, label);
   } catch (e) {
     setStatus(`downrez failed: ${e.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+document.getElementById("btn-save-downrez").onclick = async () => {
+  if (!lastDown) return;
+  const btn = document.getElementById("btn-save-downrez");
+  btn.disabled = true;
+  try {
+    const base = lastDown.label.replace(/ ⤓½/g, "").replace(/\.glb$/i, "");
+    const name = `${base}-${Math.round(lastDown.tris)}tri.glb`;
+    const r = await fetch(
+      `${baseUrl()}/api/save-glb?name=${encodeURIComponent(name)}&tris=${Math.round(lastDown.tris)}`,
+      { method: "POST", body: lastDown.buffer }
+    );
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`);
+    const saved = await r.json();
+    log("info", `saved ${saved.path} — ${Math.round(lastDown.tris).toLocaleString()} triangles`);
+    setStatus(`saved ${saved.path}`);
+    loadGlb(lastDown.buffer, name);
+  } catch (e) {
+    setStatus(`save failed: ${e.message}`, true);
   } finally {
     btn.disabled = false;
   }

@@ -255,6 +255,11 @@ over core operations so the surface can move to a Cloudflare Worker
 unchanged.
 
 - `GET /health` — liveness.
+- `POST /api/save-glb?name=X&tris=N` — persist a GLB body to
+  `work/decimated/X.glb` (name sanitized, `.glb` appended, 256 MB cap).
+  Backs the viewer's downrez save button: decimation runs client-side
+  (meshopt WASM in the browser), the API only stores the result and
+  echoes the triangle count.
 - `GET /api/tree` — `get_tree(None, None)` as JSON.
 - `GET /api/bom` — `bill_of_materials(None)` as JSON.
 - `GET /api/scene.glb` — current scene exported in memory
