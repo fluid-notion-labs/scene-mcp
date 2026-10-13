@@ -10,10 +10,14 @@
 //! AABB overlaps.
 //!
 //! Progress is reported through `VoxelEvent`s (one per tested voxel) so
-//! callers can visualize the sweep. Layers build bottom-up, and within a
-//! layer the sweep walks x then z — like a printer.
+//! callers can visualize the sweep. Layers build bottom-up, and the
+//! x-columns within a layer run in parallel (rayon); a finished layer's
+//! events are replayed sequentially, so the visualization still reads
+//! like a printer.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rayon::prelude::*;
 
 use crate::scan::clip_half;
 use crate::sweep::triangles;
@@ -86,19 +90,29 @@ pub fn voxel_scan(
     let voxel = p.voxel.max(1e-3) as f32;
     let step = p.step.max(1e-3) as f32;
 
+    // Pre-scale every triangle once; per-voxel tests reuse these.
+    let scaled: Vec<[[f32; 3]; 3]> = tris
+        .iter()
+        .map(|t| {
+            [
+                [t[0][0] * scale[0] as f32, t[0][1] * scale[1] as f32, t[0][2] * scale[2] as f32],
+                [t[1][0] * scale[0] as f32, t[1][1] * scale[1] as f32, t[1][2] * scale[2] as f32],
+                [t[2][0] * scale[0] as f32, t[2][1] * scale[1] as f32, t[2][2] * scale[2] as f32],
+            ]
+        })
+        .collect();
     let mut mins = [f32::INFINITY; 3];
     let mut maxs = [f32::NEG_INFINITY; 3];
-    let mut boxes = Vec::with_capacity(tris.len());
-    for t in &tris {
+    let mut boxes = Vec::with_capacity(scaled.len());
+    for t in &scaled {
         let mut bmin = [f32::INFINITY; 3];
         let mut bmax = [f32::NEG_INFINITY; 3];
         for v in t {
             for a in 0..3 {
-                let s = v[a] * scale[a] as f32;
-                bmin[a] = bmin[a].min(s);
-                bmax[a] = bmax[a].max(s);
-                mins[a] = mins[a].min(s);
-                maxs[a] = maxs[a].max(s);
+                bmin[a] = bmin[a].min(v[a]);
+                bmax[a] = bmax[a].max(v[a]);
+                mins[a] = mins[a].min(v[a]);
+                maxs[a] = maxs[a].max(v[a]);
             }
         }
         boxes.push((bmin, bmax));
@@ -131,50 +145,70 @@ pub fn voxel_scan(
         }
     }
 
-    let mut scratch: Vec<[f32; 3]> = Vec::with_capacity(16);
+    // Layers build bottom-up; within a layer the x-columns run in
+    // parallel (rayon). A finished layer's events are replayed on the
+    // calling thread, so visualization order stays layer-by-layer like
+    // a printer even though column order inside a layer is arbitrary.
     let mut tested = 0usize;
     let mut solid = 0usize;
     let mut mask = vec![false; dims[0] * dims[1] * dims[2]];
     for y in 0..dims[1] {
-        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             anyhow::bail!("scan cancelled");
         }
-        for x in 0..dims[0] {
-            for z in 0..dims[2] {
-                let cy = mins[1] + (y as f32 + 0.5) * step;
+        let cy = mins[1] + (y as f32 + 0.5) * step;
+        let cols: Vec<Vec<bool>> = (0..dims[0])
+            .into_par_iter()
+            .map(|x| {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return Vec::new();
+                }
                 let cx = mins[0] + (x as f32 + 0.5) * step;
-                let cz = mins[2] + (z as f32 + 0.5) * step;
-                let center = [cx, cy, cz];
-                let size = [voxel; 3];
-                let mut hit = false;
-                for &ti in &buckets[(x * dims[1] + y) * dims[2] + z] {
-                    scratch.clear();
-                    for v in &tris[ti as usize] {
-                        scratch.push([
-                            v[0] * scale[0] as f32,
-                            v[1] * scale[1] as f32,
-                            v[2] * scale[2] as f32,
-                        ]);
-                    }
-                    for a in 0..3 {
-                        clip_half(&mut scratch, a, false, center[a] - voxel / 2.0);
-                        clip_half(&mut scratch, a, true, center[a] + voxel / 2.0);
-                        if scratch.is_empty() {
+                let mut col = vec![false; dims[2]];
+                let mut scratch: Vec<[f32; 3]> = Vec::with_capacity(16);
+                for z in 0..dims[2] {
+                    let cz = mins[2] + (z as f32 + 0.5) * step;
+                    let center = [cx, cy, cz];
+                    let mut hit = false;
+                    for &ti in &buckets[(x * dims[1] + y) * dims[2] + z] {
+                        scratch.clear();
+                        scratch.extend_from_slice(&scaled[ti as usize]);
+                        for a in 0..3 {
+                            clip_half(&mut scratch, a, false, center[a] - voxel / 2.0);
+                            clip_half(&mut scratch, a, true, center[a] + voxel / 2.0);
+                            if scratch.is_empty() {
+                                break;
+                            }
+                        }
+                        if !scratch.is_empty() {
+                            hit = true;
                             break;
                         }
                     }
-                    if !scratch.is_empty() {
-                        hit = true;
-                        break;
-                    }
+                    col[z] = hit;
                 }
+                col
+            })
+            .collect();
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            anyhow::bail!("scan cancelled");
+        }
+        for (x, col) in cols.into_iter().enumerate() {
+            let cx = mins[0] + (x as f32 + 0.5) * step;
+            for (z, hit) in col.into_iter().enumerate() {
+                let center = [cx, cy, mins[2] + (z as f32 + 0.5) * step];
                 tested += 1;
                 if hit {
                     solid += 1;
                     mask[(x * dims[1] + y) * dims[2] + z] = true;
                 }
                 if let Some(cb) = events.as_deref_mut() {
-                    cb(&VoxelEvent::Voxel { index: [x, y, z], center, size, solid: hit });
+                    cb(&VoxelEvent::Voxel {
+                        index: [x, y, z],
+                        center,
+                        size: [voxel; 3],
+                        solid: hit,
+                    });
                 }
             }
         }
