@@ -430,3 +430,18 @@ Classify wall voxels by air
   ~20–30k bricks must stay interactive. Acceptance: building-v2 relays
   to bricks and scrubs from assembled to fully exploded at interactive
   frame rate.
+- [x] 43. **Scan history, wall seeds, walls-mode debugging.** *Shipped
+  2026-10-13 (out of order, on direct user request after the Wallgrid
+  runs showed opaque output).* "I want to see each voxel grid, then the
+  result" — scan records (ring buffer of 20) with id/timestamp/mode/
+  report + annotation snapshot; `GET /api/scans`, `GET /api/scans/{id}`,
+  `POST /api/scans/{id}/show` re-activates a past overlay, DELETEs;
+  viewer 🗂 Scans accordion with Show/Delete. Wall seeds: click the
+  model to capture point + face normal, 🧩 Wall seed submits to
+  `POST /api/seeds` (list/clear/delete); cyan markers survive scan
+  replacements; walls mode snaps the per-side plane to the seed
+  (nearest extracted plane within step, else synthesizes from cells) so
+  the debug output shows why the densest cluster was the wrong plane.
+  Walls mode with `debug: true` draws every first-hit cell in the side
+  color; per-side report shows histogram bins, extracted planes with
+  coverage, seed match notes. Commit `ed45f96`.

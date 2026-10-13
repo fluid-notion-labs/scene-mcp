@@ -283,6 +283,27 @@ unchanged.
   fov degrees defaulting to 50). `DELETE` on the same path clears it.
   Photo uploads/deletes/camera changes bump a `photo_rev` watch, which the
   events stream relays as a `photos` SSE event.
+- `POST /api/scan` — start a background scan over a GLB (`{path,
+  footprint?, voxel?, mode, debug?}`); modes `voxels`, `walls`, `layout`,
+  `fit`, `sheets` (fit/sheets = wall-grid fitting and sheet labeling over
+  `scene-core::wallgrid`). One scan at a time (409 otherwise). Progress is
+  published as annotations live; `GET /api/scan` reports `{mode, progress,
+  running, voxels}` — on completion `progress` is rewritten to
+  `"done: <report>"`. `DELETE /api/scan` cancels.
+- `GET|PUT|DELETE /api/annotations` — the transient overlay channel:
+  scan progress and seed markers are wireframe boxes here (not in the
+  scene), replaced by each new scan; changes bump an `annotation_rev`
+  watch relayed as an `annotations` SSE event.
+- `GET /api/scans` — scan history: the last 20 completed scans with
+  id/timestamp/mode/report, `GET /api/scans/{id}` full record including
+  the annotations snapshot, `POST /api/scans/{id}/show` re-activates a
+  past scan's annotations as the live overlay, `DELETE /api/scans/{id}`
+  and `DELETE /api/scans` remove records.
+- `GET|POST|DELETE /api/seeds` (+ `DELETE /api/seeds/{id}`) — wall seeds:
+  `{point, normal}` in raw GLB coordinates, collected by clicking in the
+  viewer; the walls mode uses them to pick/snap the plane per side
+  instead of trusting the densest cluster. Seeds render as cyan markers
+  through the annotations channel and survive scan replacements.
 - Static: `/viewer/` and `/fixtures/` served from the repo directories
   (relative paths with a source-tree fallback, so `cargo run` works from
   anywhere); `/` redirects to `/viewer/`. The viewer is therefore normally
@@ -332,6 +353,16 @@ scene-api's photo store.
 
 The 🎬 Video button uploads a timelapse/walk-around video — raw bytes in
 the body, filename in the `?name=` query — to the video store below.
+A separate 📷 camera-capture button opens the device camera (mobile) and
+uploads the shot through the same photo store.
+
+The Scan panel runs scans against the loaded model and shows progress;
+the 🧱 Wallgrid button chains fit → sheets (polling `GET /api/scan` until
+`progress` starts with `done:`) in one click. A 🗂 Scans accordion lists
+the scan history (Show re-activates a record's annotations, Delete
+removes it); clicking the model collects a wall seed (point + face
+normal via the normal matrix) shown in the info panel with a 🧩 Wall seed
+submit button; seeds and scan state persist in `localStorage`.
 
 Spatial features (`extras.part.features`) render as translucent
 role-coloured plane overlays with edge outlines, built in the node's local
