@@ -787,22 +787,9 @@ const ROLE_COLORS = {
 const featureOverlays = []; // per-mesh overlay groups from the last load
 let showFeatures = localStorage.getItem("viewer_features") !== "0";
 
-const btnFeatures = document.getElementById("btn-features");
-function updateFeaturesButton() {
-  btnFeatures.textContent = showFeatures ? "📋 Features ✓" : "📋 Features";
-  btnFeatures.style.background = showFeatures ? "#2b4a37" : "";
-}
-btnFeatures.onclick = () => {
-  showFeatures = !showFeatures;
-  localStorage.setItem("viewer_features", showFeatures ? "1" : "0");
-  applyFeatureVisibility();
-  updateFeaturesButton();
-  log("info", `feature overlays ${showFeatures ? "shown" : "hidden"}`);
-};
 function applyFeatureVisibility() {
   for (const g of featureOverlays) g.visible = showFeatures;
 }
-updateFeaturesButton();
 
 function addFeatureOverlays(model) {
   model.updateMatrixWorld(true);

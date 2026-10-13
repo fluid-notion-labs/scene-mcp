@@ -18,7 +18,6 @@ TopBar                                     (fixed, top-left, horizontal)
   hamburger  button "☰"        → toggle Overview panel
   open-model file picker .glb  → load model into viewport
   sfm          multi file picker image/video → upload as reference media
-  features     button "📋"     → toggle spatial feature overlays
   hint         static text "drag & drop a .glb anywhere"
 
 Overview                                   (floating panel, 280px, under hamburger; open by default)
