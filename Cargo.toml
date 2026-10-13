@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp", "crates/scene-api", "crates/scene-frames", "crates/scene-sfm", "crates/scene-gen", "crates/bevy-viewer"]
+members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp", "crates/scene-api", "crates/scene-frames", "crates/scene-sfm", "crates/scene-gen", "crates/scene-geo", "crates/bevy-viewer"]
 exclude = ["vendor"]
 
 [workspace.package]
@@ -10,6 +10,7 @@ license = "MIT"
 
 [workspace.dependencies]
 scene-core = { path = "crates/scene-core" }
+scene-geo = { path = "crates/scene-geo" }
 scene-gltf = { path = "crates/scene-gltf" }
 glam = { version = "0.30", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

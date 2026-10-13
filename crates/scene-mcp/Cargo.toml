@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 scene-core.workspace = true
+scene-geo.workspace = true
 scene-gltf.workspace = true
 rmcp = { version = "3.5", features = ["server", "transport-io"] }
 schemars = "1"

@@ -23,6 +23,7 @@ use scene_core::{
     BomEntry, FeatureRole, PartInfo, Primitive, Scene, SceneError, SpatialFeature, Transform,
     TreeNode,
 };
+use scene_geo::fetch_terrain;
 
 /// Params types — serde Deserialize + JsonSchema, so rmcp generates the
 /// input schemas for us.
@@ -199,6 +200,21 @@ pub struct ListObjectsParams {
 pub struct ExportGlbParams {
     /// Omit to save to the scene's current path.
     pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetTerrainParams {
+    /// Latitude in decimal degrees (WGS84).
+    pub lat: f64,
+    /// Longitude in decimal degrees (WGS84).
+    pub lon: f64,
+    /// Web-mercator zoom 0..15: higher = more detail, smaller patch.
+    /// z12 ≈ 8 km patch, z14 ≈ 2 km, z15 ≈ 1 km. Default 13.
+    pub zoom: Option<u32>,
+    /// Grid resolution, 32..=256 (default 128; 256 = native DEM detail).
+    pub samples: Option<u32>,
+    /// Parent node id; omit for scene root.
+    pub parent: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -898,6 +914,56 @@ impl SceneServer {
         let tree = tree_summary(&st.scene.get_tree(None, None).unwrap());
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Imported {}:\n{}", p.path, tree
+        ))]))
+    }
+
+    #[tool(description = "Import a real-world terrain patch centred on a lat/lon: heightmap mesh from Mapzen/AWS terrain tiles with a draped Esri World Imagery texture. Metres, Y-up; the ground at the request point is y=0 (its real elevation is reported). Patch spans one web-mercator tile: z12 ≈ 8 km wide, z14 ≈ 2 km, z15 ≈ 1 km. Attribution is stored in the node's part notes.")]
+    async fn get_terrain(
+        &self,
+        Parameters(p): Parameters<GetTerrainParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let zoom = p.zoom.unwrap_or(13);
+        let samples = p.samples.unwrap_or(128);
+        let (lat, lon) = (p.lat, p.lon);
+        let patch = tokio::task::spawn_blocking(move || fetch_terrain(lat, lon, zoom, samples))
+            .await
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch panicked: {e}")))?
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch failed: {e}")));
+        let patch = patch?;
+
+        let name = format!("Terrain {:.4},{:.4} z{}", p.lat, p.lon, patch.zoom);
+        let mut st = self.state.lock().unwrap();
+        let id = st
+            .scene
+            .add_primitive(
+                &name,
+                Primitive::Imported { mesh: patch.mesh, texture: Some(patch.texture) },
+                p.parent,
+                Some(Transform::at(glam::Vec3::ZERO)),
+            )
+            .map_err(err)?;
+        // Provenance + attribution ride the part record, so they survive
+        // the GLB round trip in extras.part.
+        st.scene
+            .set_part_info(
+                id,
+                Some(PartInfo {
+                    part_id: format!("terrain-z{}-x{}-y{}", patch.zoom, patch.tile_x, patch.tile_y),
+                    notes: Some(patch.attribution.clone()),
+                    ..Default::default()
+                }),
+            )
+            .map_err(err)?;
+        push::scene(&st.scene);
+        let size_m = scene_geo::tile_size_meters(p.lat, patch.zoom);
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Added '{}' id={} — tile z{} x{} y{} ({} m wide), elevation at request point {:.1} m ASL (mesh y=0 there; terrain hangs below). {} verts, {} tris, textured. Attribution: {}",
+            name, id, patch.zoom, patch.tile_x, patch.tile_y,
+            (size_m * 10.0).round() / 10.0,
+            patch.elevation_at_point,
+            st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.vertex_count()).unwrap_or(0),
+            st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.triangle_count()).unwrap_or(0),
+            patch.attribution,
         ))]))
     }
 
