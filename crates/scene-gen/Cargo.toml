@@ -13,6 +13,7 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 ureq = { version = "2", features = ["json"] }
+meshopt = "0.6.2"
 
 [[bin]]
 name = "scene-gen"
