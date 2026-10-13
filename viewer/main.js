@@ -499,6 +499,27 @@ async function pollScan() {
   }
 }
 
+async function startScan(body) {
+  try {
+    const res = await fetch(`${baseUrl()}/api/scan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      scanStatus.textContent = `start failed: ${res.status} ${await res.text()}`;
+      return false;
+    }
+    scanStatus.textContent = "starting…";
+    if (!scanPoll) scanPoll = setInterval(pollScan, 1000);
+    pollScan();
+    return true;
+  } catch (e) {
+    scanStatus.textContent = `start failed: ${e.message}`;
+    return false;
+  }
+}
+
 document.getElementById("btn-scan-run").onclick = async () => {
   const body = {
     path: document.getElementById("scan-path").value.trim(),
@@ -521,22 +542,40 @@ document.getElementById("btn-scan-run").onclick = async () => {
   } else {
     body.pause_ms = parseInt(document.getElementById("scan-pause").value, 10);
   }
-  try {
-    const res = await fetch(`${baseUrl()}/api/scan`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      scanStatus.textContent = `start failed: ${res.status} ${await res.text()}`;
-      return;
-    }
-    scanStatus.textContent = "starting…";
-    if (!scanPoll) scanPoll = setInterval(pollScan, 1000);
-    pollScan();
-  } catch (e) {
-    scanStatus.textContent = `start failed: ${e.message}`;
+  await startScan(body);
+};
+
+// Wait (polling /api/scan) until no scan is running; resolves with the
+// final status so callers can check mode/progress.
+async function waitScanDone() {
+  for (;;) {
+    await new Promise(r => setTimeout(r, 500));
+    try {
+      const s = await (await fetch(`${baseUrl()}/api/scan`)).json();
+      scanStatus.textContent = s.running ? `running: ${s.mode} — ${s.progress}` : (s.progress || "idle");
+      scanStatus.style.color = s.running ? "#ffd94f" : "#888";
+      if (!s.running) return s;
+    } catch { /* keep waiting through transient fetch errors */ }
   }
+}
+
+// 🧱 Wallgrid: one-click pipeline — fit the wall grid, then label sheets.
+document.getElementById("btn-scan-wallgrid").onclick = async () => {
+  const path = document.getElementById("scan-path").value.trim();
+  const footprint = document.getElementById("scan-footprint").value.trim() || null;
+  if (!path) {
+    scanStatus.textContent = "no model path";
+    return;
+  }
+  scanMode.value = "fit";
+  if (!await startScan({ path, footprint, mode: "fit" })) return;
+  const fit = await waitScanDone();
+  if (fit.progress !== "fitted") {
+    scanStatus.textContent = `wallgrid: fit did not complete (${fit.progress || "?"})`;
+    return;
+  }
+  scanMode.value = "sheets";
+  await startScan({ path, footprint, mode: "sheets" });
 };
 
 document.getElementById("btn-scan-stop").onclick = async () => {
