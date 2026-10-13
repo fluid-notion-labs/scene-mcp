@@ -308,7 +308,7 @@ user-approved scope discussion)
   voxels, 1661 solid (35.2%); layer profile walls ~130, eave spread 480,
   chimney 6. Surface voxelization: interior voxels are open (flood-fill
   interior = future work).
-- [ ] 38. **Wall-grid fit (`fit_wall_grid`).** Anchor the voxel grid to the
+- [x] 38. **Wall-grid fit (`fit_wall_grid`).** Anchor the voxel grid to the
   house, not the world, so wall construction tiles exactly: from
   `scan_walls`'s dominant planes take yaw (mean facade normal direction);
   fine inward rays per dominant plane (0.02 m probe steps, triangle
@@ -321,7 +321,7 @@ user-approved scope discussion)
   decimated building-v2, the fit reports a consistent t across sides and
   a fine scan at the fitted step shows the wall cross-section as
   sheet/core/sheet with integer core thickness.
-- [ ] 39. **Anchored fine voxel scan + interior fill.** `voxel_scan`
+- [x] 39. **Anchored fine voxel scan + interior fill.** `voxel_scan`
   accepts an optional `GridFit`: rotate triangles into the grid frame,
   scan at fit origin/step (defaults unchanged). Add the deferred #37
   flood-fill: flood exterior air from the bbox shell inward through open
@@ -330,7 +330,7 @@ user-approved scope discussion)
   boxes). Acceptance: @ fitted step the interior of the building-v2
   model classifies as interior (roof void and rooms), no leakage
   through the wall sheets.
-- [ ] 40. **Sheet labeling (`label_walls`).** Classify wall voxels by air
+- [x] 40. **Sheet labeling (`label_walls`).** Classify wall voxels by air
   adjacency: adjacent exterior air = outer sheet, adjacent interior air
   = inner sheet, else core. Column signature check along the wall
   normal: outer sheet + (k−2) core + inner sheet; mismatches are
