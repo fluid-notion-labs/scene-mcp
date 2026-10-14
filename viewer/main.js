@@ -775,7 +775,7 @@ function renderProjectTree(node, container, depth) {
     row.style.paddingLeft = 8 + depth * 14 + "px";
     const label = document.createElement("span");
     label.className = "p-label";
-    label.textContent = (isScene ? (disabled ? "† " : "") : "▸ ") + child.name.replace(/\.glb$/i, "");
+    label.textContent = (isScene ? (disabled ? "† " : "") : "▸ ") + prettyModelName(child.name);
     row.appendChild(label);
     if (isScene && !disabled) {
       row.onclick = () => {
@@ -799,7 +799,7 @@ function renderProjectTree(node, container, depth) {
               body: JSON.stringify({ url: child.url, disabled: true }),
             });
             row.classList.add("tombstoned");
-            label.textContent = "† " + child.name.replace(/\.glb$/i, "");
+            label.textContent = "† " + prettyModelName(child.name);
             x.title = "tombstoned";
             x.onclick = null;
             x.style.opacity = ".35";
@@ -1103,8 +1103,19 @@ function defaultMissingMaterials(root) {
   return fixed;
 }
 
+// "395b-south-st-dec-90340tri.glb" → "395b-south-st-dec · 90k faces";
+// chained saves (…-159698tri-90340tri.glb) strip every -NNNtri segment
+// and show the latest count. Names without one pass through unchanged.
+function prettyModelName(name) {
+  const base = name.replace(/\.glb$/i, "");
+  const counts = [...base.matchAll(/-([0-9]+)tri(?=$|-)/g)].map((m) => Number(m[1]));
+  if (!counts.length) return base;
+  return `${base.replace(/-([0-9]+)tri(?=$|-)/g, "")} · ${fmtFaces(counts[counts.length - 1])} faces`;
+}
+
 function loadGlb(buffer, label) {
   lastGlb = { buffer, label };
+  updateDownrezTitles();
   log("debug", `${label}: parsing ${buffer.byteLength} bytes`);
   new GLTFLoader().parse(buffer, "", (gltf) => {
     clearModel();
@@ -1316,10 +1327,56 @@ function buildGlb(json, bin) {
   return out.buffer;
 }
 
-document.getElementById("btn-downrez").onclick = async () => {
+// Human-readable face count: 1234567 → "1.2M", 45678 → "46k".
+function fmtFaces(n) {
+  n = Math.round(n);
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e4) return `${Math.round(n / 1e3)}k`;
+  return n.toLocaleString();
+}
+
+// Triangle count from the GLB JSON chunk only (no bin copy).
+function countTris(buffer) {
+  try {
+    const dv = new DataView(buffer);
+    if (dv.getUint32(0, true) !== 0x46546c67) return null;
+    const total = dv.getUint32(8, true);
+    let off = 12, json = null;
+    while (off < total) {
+      const len = dv.getUint32(off, true), type = dv.getUint32(off + 4, true);
+      if (type === 0x4e4f534a) { json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, off + 8, len))); break; }
+      off += 8 + len;
+    }
+    if (!json) return null;
+    let tris = 0;
+    for (const mesh of json.meshes || []) {
+      for (const prim of mesh.primitives || []) {
+        if (prim.indices != null) tris += Math.floor((json.accessors[prim.indices].count || 0) / 3);
+      }
+    }
+    return tris;
+  } catch { return null; }
+}
+
+// Tooltips project the target face count for each fraction from the
+// currently loaded model. Projection only — open-boundary meshes can
+// stop early (the error cap), as on the 100k-tri v3 model.
+function updateDownrezTitles() {
+  const tris = lastGlb && countTris(lastGlb.buffer);
+  for (const btn of document.querySelectorAll("button.downrez")) {
+    const frac = Number(btn.dataset.frac);
+    btn.title = !tris
+      ? `Decimate to 1/${frac} of the current triangles (no model loaded)`
+      : `Decimate to 1/${frac}: ≈ ${fmtFaces(tris / frac)} faces (from ${fmtFaces(tris)}). Projection only — may stop early on open meshes.`;
+  }
+}
+
+const downrezButtons = document.querySelectorAll("button.downrez");
+for (const btn of downrezButtons) {
+  btn.onclick = async () => {
   if (!lastGlb) { setStatus("downrez: no model loaded", true); return; }
-  const btn = document.getElementById("btn-downrez");
-  btn.disabled = true;
+  const frac = Number(btn.dataset.frac);
+  for (const b of downrezButtons) b.disabled = true;
   try {
     setStatus("downrez: loading meshopt simplifier…");
     const { MeshoptSimplifier } = await import("./vendor/meshopt_simplifier.module.js");
@@ -1338,7 +1395,7 @@ document.getElementById("btn-downrez").onclick = async () => {
         const indices = readAccessor(json, bin, prim.indices);
         const idx32 = indices instanceof Uint32Array ? indices : new Uint32Array(indices);
         const pos = readAccessor(json, bin, prim.attributes.POSITION);
-        const target = 3 * Math.floor(idx32.length / 6); // half the triangles
+        const target = 3 * Math.floor(idx32.length / (2 * frac)); // 1/frac of the triangles
         let out;
         if (prim.attributes.TEXCOORD_0 != null) {
           const uv = readAccessor(json, bin, prim.attributes.TEXCOORD_0);
@@ -1369,7 +1426,7 @@ document.getElementById("btn-downrez").onclick = async () => {
     for (const p of parts) { newBin.set(p, o); o += p.length; }
     const outBuf = buildGlb(json, newBin);
     log("info", `downrez: ${before} → ${after} indices across ${touched} primitive(s)`);
-    const label = `${lastGlb.label} ⤓½`;
+    const label = `${lastGlb.label} ⤓${btn.dataset.suffix}`;
     lastDown = { buffer: outBuf, label, tris };
     document.getElementById("btn-save-downrez").style.display = "";
     setStatus(`downrezzed to ${Math.round(tris).toLocaleString()} triangles — use save to keep it`);
@@ -1377,16 +1434,17 @@ document.getElementById("btn-downrez").onclick = async () => {
   } catch (e) {
     setStatus(`downrez failed: ${e.message}`, true);
   } finally {
-    btn.disabled = false;
+    for (const b of downrezButtons) b.disabled = false;
   }
-};
+  };
+}
 
 document.getElementById("btn-save-downrez").onclick = async () => {
   if (!lastDown) return;
   const btn = document.getElementById("btn-save-downrez");
   btn.disabled = true;
   try {
-    const base = lastDown.label.replace(/ ⤓½/g, "").replace(/\.glb$/i, "");
+    const base = lastDown.label.replace(/ ⤓\S*/g, "").replace(/\.glb$/i, "");
     const name = `${base}-${Math.round(lastDown.tris)}tri.glb`;
     const r = await fetch(
       `${baseUrl()}/api/save-glb?name=${encodeURIComponent(name)}&tris=${Math.round(lastDown.tris)}`,
