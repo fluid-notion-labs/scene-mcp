@@ -114,8 +114,12 @@ The patched sources live in our GitHub forks —
 only** (not pushed; main stays on crates.io bevy 0.19), revisions
 pinned in `Cargo.lock`. Local checkouts for iterating on the patches
 live under `vendor/` (untracked), alongside an upstream bevy reference
-clone. Keep the branch in sync with main with `git merge main` —
-conflicts are unlikely since main no longer touches the patch block.
+clone. Keep the branch in sync with main with `git merge main`. Two
+notes: the branch has its own commits, so merges never fast-forward
+(and silently drop the patch block — that happened once); and
+`Cargo.lock` conflicts every time (main's lock = registry bevy, the
+branch's = fork bevy) — resolve with `git checkout --ours Cargo.lock`,
+then `cargo update -p <crate>` for anything main newly bumped.
 
 ## Roadmap
 
