@@ -125,9 +125,19 @@ aggregation all live in core; the MCP layer is a thin façade.
 
 **Export** (`export_glb`): builds a `gltf-json::Root` plus one binary
 buffer. Each node becomes a glTF node with TRS; meshed nodes reference
-accessors into the binary chunk (POSITION/NORMAL/INDEX, 4-byte-aligned
-buffer views, min/max computed for POSITION). Then hand-rolled GLB chunk
-writing: `glTF` magic, JSON chunk (`0x4E4F534A`), BIN chunk (`0x004E4942`).
+accessors into the binary chunk (POSITION/NORMAL/INDEX/TEXCOORD_0,
+4-byte-aligned buffer views, min/max computed for POSITION). Then
+hand-rolled GLB chunk writing: `glTF` magic, JSON chunk (`0x4E4F534A`),
+BIN chunk (`0x004E4942`).
+
+UVs (`MeshData.tex_coords`, 2 floats per vertex) are written as a
+TEXCOORD_0 accessor only when the full vertex set has them. Imported
+nodes with an attached texture (`TextureData` — encoded image bytes +
+mime, kept on `Primitive::Imported`) get their image embedded as a
+buffer-view image with a shared repeat/linear sampler and a white
+base-color material bound to it; identical texture payloads are
+deduplicated into one image. Nodes without a texture fall back to the
+part-material base color below.
 
 Node `extras` carry:
 
@@ -146,9 +156,14 @@ optional — the glTF default for a material-less primitive is
 **Import** (`import_glb`): parses with the read-oriented `gltf` crate
 (GLB with embedded blob only — external-buffer `.gltf` is rejected in v0).
 Own exports round trip fully: names, hierarchy, part metadata, `scene_id`,
-and parametric dimensions are all restored. Foreign GLBs (e.g. Blender
-exports) import as `Primitive::Imported` opaque meshes hanging off the new
-scene root — visible and BOM-inert, but not editable.
+parametric dimensions, UVs and attached textures are all restored.
+Foreign GLBs (e.g. Blender exports) import as `Primitive::Imported`
+opaque meshes hanging off the new scene root — visible and BOM-inert,
+but not editable. TEXCOORD_0 survives only when every primitive of a
+mesh has it (merged partial UV sets would map arbitrary vertices to
+garbage coordinates); the texture comes from the first primitive's
+base-color image, embedded buffer-view images only (external URI images
+are skipped, same policy as external buffers).
 
 ## MCP surface (`scene-mcp`)
 
@@ -196,6 +211,9 @@ from serde+`schemars` param types), plus the tree as a resource:
   material per entry), `set_part_features(id, features)` (full replace,
   validated), `get_part_features(id)` (text table + JSON)
 - **Serialization** — `export_glb(path?)`, `import_glb(path, parent?)`
+- **Geo** — `get_terrain(lat, lon, zoom?, samples?, parent?)` and
+  `get_terrain_area(lat, lon, span_m, zoom?, samples?, parent?)`
+  (multi-tile square, stitched mosaic; see `scene-geo` below)
 
 `scene_new`/`scene_open` accept arbitrary filesystem paths — fine for local
 stdio use, flagged for the M5 Cloudflare/auth milestone.
@@ -602,6 +620,12 @@ crates/scene-sfm/     SfM provider trait + COLMAP backend, binary model
                       parser (CLI-first)
 crates/scene-gen/     generative massing providers (Meshy/Tripo), GLB
                       inspection/sweep/walls CLI, task journal
+crates/scene-geo/     satellite/aerial data: web-mercator tiles, terrarium
+                      DEM decode + Esri World Imagery → heightmap mesh with
+                      draped texture. Single-tile (`get_terrain`) and
+                      multi-tile square (`get_terrain_area`, DEM/imagery
+                      mosaics re-encoded to one JPEG); no-key sources,
+                      blocking fetch — call under spawn_blocking
 crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0–B3)
 vendor/               local checkouts of patch forks (untracked):
                       bevy-r600, wgpu-r600, upstream bevy reference

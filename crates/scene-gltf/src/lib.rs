@@ -11,7 +11,7 @@ use gltf_json::validation::{Checked, USize64};
 use gltf_json::{Accessor, Buffer, Root as GltfRoot, Scene as GltfScene, Index};
 use serde_json::{Value as JsonValue, json};
 
-use scene_core::{MeshData, NodeArena, PartInfo, Primitive, ROOT};
+use scene_core::{MeshData, NodeArena, PartInfo, Primitive, ROOT, TextureData};
 
 const JSON_CHUNK: u32 = 0x4E4F534A; // "JSON"
 const BIN_CHUNK: u32 = 0x004E4942; // "BIN\0"
@@ -72,6 +72,12 @@ struct BufferState {
     data: Vec<u8>,
     views: Vec<gltf_json::buffer::View>,
     accessors: Vec<Accessor>,
+    images: Vec<gltf_json::image::Image>,
+    textures: Vec<gltf_json::Texture>,
+    samplers: Vec<gltf_json::texture::Sampler>,
+    /// Dedup: (mime, bytes) -> texture index. Imported models often share
+    /// one texture across nodes; identical bytes become one image.
+    texture_dedup: std::collections::HashMap<(String, Vec<u8>), u32>,
 }
 
 impl BufferState {
@@ -113,6 +119,12 @@ impl BufferState {
             }
         }
         let (ctype, atype) = match components {
+            2 => (
+                gltf_json::accessor::GenericComponentType(
+                    gltf_json::accessor::ComponentType::F32,
+                ),
+                gltf_json::accessor::Type::Vec2,
+            ),
             3 => (
                 gltf_json::accessor::GenericComponentType(
                     gltf_json::accessor::ComponentType::F32,
@@ -137,6 +149,46 @@ impl BufferState {
             sparse: None,
         });
         Index::new(index as u32)
+    }
+
+    /// Embed an encoded image and return the texture index referencing
+    /// it. Samplers are shared: one repeat/linear sampler for all images.
+    fn push_texture(&mut self, mime: &str, bytes: &[u8]) -> u32 {
+        let key = (mime.to_string(), bytes.to_vec());
+        if let Some(&idx) = self.texture_dedup.get(&key) {
+            return idx;
+        }
+        let view = self.push_view(bytes, None);
+        let image_index = self.images.len() as u32;
+        self.images.push(gltf_json::image::Image {
+            name: None,
+            uri: None,
+            mime_type: Some(gltf_json::image::MimeType(mime.to_string())),
+            buffer_view: Some(Index::new(view as u32)),
+            extensions: None,
+            extras: None,
+        });
+        if self.samplers.is_empty() {
+            self.samplers.push(gltf_json::texture::Sampler {
+                name: None,
+                mag_filter: Some(Checked::Valid(gltf_json::texture::MagFilter::Linear)),
+                min_filter: Some(Checked::Valid(gltf_json::texture::MinFilter::Linear)),
+                wrap_s: Checked::Valid(gltf_json::texture::WrappingMode::Repeat),
+                wrap_t: Checked::Valid(gltf_json::texture::WrappingMode::Repeat),
+                extensions: None,
+                extras: None,
+            });
+        }
+        let texture_index = self.textures.len() as u32;
+        self.textures.push(gltf_json::Texture {
+            name: None,
+            sampler: Some(Index::new(0)),
+            source: Index::new(image_index),
+            extensions: None,
+            extras: None,
+        });
+        self.texture_dedup.insert(key, texture_index);
+        texture_index
     }
 
     fn push_u32_index_accessor(&mut self, indices: &[u32]) -> Index<Accessor> {
@@ -169,7 +221,7 @@ impl BufferState {
 }
 
 fn bail_unreachable() -> ! {
-    unreachable!("only VEC3 accessors are pushed")
+    unreachable!("only VEC2 and VEC3 accessors are pushed")
 }
 
 fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u8>)> {
@@ -188,7 +240,15 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
     let id_to_index: std::collections::HashMap<u32, u32> =
         order.iter().enumerate().map(|(i, &id)| (id, i as u32)).collect();
 
-    let mut buffer_state = BufferState { data: Vec::new(), views: Vec::new(), accessors: Vec::new() };
+    let mut buffer_state = BufferState {
+        data: Vec::new(),
+        views: Vec::new(),
+        accessors: Vec::new(),
+        images: Vec::new(),
+        textures: Vec::new(),
+        samplers: Vec::new(),
+        texture_dedup: std::collections::HashMap::new(),
+    };
     let mut meshes: Vec<gltf_json::Mesh> = Vec::new();
     let mut materials: Vec<gltf_json::Material> = Vec::new();
     let mut material_index: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
@@ -198,7 +258,30 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
     // neutral gray. Always written explicitly: the glTF default for an
     // omitted material is metallicFactor 1.0, which renders black under
     // ambient-only light (no environment map in viewers).
-    let mut mat_for = |node: &scene_core::arena::Node| -> u32 {
+    let mut mat_for = |node: &scene_core::arena::Node, buffer_state: &mut BufferState| -> u32 {
+        // Imported nodes with a preserved base-color texture: white material
+        // bound to that texture, so the source image renders unmodulated.
+        // Dedup keyed on the texture index, not the node name.
+        if let Some(Primitive::Imported { texture: Some(tex), .. }) = &node.mesh {
+            let tex_index = buffer_state.push_texture(&tex.mime, &tex.bytes);
+            let key = format!("tex:{tex_index}");
+            return *material_index.entry(key).or_insert_with(|| {
+                let mut mat = gltf_json::Material::default();
+                mat.name = Some(node.name.clone());
+                mat.pbr_metallic_roughness.base_color_factor =
+                    gltf_json::material::PbrBaseColorFactor([1.0, 1.0, 1.0, 1.0]);
+                mat.pbr_metallic_roughness.metallic_factor = gltf_json::material::StrengthFactor(0.0);
+                mat.pbr_metallic_roughness.roughness_factor = gltf_json::material::StrengthFactor(0.9);
+                mat.pbr_metallic_roughness.base_color_texture = Some(gltf_json::texture::Info {
+                    index: Index::new(tex_index),
+                    tex_coord: 0,
+                    extensions: None,
+                    extras: None,
+                });
+                materials.push(mat);
+                (materials.len() - 1) as u32
+            });
+        }
         let material = node.part.as_ref().and_then(|p| p.material.as_ref());
         let (name, rgb) = material
             .map(|m| (format!("{}", m.kind), m.kind.base_color()))
@@ -241,6 +324,17 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
                 gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Normals),
                 nrm_acc,
             );
+            // TEXCOORD_0 only when the full vertex set has UVs; partial
+            // coverage (some merged primitives UV-less) means no usable set.
+            if md.tex_coords.len() == md.vertex_count() * 2 && !md.tex_coords.is_empty() {
+                let uv_acc = buffer_state.push_f32_accessor(&md.tex_coords, 2);
+                attributes.insert(
+                    gltf_json::validation::Checked::Valid(
+                        gltf_json::mesh::Semantic::TexCoords(0),
+                    ),
+                    uv_acc,
+                );
+            }
             let mesh_index = meshes.len() as u32;
             meshes.push(gltf_json::Mesh {
                 extensions: None,
@@ -251,7 +345,7 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
                     extensions: None,
                     extras: None,
                     indices: Some(idx_acc),
-                    material: Some(Index::new(mat_for(node))),
+                    material: Some(Index::new(mat_for(node, &mut buffer_state))),
                     mode: gltf_json::validation::Checked::Valid(gltf_json::mesh::Mode::Triangles),
                     targets: None,
                 }],
@@ -342,6 +436,9 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
     root.nodes = nodes;
     root.meshes = meshes;
     root.materials = materials;
+    root.images = buffer_state.images;
+    root.textures = buffer_state.textures;
+    root.samplers = buffer_state.samplers;
     root.accessors = buffer_state.accessors;
     root.buffer_views = buffer_state.views;
     root.buffers = vec![Buffer { byte_length: USize64(buffer_state.data.len() as u64), name: None, uri: None, extensions: None, extras: None }];
@@ -405,8 +502,8 @@ fn import_node(
             .and_then(|e| e.get("primitive"))
             .and_then(primitive_from_extras);
         if new_node.mesh.is_none() {
-            let md = read_mesh(&mesh, blob)?;
-            new_node.mesh = Some(Primitive::Imported { mesh: md });
+            let (md, texture) = read_mesh(&mesh, blob)?;
+            new_node.mesh = Some(Primitive::Imported { mesh: md, texture });
         }
     }
 
@@ -444,10 +541,18 @@ fn primitive_from_extras(value: &serde_json::Value) -> Option<Primitive> {
     }
 }
 
-fn read_mesh(mesh: &gltf::Mesh, blob: Option<&[u8]>) -> anyhow::Result<MeshData> {
-    // Merge all primitives into one MeshData (materials are out of scope
-    // for v0; a multi-primitive mesh is geometry only).
+fn read_mesh(
+    mesh: &gltf::Mesh,
+    blob: Option<&[u8]>,
+) -> anyhow::Result<(MeshData, Option<TextureData>)> {
+    // Merge all primitives into one MeshData. UVs survive only when every
+    // primitive has TEXCOORD_0 (a merged mesh with partial UVs would map
+    // arbitrary vertices to garbage coordinates). Texture: the first
+    // primitive's base-color image is kept — multi-material meshes lose
+    // the rest in v0 (geometry-only merge, same as before).
     let mut out = MeshData::default();
+    let mut uv_complete = true;
+    let mut texture: Option<TextureData> = None;
     for prim in mesh.primitives() {
         let reader = prim.reader(|_| blob);
         if let Some(positions) = reader.read_positions() {
@@ -462,6 +567,13 @@ fn read_mesh(mesh: &gltf::Mesh, blob: Option<&[u8]>) -> anyhow::Result<MeshData>
             } else {
                 out.normals.extend(std::iter::repeat(0.0f32).take(out.positions.len() - out.normals.len()));
             }
+            if let Some(uvs) = reader.read_tex_coords(0) {
+                for uv in uvs.into_f32() {
+                    out.tex_coords.extend_from_slice(&[uv[0], uv[1]]);
+                }
+            } else {
+                uv_complete = false;
+            }
             if let Some(indices) = reader.read_indices() {
                 for i in indices.into_u32() {
                     out.indices.push(base + i);
@@ -471,8 +583,37 @@ fn read_mesh(mesh: &gltf::Mesh, blob: Option<&[u8]>) -> anyhow::Result<MeshData>
                 out.indices.extend(base..base + out.vertex_count() as u32);
             }
         }
+        if texture.is_none() {
+            if let Some(info) = prim.material().pbr_metallic_roughness().base_color_texture() {
+                texture = read_texture(&info.texture(), blob);
+            }
+        }
     }
-    Ok(out)
+    if !uv_complete {
+        out.tex_coords.clear();
+    }
+    Ok((out, texture))
+}
+
+/// Extract the encoded image bytes of a texture's source image. Only
+/// embedded (buffer-view) images are supported in v0 — same GLB-only
+/// policy as geometry; external URIs are skipped.
+fn read_texture(texture: &gltf::Texture, blob: Option<&[u8]>) -> Option<TextureData> {
+    match texture.source().source() {
+        gltf::image::Source::View { view, mime_type } => {
+            let blob = blob?;
+            let start = view.offset() as usize;
+            let end = start.checked_add(view.length() as usize)?;
+            if end > blob.len() {
+                return None;
+            }
+            Some(TextureData {
+                mime: mime_type.to_string(),
+                bytes: blob[start..end].to_vec(),
+            })
+        }
+        gltf::image::Source::Uri { .. } => None,
+    }
 }
 
 /// glTF column-major 4x4 -> TRS via glam.

@@ -341,7 +341,7 @@ mod tests {
         let imported = scene
             .add_primitive(
                 "Imported",
-                Primitive::Imported { mesh: mesh::MeshData::default() },
+                Primitive::Imported { mesh: mesh::MeshData::default(), texture: None },
                 None,
                 Some(t),
             )

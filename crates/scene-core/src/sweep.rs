@@ -36,7 +36,7 @@ fn collect(node: &TreeNode, parent: glam::Mat4, scene: &Scene, out: &mut Vec<Tri
         None => parent,
     };
     if let Some(n) = n {
-        if let Some(Primitive::Imported { mesh }) = &n.mesh {
+        if let Some(Primitive::Imported { mesh, .. }) = &n.mesh {
             for tri in mesh.indices.chunks(3) {
                 let mut t: Tri = [[0.0; 3]; 3];
                 for (vi, &idx) in tri.iter().enumerate() {
