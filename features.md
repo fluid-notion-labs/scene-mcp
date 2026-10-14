@@ -512,3 +512,20 @@ Classify wall voxels by air
   importing a small tileset around a landmark shows the photoreal
   mesh in the viewer alongside editable scene content; no fetched
   bytes land in git or `work/`.
+- [ ] 49. **Adopt loadfu as the GLB import path (with #46's export
+  upgrade).** *Queued 2026-10-13 after reviewing
+  `vendor/loadfu` (multi-asset steps 1–4 done: AssetData with
+  meshes/materials/textures/nodes, GLB UV+material+hierarchy parsing,
+  meshopt-compressed GLB decode behind feature). Load-only — our
+  scene-gltf writer stays and gets the #46 write side.* Plan: path-dep
+  on vendor/loadfu, pinned; extend `scene-core::MeshData` with
+  `uvs`/`vertex_colors`/`material_index` (loadfu-mirroring names) plus
+  a Scene-level material/texture sidecar for verbatim round-trip;
+  `import_glb_bytes` becomes loadfu::parse_asset → arena mapping
+  (retire ~200 lines of hand parsing; put_scene/import_glb signatures
+  unchanged); export writes TEXCOORD_0 + material/texture chunks.
+  Acceptance: import `work/decimated/building-v3-manifold-uv-tex.glb`
+  → export → identical UV/material/texture per gltf_info; loadfu
+  fixtures round-trip. **Open decision:** extras/part-info capture —
+  prefer extending loadfu upstream (one NodeData field) over a
+  side-channel extras pass in scene-gltf.
