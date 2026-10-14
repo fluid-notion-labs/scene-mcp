@@ -501,8 +501,10 @@ async function pollScan() {
     scanStatus.style.color = s.running ? "#ffd94f" : "#888";
     updateVoxelsNote(s);
     if (!s.running && scanWasRunning) {
-      // A scan just finished (or failed) — refresh the history list.
+      // A scan just finished (or failed) — refresh the history list
+      // and the entity tree so the new scan appears as a node.
       refreshScans();
+      refreshProjects();
     }
     scanWasRunning = s.running;
     if (!s.running && scanPoll) {
@@ -830,8 +832,12 @@ function applyVisibility() {
     }
     for (const c of n.children || []) walk(c);
   })(visTree);
-  if (annotationGroup && currentOverlayScanId && hiddenScanIds.has(currentOverlayScanId)) {
-    annotationGroup.visible = false;
+  // Manage overlay visibility in BOTH directions: a previously hidden
+  // overlay must come back when its scan is shown again (otherwise a
+  // hide→show cycle leaves it invisible forever).
+  if (annotationGroup) {
+    const suppressed = currentOverlayScanId && hiddenScanIds.has(currentOverlayScanId);
+    annotationGroup.visible = !suppressed;
   }
 }
 
