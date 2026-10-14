@@ -96,7 +96,7 @@ impl Default for ScanState {
 
 /// A completed scan: report text plus the final annotation set, kept so
 /// the viewer can list past scans and re-show any of them.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScanRecord {
     pub id: u64,
     pub ts_ms: u64,
@@ -271,6 +271,282 @@ impl PhotoStore {
 }
 
 // --- videos -----------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Entity tree + visibility.
+//
+// The Projects view shows entities: projects -> models -> scans (later:
+// photos, videos, terrain). Scans were previously in-memory only; they
+// now persist to work/.scans.json. Visibility is a three-state inherit
+// cascade (like nested keymaps/CSS): each entity may hold an explicit
+// "on"/"off" override in work/.visibility.json; unset nodes inherit
+// their parent's effective value, and the root defaults to "on".
+
+fn scans_path() -> std::path::PathBuf {
+    static_path("work").join(".scans.json")
+}
+
+fn load_scans() -> Vec<ScanRecord> {
+    let text = std::fs::read_to_string(scans_path()).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_scans(scans: &[ScanRecord]) {
+    let _ = std::fs::create_dir_all(static_path("work"));
+    if let Ok(json) = serde_json::to_string_pretty(scans) {
+        let _ = std::fs::write(scans_path(), json);
+    }
+}
+
+/// Sparse map of visibility overrides: entity key -> "on" | "off".
+/// Absent = inherit. Keys: model/dir urls ("/work/..."), scans
+/// ("scan:<id>") — same key scheme as tombstones for file entities.
+fn visibility_path() -> std::path::PathBuf {
+    static_path("work").join(".visibility.json")
+}
+
+fn load_visibility() -> std::collections::BTreeMap<String, String> {
+    let text = std::fs::read_to_string(visibility_path()).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_visibility(map: &std::collections::BTreeMap<String, String>) {
+    let _ = std::fs::create_dir_all(static_path("work"));
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = std::fs::write(visibility_path(), json);
+    }
+}
+
+/// A node of the entity tree: projects contain models, models contain
+/// their scans. Two visibility channels per node (both three-state
+/// "inherit"|"on"|"off"):
+/// - `vis`/`eff`: the node's OWN rendering (non-cascading eye).
+/// - `sub_vis`/`sub_eff`: the visibility passed down to descendants
+///   (cascading eye). Own visibility falls back to the subtree
+///   setting, so a cascade-off hides the node too.
+#[derive(Clone, Debug, serde::Serialize)]
+struct EntityNode {
+    name: String,
+    /// "dir" | "model" | "scan".
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scan_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ts_ms: Option<u64>,
+    vis: String,
+    eff: String,
+    sub_vis: String,
+    sub_eff: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<EntityNode>,
+}
+
+impl EntityNode {
+    fn dir(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: "dir".into(),
+            url: None,
+            disabled: None,
+            scan_id: None,
+            mode: None,
+            report: None,
+            ts_ms: None,
+            vis: "inherit".into(),
+            eff: "on".into(),
+            sub_vis: "inherit".into(),
+            sub_eff: "on".into(),
+            children: Vec::new(),
+        }
+    }
+}
+
+/// Build the entity tree: file system models + persisted scans nested
+/// under the model they were run against (scan.path == url w/o slash).
+/// Visibility overrides are looked up per node; `eff` cascades.
+fn build_entity_tree(
+    scans: &[ScanRecord],
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> EntityNode {
+    let tombstones = load_tombstones();
+    let mut root = EntityNode::dir("entities");
+    root.eff = "on".into();
+    for root_name in ["fixtures", "work"] {
+        let mut node = EntityNode::dir(root_name);
+        let mut models: Vec<(String, String)> = Vec::new();
+        let mut stack = vec![(static_path(root_name), String::new())];
+        while let Some((dir, rel)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    let rel_child =
+                        if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                    stack.push((path, rel_child));
+                } else if name.to_ascii_lowercase().ends_with(".glb") {
+                    models.push((rel.clone(), name));
+                }
+            }
+        }
+        models.sort();
+        for (dir, name) in models {
+            let url = if dir.is_empty() {
+                format!("/{root_name}/{name}")
+            } else {
+                format!("/{root_name}/{dir}/{name}")
+            };
+            let disabled = tombstones.contains(&url);
+            let mut cur = &mut node;
+            if !dir.is_empty() {
+                for part in dir.split('/') {
+                    let idx = cur.children.iter().position(|c| c.name == part);
+                    let idx = match idx {
+                        Some(i) => i,
+                        None => {
+                            cur.children.push(EntityNode::dir(part));
+                            cur.children.len() - 1
+                        }
+                    };
+                    cur = &mut cur.children[idx];
+                }
+            }
+            let mut model = EntityNode::dir(name.clone());
+            model.kind = "model".into();
+            model.url = Some(url.clone());
+            model.disabled = if disabled { Some(true) } else { None };
+            let path_no_slash = url.trim_start_matches('/').to_string();
+            let mut scans_here: Vec<&ScanRecord> = scans
+                .iter()
+                .filter(|s| s.path == path_no_slash)
+                .collect();
+            scans_here.sort_by_key(|s| s.ts_ms);
+            for s in scans_here {
+                let name = match &s.footprint {
+                    Some(fp) => format!("{} #{} ({fp})", s.mode, s.id),
+                    None => format!("{} #{}", s.mode, s.id),
+                };
+                model.children.push(EntityNode {
+                    name,
+                    kind: "scan".into(),
+                    url: None,
+                    disabled: None,
+                    scan_id: Some(s.id),
+                    mode: Some(s.mode.clone()),
+                    report: Some(s.report.clone()),
+                    ts_ms: Some(s.ts_ms),
+                    vis: "inherit".into(),
+                    eff: "on".into(),
+                    sub_vis: "inherit".into(),
+                    sub_eff: "on".into(),
+                    children: Vec::new(),
+                });
+            }
+            cur.children.push(model);
+        }
+        root.children.push(node);
+    }
+    // Apply the visibility override map top-down: every node's key is
+    // its url (files/dirs) or "scan:<id>"; explicit values win, absent
+    // values inherit the parent's effective visibility.
+    apply_vis(&mut root, "", "on", overrides);
+    root
+}
+
+fn apply_vis(
+    node: &mut EntityNode,
+    key: &str,
+    parent_sub_eff: &str,
+    overrides: &std::collections::BTreeMap<String, String>,
+) {
+    // Subtree (cascade) channel: explicit value or inherit from parent.
+    let sub_vis = overrides
+        .get(&format!("sub:{key}"))
+        .cloned()
+        .unwrap_or_else(|| "inherit".into());
+    node.sub_vis = sub_vis.clone();
+    node.sub_eff = if sub_vis == "inherit" {
+        parent_sub_eff.to_string()
+    } else {
+        sub_vis
+    };
+    // Own (non-cascading) channel: explicit value, else the subtree
+    // setting (a cascade-off hides the node itself as well).
+    let vis = overrides
+        .get(&format!("self:{key}"))
+        .cloned()
+        .unwrap_or_else(|| "inherit".into());
+    node.vis = vis.clone();
+    node.eff = if vis == "inherit" {
+        node.sub_eff.clone()
+    } else {
+        vis
+    };
+    for child in &mut node.children {
+        let child_key = if child.kind == "scan" {
+            format!("scan:{}", child.scan_id.unwrap_or(0))
+        } else {
+            match &child.url {
+                Some(u) => u.clone(),
+                // Intermediate directory: key is the path so far.
+                None => format!("{}/{}", key.trim_end_matches('/'), child.name),
+            }
+        };
+        apply_vis(child, &child_key, &node.sub_eff, overrides);
+    }
+}
+
+/// GET /api/entities — the unified entity tree with visibility state.
+async fn entity_tree(State(state): State<AppState>) -> Response {
+    let overrides = load_visibility();
+    let scans = state.scans.lock().expect("scan list lock").clone();
+    cors_json(build_entity_tree(&scans, &overrides))
+}
+
+#[derive(Deserialize)]
+struct VisibilityReq {
+    /// Entity key: "/work/..." for files/dirs, "scan:<id>" for scans.
+    key: String,
+    /// "self" (non-cascading) or "sub" (cascading); default "self".
+    #[serde(default)]
+    channel: String,
+    /// "on" | "off" set an explicit override; anything else clears it
+    /// (back to inherit).
+    vis: String,
+}
+
+/// POST /api/visibility — set or clear one entity's visibility override
+/// on one channel. Stored sparsely as "<channel>:<key>"; absent =
+/// inherit.
+async fn set_visibility(
+    State(_state): State<AppState>,
+    axum::Json(req): axum::Json<VisibilityReq>,
+) -> Response {
+    let channel = match req.channel.as_str() {
+        "sub" => "sub",
+        _ => "self",
+    };
+    let map_key = format!("{channel}:{}", req.key);
+    let mut map = load_visibility();
+    match req.vis.as_str() {
+        "on" | "off" => {
+            map.insert(map_key, req.vis.clone());
+        }
+        _ => {
+            map.remove(&map_key);
+        }
+    }
+    save_visibility(&map);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
 
 /// Timelapse / walk-around videos uploaded from the viewer ("🎬 Video"
 /// button) — the input for the frame-grabber → SfM pipeline (#22–#24).
@@ -490,7 +766,7 @@ impl Default for AppState {
             videos: Default::default(),
             annotations: Default::default(),
             scan: Default::default(),
-            scans: Default::default(),
+            scans: std::sync::Arc::new(std::sync::Mutex::new(load_scans())),
             seeds: Default::default(),
         }
     }
@@ -515,7 +791,7 @@ impl AppState {
             videos: Default::default(),
             annotations: Default::default(),
             scan: Default::default(),
-            scans: Default::default(),
+            scans: std::sync::Arc::new(std::sync::Mutex::new(load_scans())),
             seeds: Default::default(),
         }
     }
@@ -708,6 +984,8 @@ pub fn router(state: AppState) -> Router {
             "/api/scans/{id}/show",
             post(show_scan),
         )
+        .route("/api/entities", get(entity_tree))
+        .route("/api/visibility", post(set_visibility))
         .route(
             "/api/seeds",
             get(list_seeds).post(post_seed).delete(clear_seeds),
@@ -1142,12 +1420,15 @@ async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
                         .clone(),
                 };
                 let mut scans = task_state.scans.lock().expect("scan list lock");
-                scans.push(record);
-                // Ring: keep the most recent 20.
-                if scans.len() > 20 {
-                    scans.remove(0);
+                scans.push(record.clone());
+                // Persisted (they are first-class entities now). Ring:
+                // keep the most recent 200.
+                if scans.len() > 200 {
+                    let excess = scans.len() - 200;
+                    scans.drain(0..excess);
                 }
                 drop(scans);
+                save_scans(&task_state.scans.lock().expect("scan list lock"));
                 format!("done: {summary}")
             }
             Err(e) => format!("failed: {e}"),
@@ -1218,16 +1499,17 @@ async fn show_scan(State(state): State<AppState>, path: axum::extract::Path<u64>
 
 async fn delete_scan(State(state): State<AppState>, path: axum::extract::Path<u64>) -> Response {
     let id = *path;
-    state
-        .scans
-        .lock()
-        .expect("scan list lock")
-        .retain(|r| r.id != id);
+    {
+        let mut scans = state.scans.lock().expect("scan list lock");
+        scans.retain(|r| r.id != id);
+        save_scans(&scans);
+    }
     ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
 }
 
 async fn clear_scans(State(state): State<AppState>) -> Response {
     state.scans.lock().expect("scan list lock").clear();
+    save_scans(&[]);
     ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
 }
 

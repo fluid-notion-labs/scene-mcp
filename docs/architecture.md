@@ -317,11 +317,28 @@ unchanged.
   scan progress and seed markers are wireframe boxes here (not in the
   scene), replaced by each new scan; changes bump an `annotation_rev`
   watch relayed as an `annotations` SSE event.
-- `GET /api/scans` — scan history: the last 20 completed scans with
+- `GET /api/scans` — scan history: the last 200 completed scans with
   id/timestamp/mode/report, `GET /api/scans/{id}` full record including
   the annotations snapshot, `POST /api/scans/{id}/show` re-activates a
   past scan's annotations as the live overlay, `DELETE /api/scans/{id}`
-  and `DELETE /api/scans` remove records.
+  and `DELETE /api/scans` remove records. Records persist in
+  `work/.scans.json` across restarts.
+- `GET /api/entities` — the entity tree: `project → model → scan` nodes
+  (dirs/models walked from `fixtures/` and `work/`, scans nested under
+  the model their `path` names). Each node carries two three-state
+  visibility channels (`self` / `sub`), described under /api/visibility
+  below, with server-computed effective values.
+- `POST /api/visibility` — set one visibility override:
+  `{key, channel, vis}` where key is `"/work/..."` for files/dirs or
+  `"scan:<id>"` for scans, channel is `self` (the entity's own
+  rendering, non-cascading) or `sub` (cascading to descendants), and
+  `vis` is `on`/`off` (explicit override) or anything else (reset to
+  inherit). Stored sparsely in `work/.visibility.json` as
+  `"<channel>:<key>"`; absent = inherit = follow the parent's subtree
+  channel (root defaults on; a node's own visibility falls back to its
+  own subtree setting, so a cascade-off hides the node too). This is
+  the nested-keymap/CSS-cascade merge model: explicit leaf values win,
+  everything else inherits.
 - `GET|POST|DELETE /api/seeds` (+ `DELETE /api/seeds/{id}`) — wall seeds:
   `{point, normal}` in raw GLB coordinates, collected by clicking in the
   viewer; the walls mode uses them to pick/snap the plane per side

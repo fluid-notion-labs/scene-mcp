@@ -550,6 +550,7 @@ async function refreshScans() {
           const id = b.dataset.id;
           if (b.dataset.act === "show") {
             await fetch(`${baseUrl()}/api/scans/${id}/show`, { method: "POST" });
+            currentOverlayScanId = Number(id);
           } else {
             await fetch(`${baseUrl()}/api/scans/${id}`, { method: "DELETE" });
             refreshScans();
@@ -690,6 +691,7 @@ document.getElementById("btn-scan-stop").onclick = async () => {
 
 document.getElementById("btn-scan-clear").onclick = async () => {
   await fetch(`${baseUrl()}/api/annotations`, { method: "DELETE" });
+  currentOverlayScanId = null;
 };
 
 setInterval(() => { if (scanPoll) pollScan(); }, 5000); // safety net
@@ -762,29 +764,158 @@ btnEdit.onclick = () => setEditMode(!editMode);
 btnEdit.classList.toggle("active", editMode);
 if (editMode) btnEdit.textContent = "✓ Done";
 
+// --- entity tree / visibility --------------------------------------------
+// The tree comes from /api/entities: projects -> models -> scans, each
+// node carrying two visibility channels ("self" / "sub", three-state
+// inherit|on|off, server-computed effective values in eff / sub_eff).
+// Toggle = sparse POST /api/visibility; solo is client-side only.
+let visTree = null; // last fetched entity tree
+let soloKey = null; // "show only this" entity (transient)
+let soloAllowed = new Set(); // keys on the solo node's ancestor path
+let currentOverlayScanId = null; // scan whose boxes are the live overlay
+const hiddenScanIds = new Set(); // scans whose display eff is off
+const SCAN_GLYPH = { voxels: "▦", walls: "≡", fit: "⊞", sheets: "▤", layout: "⌗" };
+
+function nodeKey(n) {
+  if (n.kind === "scan") return "scan:" + n.scan_id;
+  return n.url || null;
+}
+
+// Display-effective visibility, including the client-side solo overlay:
+// when soloKey is set everything off the solo path reads as "off".
+function effDisplay(n) {
+  if (soloKey) {
+    const key = nodeKey(n);
+    if (key && !soloAllowed.has(key)) return "off";
+  }
+  return n.eff || "on";
+}
+
+// Collect the key path from root to the solo node (those stay visible).
+function computeSoloAllowed() {
+  soloAllowed = new Set();
+  if (!soloKey || !visTree) { soloKey = null; return; }
+  const path = [];
+  let found = false;
+  (function walk(n) {
+    path.push(nodeKey(n));
+    if (nodeKey(n) === soloKey) {
+      for (const k of path) if (k) soloAllowed.add(k);
+      found = true;
+    }
+    for (const c of n.children || []) if (!found) walk(c);
+    if (!found) path.pop();
+  })(visTree);
+  if (!found) soloKey = null;
+}
+
+// Apply effective visibility to the live scene: hide/show the loaded
+// model group and the scan overlay.
+function applyVisibility() {
+  if (!visTree) return;
+  hiddenScanIds.clear();
+  (function walk(n) {
+    const eff = effDisplay(n);
+    if (n.kind === "scan") {
+      const id = n.scan_id;
+      if (eff === "off") {
+        hiddenScanIds.add(id);
+      } else if (currentOverlayScanId === id && (!annotationGroup || !annotationGroup.visible)) {
+        // Re-show: its boxes become the live overlay again.
+        fetch(new URL(`/api/scans/${id}/show`, baseUrl()).href, { method: "POST" });
+      }
+    }
+    if (n.kind === "model" && root && lastModelPath) {
+      if (n.url === "/" + lastModelPath) root.visible = eff !== "off";
+    }
+    for (const c of n.children || []) walk(c);
+  })(visTree);
+  if (annotationGroup && currentOverlayScanId && hiddenScanIds.has(currentOverlayScanId)) {
+    annotationGroup.visible = false;
+  }
+}
+
 function renderProjectTree(node, container, depth) {
   for (const child of node.children || []) {
-    const isScene = !!child.url;
+    const kind = child.kind || (child.url ? "model" : "dir");
+    const isModel = kind === "model";
+    const isScan = kind === "scan";
     const disabled = !!child.disabled;
     if (disabled && !editMode) {
       renderProjectTree(child, container, depth);
       continue;
     }
+    const key = nodeKey(child);
+    const eff = effDisplay(child);
     const row = document.createElement("div");
-    row.className = "p-node " + (isScene ? "p-scene" : "p-dir") + (disabled ? " tombstoned" : "");
+    row.className = "p-node " + (isScan ? "p-scan" : isModel ? "p-scene" : "p-dir") + (disabled ? " tombstoned" : "");
     row.style.paddingLeft = 8 + depth * 14 + "px";
+    if (eff === "off") row.style.opacity = ".35";
     const label = document.createElement("span");
     label.className = "p-label";
-    label.textContent = (isScene ? (disabled ? "† " : "") : "▸ ") + prettyModelName(child.name);
+    let prefix = "";
+    if (isScan) prefix = (SCAN_GLYPH[child.mode] || "◇") + " ";
+    else if (kind === "dir") prefix = "▸ ";
+    else if (disabled) prefix = "† ";
+    label.textContent = prefix + (isScan ? child.name : prettyModelName(child.name));
     row.appendChild(label);
-    if (isScene && !disabled) {
+    if (isModel && !disabled) {
       row.onclick = () => {
         fetchGlb(new URL(child.url, baseUrl()).href, child.name);
+      };
+    } else if (isScan) {
+      row.title = (child.report || "").split("\n")[0];
+      row.onclick = async () => {
+        await fetch(new URL(`/api/scans/${child.scan_id}/show`, baseUrl()).href, { method: "POST" });
+        currentOverlayScanId = child.scan_id;
+        setStatus(`overlay: ${child.name}`);
       };
     } else if (disabled) {
       row.title = "tombstoned — ask the agent to re-enable";
     }
-    if (isScene && editMode) {
+    // Visibility eyes (hidden in edit mode). Click toggles on/off,
+    // shift-click resets to inherit, alt-click solos this entity.
+    if (!editMode && key) {
+      const mkEye = (channel, text, title) => {
+        const b = document.createElement("span");
+        b.className = "vis-eye";
+        const effHere = channel === "sub" ? (child.sub_eff || "on") : (child.eff || "on");
+        b.textContent = text;
+        b.style.cssText = `cursor:pointer;margin-left:6px;opacity:${effHere === "off" ? 0.3 : 0.95};font-size:11px`;
+        b.title = title;
+        b.onclick = async (e) => {
+          e.stopPropagation();
+          if (e.altKey) {
+            soloKey = key;
+            computeSoloAllowed();
+            applyVisibility();
+            refreshProjects();
+            return;
+          }
+          const next = e.shiftKey ? "inherit" : effHere === "off" ? "on" : "off";
+          try {
+            await fetch(new URL("/api/visibility", baseUrl()).href, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ key, channel, vis: next }),
+            });
+            refreshProjects();
+          } catch (err) {
+            setStatus(`visibility failed: ${err.message}`, true);
+          }
+        };
+        return b;
+      };
+      if (kind === "dir") {
+        row.appendChild(mkEye("sub", "◉", "visibility — cascades to contents (shift-click reset, alt-click solo)"));
+      } else if (isModel) {
+        row.appendChild(mkEye("sub", "◉", "cascade visibility (this model + its scans)"));
+        row.appendChild(mkEye("self", "👁", "visibility — this model only"));
+      } else if (isScan) {
+        row.appendChild(mkEye("self", "👁", "visibility (shift-click reset, alt-click solo)"));
+      }
+    }
+    if (isModel && editMode) {
       const x = document.createElement("span");
       x.className = "tomb-x";
       x.textContent = "✕";
@@ -819,10 +950,13 @@ function renderProjectTree(node, container, depth) {
 async function refreshProjects() {
   projectsList.textContent = "loading…";
   try {
-    const tree = await (await fetch(new URL("/api/projects", baseUrl()).href)).json();
+    const tree = await (await fetch(new URL("/api/entities", baseUrl()).href)).json();
+    visTree = tree;
+    computeSoloAllowed();
     projectsList.textContent = "";
     renderProjectTree(tree, projectsList, 0);
     if (!projectsList.children.length) projectsList.textContent = "no saved scenes found";
+    applyVisibility();
   } catch (e) {
     projectsList.textContent = `failed: ${e.message}`;
   }
@@ -1535,6 +1669,9 @@ async function refreshAnnotations() {
       ));
     }
     scene.add(annotationGroup);
+    // Respect entity visibility: a hidden scan's overlay stays hidden
+    // even after a re-fetch recreates the group.
+    annotationGroup.visible = !(currentOverlayScanId && hiddenScanIds.has(currentOverlayScanId));
     log("debug", `annotations: ${list.length} box(es) in ${byColor.size} batch(es)`);
   } catch (e) {
     log("debug", `annotations refresh failed: ${e}`);
