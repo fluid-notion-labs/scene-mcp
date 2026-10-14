@@ -502,9 +502,15 @@ async function pollScan() {
     updateVoxelsNote(s);
     if (!s.running && scanWasRunning) {
       // A scan just finished (or failed) — refresh the history list
-      // and the entity tree so the new scan appears as a node.
+      // and the entity tree so the new scan appears as a node, and
+      // mark the completed scan as the overlay's owner so its eye
+      // toggle can hide/show the boxes just published.
       refreshScans();
       refreshProjects();
+      try {
+        const scans = await (await fetch(`${baseUrl()}/api/scans`)).json();
+        if (scans.length) currentOverlayScanId = Math.max(...scans.map((x) => x.id));
+      } catch { /* overlay ownership stays unknown */ }
     }
     scanWasRunning = s.running;
     if (!s.running && scanPoll) {
@@ -816,27 +822,35 @@ function computeSoloAllowed() {
 function applyVisibility() {
   if (!visTree) return;
   hiddenScanIds.clear();
-  (function walk(n) {
+  // A scan's overlay must also disappear when its MODEL is hidden —
+  // the boxes belong to the model, so hiding the model hides them.
+  const scanModelEff = new Map(); // scan id -> parent model's eff
+  (function walk(n, parentModelEff) {
     const eff = effDisplay(n);
+    const isModel = n.kind === "model";
+    const modelEff = isModel ? eff : parentModelEff;
     if (n.kind === "scan") {
       const id = n.scan_id;
-      if (eff === "off") {
+      scanModelEff.set(id, modelEff);
+      if (eff === "off" || modelEff === "off") {
         hiddenScanIds.add(id);
       } else if (currentOverlayScanId === id && (!annotationGroup || !annotationGroup.visible)) {
         // Re-show: its boxes become the live overlay again.
         fetch(new URL(`/api/scans/${id}/show`, baseUrl()).href, { method: "POST" });
       }
     }
-    if (n.kind === "model" && root && lastModelPath) {
+    if (isModel && root && lastModelPath) {
       if (n.url === "/" + lastModelPath) root.visible = eff !== "off";
     }
-    for (const c of n.children || []) walk(c);
-  })(visTree);
+    for (const c of n.children || []) walk(c, modelEff);
+  })(visTree, "on");
   // Manage overlay visibility in BOTH directions: a previously hidden
   // overlay must come back when its scan is shown again (otherwise a
   // hide→show cycle leaves it invisible forever).
   if (annotationGroup) {
-    const suppressed = currentOverlayScanId && hiddenScanIds.has(currentOverlayScanId);
+    const suppressed =
+      currentOverlayScanId &&
+      (hiddenScanIds.has(currentOverlayScanId) || scanModelEff.get(currentOverlayScanId) === "off");
     annotationGroup.visible = !suppressed;
   }
 }
