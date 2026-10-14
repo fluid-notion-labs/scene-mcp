@@ -873,9 +873,12 @@ function renderProjectTree(node, container, depth) {
     } else if (disabled) {
       row.title = "tombstoned — ask the agent to re-enable";
     }
-    // Visibility eyes (hidden in edit mode). Click toggles on/off,
+    // Visibility eye (hidden in edit mode). Click toggles on/off,
     // shift-click resets to inherit, alt-click solos this entity.
-    if (!editMode && key) {
+    // One eye per element, self channel only — the cascade (sub)
+    // channel stays available server-side but is not exposed in the
+    // UI until its merge behaviour has been properly tested.
+    if (!editMode && key && (isModel || isScan)) {
       const mkEye = (channel, text, title) => {
         const b = document.createElement("span");
         b.className = "vis-eye";
@@ -906,14 +909,31 @@ function renderProjectTree(node, container, depth) {
         };
         return b;
       };
-      if (kind === "dir") {
-        row.appendChild(mkEye("sub", "◉", "visibility — cascades to contents (shift-click reset, alt-click solo)"));
-      } else if (isModel) {
-        row.appendChild(mkEye("sub", "◉", "cascade visibility (this model + its scans)"));
-        row.appendChild(mkEye("self", "👁", "visibility — this model only"));
-      } else if (isScan) {
-        row.appendChild(mkEye("self", "👁", "visibility (shift-click reset, alt-click solo)"));
-      }
+      row.appendChild(mkEye("self", "👁", "visibility (shift-click reset, alt-click solo)"));
+    }
+    // Delete a scan run (e.g. buggy results). Also clears the live
+    // overlay if it was showing this scan.
+    if (isScan) {
+      const del = document.createElement("span");
+      del.className = "scan-del";
+      del.textContent = "✕";
+      del.title = "delete this scan run";
+      del.style.cssText = "cursor:pointer;margin-left:6px;opacity:.45;font-size:11px";
+      del.onclick = async (e) => {
+        e.stopPropagation();
+        try {
+          await fetch(new URL(`/api/scans/${child.scan_id}`, baseUrl()).href, { method: "DELETE" });
+          if (currentOverlayScanId === child.scan_id) {
+            currentOverlayScanId = null;
+            await fetch(new URL("/api/annotations", baseUrl()).href, { method: "DELETE" });
+          }
+          refreshProjects();
+          refreshScans();
+        } catch (err) {
+          setStatus(`delete failed: ${err.message}`, true);
+        }
+      };
+      row.appendChild(del);
     }
     if (isModel && editMode) {
       const x = document.createElement("span");
