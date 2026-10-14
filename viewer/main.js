@@ -1312,6 +1312,10 @@ function loadGlb(buffer, label) {
     root = gltf.scene;
     const fixed = defaultMissingMaterials(root);
     scene.add(root);
+    // Apply entity visibility NOW, not only on tree refreshes: a model
+    // finishing its (possibly long) download after the last tree
+    // refresh would otherwise ignore its hidden state and always show.
+    applyVisibility();
     buildTreePanel(root);
     const n = addLabels(root);
     const nf = addFeatureOverlays(root);
