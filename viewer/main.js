@@ -866,6 +866,18 @@ function renderProjectTree(node, container, depth) {
     } else if (isScan) {
       row.title = (child.report || "").split("\n")[0];
       row.onclick = async () => {
+        log("info", `show scan #${child.scan_id} (${child.name})`);
+        // Clicking a scan is an explicit "show me this": if its
+        // visibility eye is off, flip it on first so the overlay is
+        // not instantly re-hidden by applyVisibility.
+        if (child.eff === "off") {
+          log("info", `scan #${child.scan_id} visibility was off — turning on`);
+          await fetch(new URL("/api/visibility", baseUrl()).href, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ key, channel: "self", vis: "on" }),
+          });
+        }
         await fetch(new URL(`/api/scans/${child.scan_id}/show`, baseUrl()).href, { method: "POST" });
         currentOverlayScanId = child.scan_id;
         setStatus(`overlay: ${child.name}`);
@@ -889,6 +901,7 @@ function renderProjectTree(node, container, depth) {
         b.onclick = async (e) => {
           e.stopPropagation();
           if (e.altKey) {
+            log("info", `solo: ${key}`);
             soloKey = key;
             computeSoloAllowed();
             applyVisibility();
@@ -896,6 +909,7 @@ function renderProjectTree(node, container, depth) {
             return;
           }
           const next = e.shiftKey ? "inherit" : effHere === "off" ? "on" : "off";
+          log("info", `visibility: ${key} ${channel} ${effHere} -> ${next}${e.shiftKey ? " (reset)" : ""}`);
           try {
             await fetch(new URL("/api/visibility", baseUrl()).href, {
               method: "POST",
@@ -921,6 +935,7 @@ function renderProjectTree(node, container, depth) {
       del.style.cssText = "cursor:pointer;margin-left:6px;opacity:.45;font-size:11px";
       del.onclick = async (e) => {
         e.stopPropagation();
+        log("info", `delete scan #${child.scan_id} (${child.name})`);
         try {
           await fetch(new URL(`/api/scans/${child.scan_id}`, baseUrl()).href, { method: "DELETE" });
           if (currentOverlayScanId === child.scan_id) {
@@ -1691,7 +1706,11 @@ async function refreshAnnotations() {
     scene.add(annotationGroup);
     // Respect entity visibility: a hidden scan's overlay stays hidden
     // even after a re-fetch recreates the group.
-    annotationGroup.visible = !(currentOverlayScanId && hiddenScanIds.has(currentOverlayScanId));
+    const overlaySuppressed = currentOverlayScanId && hiddenScanIds.has(currentOverlayScanId);
+    annotationGroup.visible = !overlaySuppressed;
+    if (overlaySuppressed) {
+      log("info", `overlay suppressed: scan #${currentOverlayScanId} visibility is off (click the scan to show it)`);
+    }
     log("debug", `annotations: ${list.length} box(es) in ${byColor.size} batch(es)`);
   } catch (e) {
     log("debug", `annotations refresh failed: ${e}`);
