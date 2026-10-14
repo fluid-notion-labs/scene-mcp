@@ -183,6 +183,11 @@ from serde+`schemars` param types), plus the tree as a resource:
   (wall-anchored grid: dominant plane per side, per-side wall thickness
   via inward axis-ray crossings, voxel edge = thickness/k, origin
   shifted so outer planes sit on voxel boundaries; `scene-core::wallgrid`;
+  anchoring uses the body bbox (0.5%-trimmed vertices, `sweep::body_bbox`)
+  rather than the raw AABB — generative meshes carry a base skirt that
+  would skew faces — and a dominant plane farther than 0.5 m from the
+  body face is rejected in favour of the face itself (marked `fallback`,
+  excluded from the thickness median when clean sides exist);
   the fit is stored in session state for `voxel_scan align`),
   `voxel_scan(path, footprint?, voxel?, step?, animate?, align?, debug?)`
   (exhaustive occupancy sweep, exact triangle-voxel clipping, rayon

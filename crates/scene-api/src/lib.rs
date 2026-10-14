@@ -1649,8 +1649,9 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                 .ok_or_else(|| anyhow::anyhow!("footprint expects WxD, got {fp}"))?;
             let w: f64 = w.trim().parse()?;
             let d: f64 = d.trim().parse()?;
-            let (mins, maxs) = scene_core::sweep::bbox(&tris);
-            let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+            // Body dims, not the raw AABB: Meshy base skirts extend
+            // the AABB and would stretch the footprint mapping.
+            let dims = scene_core::sweep::body_dims(&tris, 0.5);
             scene_core::sweep::suggested_scale(dims, [w, d])
         }
         None => [1.0; 3],
@@ -1733,7 +1734,7 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
             // planes, one color per side, divided by scale like the MCP
             // tool does (the viewer shows the raw unscaled GLB).
             {
-                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let (mins, maxs) = scene_core::sweep::body_bbox(&tris, 0.5);
                 let colors = ["#ff6b6b", "#4d8dff", "#46d17a", "#35d6e0"];
                 let mut list: Vec<Annotation> = Vec::new();
                 for (i, s) in fit.sides.iter().enumerate() {
