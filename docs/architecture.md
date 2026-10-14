@@ -489,8 +489,12 @@ The viewer must run on the user's Mac Pro 5,1: pre-GCN AMD (r600
 kernel driver), no Vulkan possible (no r600 Vulkan driver; llvmpipe's
 Vulkan dies at `vkCreateDevice`), GL 4.6 core via Mesa/EGL works.
 The patched sources live in our GitHub forks, one patch branch per
-upstream release, wired through `[patch.crates-io]` in the workspace
-`Cargo.toml` (Cargo.lock pins the revisions):
+upstream release. As of 2026-10-14 the fork wiring is **machine-local**:
+branch `macpro-5-1/r600` carries the `[patch.crates-io]` block (not
+pushed); **main stays on crates.io bevy 0.19** and the r600 runtime
+workarounds in the viewer code are opt-in via `SCENE_VIEWER_R600=1`
+(set machine-locally through an untracked `.cargo/config.toml`).
+Cargo.lock pins the fork revisions on the r600 branch:
 
 - **fluid-notion-labs/bevy-r600** — fork of bevyengine/bevy, branch
   `r600-0.19.1` off the `v0.19.1` tag. The umbrella `bevy` crate (repo

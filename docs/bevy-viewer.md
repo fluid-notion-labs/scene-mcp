@@ -14,13 +14,16 @@ persisted settings, **left-click raycast pick**, and **M-B1 scene mirror**
 ## Run
 
 ```sh
-env -u LIBGL_ALWAYS_SOFTWARE cargo run -p bevy-viewer -- work/boneyard.glb
+cargo run -p bevy-viewer -- work/boneyard.glb
 ```
 
 - The path argument is a GLB, relative to the workspace root (the
   directory `cargo run` runs from). Default: `fixtures/sample.glb`.
-- `env -u LIBGL_ALWAYS_SOFTWARE` is required on this machine (see
-  "Environment" below). Since the `.bashrc` change (2026-10-13) the
+- **Main runs on upstream crates.io bevy** — fine on ordinary GPUs. On
+  the Mac Pro (r600) the viewer needs the r600 profile: run it from the
+  machine-local branch `macpro-5-1/r600` (carries the fork patches),
+  which sets `SCENE_VIEWER_R600=1` via untracked
+  `.cargo/config.toml` (see "Environment" below). Since the `.bashrc` change (2026-10-13) the
   variable is no longer exported globally — it is scoped to the `zed`
   alias — so a plain `cargo run -p bevy-viewer` now works in new
   terminals.
@@ -64,11 +67,23 @@ display server.
 
 The target machine is a Mac Pro 5,1 with an AMD Radeon HD 5770
 (`r600`/Juniper, pre-GCN). It has **no Vulkan** (no r600 Vulkan driver;
-llvmpipe's Vulkan dies at `vkCreateDevice`), so the viewer:
+llvmpipe's Vulkan dies at `vkCreateDevice`), so the viewer on this
+machine needs the **r600 profile**, enabled by `SCENE_VIEWER_R600=1`:
 
 - defaults to `WGPU_BACKEND=gl` (GL 4.6 core via Mesa/EGL — works),
+- forces zero per-shader-stage storage buffers (the card reports
+  stage-independent limits; bevy then picks uniform-buffer bindings),
 - needs `LIBGL_ALWAYS_SOFTWARE` **unset** — that variable forces
   llvmpipe software GL, and the adapter then reports a CPU device.
+
+The profile is machine-local, not code-default: untracked
+`.cargo/config.toml` (gitignored) sets the env so `cargo run` picks it
+up:
+
+```toml
+[env]
+SCENE_VIEWER_R600 = "1"
+```
 
 `~/.bashrc` no longer exports `LIBGL_ALWAYS_SOFTWARE` globally; it is
 set only inside the `zed` alias (Zed's GPU renderer conflicts with old
@@ -94,10 +109,13 @@ The patched sources live in our GitHub forks —
 [fluid-notion-labs/bevy-r600](https://github.com/fluid-notion-labs/bevy-r600)
 (branch `r600-0.19.1`) and
 [fluid-notion-labs/wgpu-r600](https://github.com/fluid-notion-labs/wgpu-r600)
-(branch `r600-29.0.4`, for the naga patch) — wired via
-`[patch.crates-io]` in the workspace `Cargo.toml`, revisions pinned in
-`Cargo.lock`. Local checkouts for iterating on the patches live under
-`vendor/` (untracked), alongside an upstream bevy reference clone.
+(branch `r600-29.0.4`, for the naga patch). They are wired via
+`[patch.crates-io]` **on the machine-local branch `macpro-5-1/r600`
+only** (not pushed; main stays on crates.io bevy 0.19), revisions
+pinned in `Cargo.lock`. Local checkouts for iterating on the patches
+live under `vendor/` (untracked), alongside an upstream bevy reference
+clone. Keep the branch in sync with main with `git merge main` —
+conflicts are unlikely since main no longer touches the patch block.
 
 ## Roadmap
 
