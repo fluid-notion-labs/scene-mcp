@@ -36,10 +36,12 @@
       RIGHT: THREE.MOUSE.ROTATE,
     };
 
-    const ambient = new THREE.AmbientLight(0xffffff, app.settings.ambient);
+    // Defaults are intentionally hard-coded here; the reactive settings
+    // effect below will synchronise with app.settings on mount and changes.
+    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambient);
 
-    const dir = new THREE.DirectionalLight(0xffffff, app.settings.directional ? 1.6 : 0);
+    const dir = new THREE.DirectionalLight(0xffffff, 1.6);
     dir.position.set(5, 8, 5);
     dir.castShadow = true;
     scene.add(dir);
