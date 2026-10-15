@@ -1019,6 +1019,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/videos", options(cors_ok))
         .route("/api/scene", options(cors_ok))
         .nest_service("/viewer", static_dir("viewer"))
+        .nest_service("/viewer2", static_dir("viewer2/dist"))
         .nest_service("/fixtures", static_dir("fixtures"))
         .nest_service("/work", static_dir("work"))
         .layer(middleware::from_fn(cors))
