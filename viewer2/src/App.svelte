@@ -27,6 +27,9 @@
     <button onclick={() => loadModelUrl('/fixtures/sample.glb')}>sample</button>
     <button onclick={() => loadModelUrl('/api/scene.glb')}>live</button>
     <button onclick={() => reloadModel()}>⟳</button>
+    <button class="toggle" class:on={app.settings.showFeatures} onclick={() => (app.settings.showFeatures = !app.settings.showFeatures)}>
+      📋 features
+    </button>
     <span class="status" class:open={app.connection === 'open'} class:error={app.connection === 'error'}>
       {app.connection}
     </span>
@@ -185,6 +188,16 @@
   }
   .status.error {
     background: #662626;
+  }
+  button.toggle {
+    background: #222;
+    border-color: #444;
+    color: #888;
+  }
+  button.toggle.on {
+    background: #2a3a4a;
+    border-color: #4a6a8a;
+    color: #e0f0ff;
   }
   .error {
     color: #ff8888;

@@ -55,6 +55,7 @@ function initApp() {
       ambient: 0.6,
       directional: true,
       overviewOpen: true,
+      showFeatures: true,
       lastModel: null, // { url, label }
     }),
   });

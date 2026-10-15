@@ -44,7 +44,81 @@
 
     let model = null;
     let boxHelper = null;
+    let featureOverlays = [];
     let disposed = false;
+
+    const ROLE_COLORS = {
+      fix: 0xff5a5a,
+      attach: 0x4d8dff,
+      bear: 0xb06cff,
+      support: 0x46d17a,
+      seal: 0x35d6e0,
+      align: 0xffd94f,
+      service: 0x9aa3ad,
+    };
+
+    function addFeatureOverlays() {
+      model.updateMatrixWorld(true);
+      let count = 0;
+      model.traverse((obj) => {
+        if (!obj.isMesh) return;
+        const features = obj.userData?.part?.features;
+        if (!Array.isArray(features) || !features.length) return;
+        const group = new THREE.Group();
+        group.userData.featureOverlay = true;
+        for (const f of features) {
+          const n = new THREE.Vector3(...f.normal).normalize();
+          let u = new THREE.Vector3(...(f.u || [1, 0, 0])).normalize();
+          if (u.clone().cross(n).lengthSq() < 1e-8) {
+            u.set(1, 0, 0).projectOnPlane(n).normalize();
+          }
+          u = u.clone().sub(n.clone().multiplyScalar(u.dot(n))).normalize();
+          const v = n.clone().cross(u);
+          const [w, h] = f.size || [0.1, 0.1];
+          const color = ROLE_COLORS[f.role] ?? 0xcccccc;
+          const plane = new THREE.Mesh(
+            new THREE.PlaneGeometry(w, h),
+            new THREE.MeshBasicMaterial({
+              color,
+              transparent: true,
+              opacity: 0.28,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            })
+          );
+          plane.renderOrder = 9;
+          const edges = new THREE.LineSegments(
+            new THREE.EdgesGeometry(plane.geometry),
+            new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 })
+          );
+          plane.add(edges);
+          plane.applyMatrix4(
+            new THREE.Matrix4().makeBasis(u, v, n).setPosition(new THREE.Vector3(...f.origin))
+          );
+          group.add(plane);
+          count++;
+        }
+        group.visible = app.settings.showFeatures;
+        obj.add(group);
+        featureOverlays.push(group);
+      });
+      return count;
+    }
+
+    function disposeFeatureOverlays() {
+      for (const g of featureOverlays) {
+        g.parent?.remove(g);
+        g.traverse((o) => {
+          if (o.geometry) o.geometry.dispose();
+          if (o.material && o.material.dispose) o.material.dispose();
+        });
+      }
+      featureOverlays = [];
+    }
+
+    function applyFeatureVisibility(show) {
+      for (const g of featureOverlays) g.visible = show;
+    }
 
     const loader = new GLTFLoader();
     const ray = new THREE.Raycaster();
@@ -74,6 +148,7 @@
     }
 
     function clearModel() {
+      disposeFeatureOverlays();
       if (model) {
         scene.remove(model);
         model.traverse((o) => {
@@ -110,6 +185,7 @@
           model = gltf.scene;
           scene.add(model);
           setModelRoot(model);
+          addFeatureOverlays();
           setModelLoading(false);
           controls.enabled = true;
           frameCamera();
@@ -186,7 +262,7 @@
       renderer.render(scene, camera);
     });
 
-    sceneApi = { load, ambient, dir, updateSelection };
+    sceneApi = { load, ambient, dir, updateSelection, applyFeatureVisibility };
 
     return () => {
       disposed = true;
@@ -216,6 +292,7 @@
     sceneApi.ambient.intensity = app.settings.ambient;
     sceneApi.dir.visible = app.settings.directional;
     sceneApi.dir.intensity = app.settings.directional ? 1.6 : 0;
+    sceneApi.applyFeatureVisibility(app.settings.showFeatures);
   });
 
   $effect(() => {
