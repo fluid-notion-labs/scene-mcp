@@ -1,9 +1,16 @@
 <script>
   import { onMount } from 'svelte';
   import Scene3D from './lib/Scene3D.svelte';
+  import SceneTree from './lib/SceneTree.svelte';
+  import InfoCard from './lib/InfoCard.svelte';
   import { app, loadModelUrl, reloadModel, connectEvents } from './lib/store.svelte.js';
 
-  onMount(() => connectEvents());
+  onMount(() => {
+    connectEvents();
+    if (app.settings.lastModel?.url) {
+      loadModelUrl(app.settings.lastModel.url);
+    }
+  });
 </script>
 
 <main>
@@ -11,7 +18,11 @@
     <strong>viewer2</strong>
     <label>
       URL
-      <input type="text" value={app.model.url} onchange={(e) => loadModelUrl(e.currentTarget.value)} />
+      <input
+        type="text"
+        value={app.model.url}
+        onchange={(e) => loadModelUrl(e.currentTarget.value)}
+      />
     </label>
     <button onclick={() => loadModelUrl('/fixtures/sample.glb')}>sample</button>
     <button onclick={() => loadModelUrl('/api/scene.glb')}>live</button>
@@ -20,26 +31,51 @@
       {app.connection}
     </span>
   </header>
+
   <aside class="panel">
-    <label>
-      ambient
-      <input type="range" min="0" max="2" step="0.05" bind:value={app.settings.ambient} />
-      {app.settings.ambient.toFixed(2)}
-    </label>
-    <label class="row">
-      <input type="checkbox" bind:checked={app.settings.directional} />
-      directional
-    </label>
-    {#if app.model.loading}
-      <p>loading…</p>
-    {:else if app.model.error}
-      <p class="error">{app.model.error}</p>
-    {:else if app.tree}
-      <p>entities: {app.tree.length} roots</p>
-    {/if}
+    <details open>
+      <summary>Settings</summary>
+      <div class="section">
+        <label>
+          ambient
+          <input type="range" min="0" max="2" step="0.05" bind:value={app.settings.ambient} />
+          {app.settings.ambient.toFixed(2)}
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.directional} />
+          directional
+        </label>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Scene</summary>
+      <div class="section">
+        {#if app.model.loading}
+          <p class="muted">loading…</p>
+        {:else if app.model.error}
+          <p class="error">{app.model.error}</p>
+        {:else}
+          <SceneTree />
+        {/if}
+      </div>
+    </details>
+
+    <details>
+      <summary>Events</summary>
+      <div class="section">
+        {#if app.lastEvent}
+          <p class="muted">{app.lastEvent.type}: {app.lastEvent.data}</p>
+        {:else}
+          <p class="muted">waiting…</p>
+        {/if}
+      </div>
+    </details>
   </aside>
+
   <div class="viewport">
     <Scene3D />
+    <InfoCard />
   </div>
 </main>
 
@@ -57,7 +93,7 @@
   main {
     display: grid;
     grid-template-rows: auto 1fr;
-    grid-template-columns: 240px 1fr;
+    grid-template-columns: 260px 1fr;
     grid-template-areas:
       "head head"
       "panel view";
@@ -75,13 +111,32 @@
   }
   .panel {
     grid-area: panel;
-    padding: 12px;
+    padding: 8px;
     background: #181b20;
     border-right: 1px solid #333;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    overflow-y: auto;
+    gap: 8px;
+  }
+  .panel details {
+    background: #1f2328;
+    border: 1px solid #333;
+    border-radius: 4px;
+  }
+  .panel summary {
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 12px;
+    text-transform: uppercase;
+    color: #aaa;
+    user-select: none;
+  }
+  .section {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
   .viewport {
     grid-area: view;
@@ -125,7 +180,18 @@
     border-radius: 4px;
     background: #333;
   }
-  .status.open { background: #264d26; }
-  .status.error { background: #662626; }
-  .error { color: #ff8888; }
+  .status.open {
+    background: #264d26;
+  }
+  .status.error {
+    background: #662626;
+  }
+  .error {
+    color: #ff8888;
+  }
+  .muted {
+    color: #888;
+    font-size: 12px;
+    margin: 0;
+  }
 </style>

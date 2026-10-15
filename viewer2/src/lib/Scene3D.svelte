@@ -2,14 +2,13 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-  import { app, setModelLoading, setModelError, fetchTree } from './store.svelte.js';
+  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, selectObject, clearSelection } from './store.svelte.js';
 
   const apiBase = typeof location !== 'undefined' ? `${location.origin}` : '';
 
   let canvas;
   let sceneApi = $state(null);
 
-  // Create the three.js scene once.
   $effect(() => {
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -30,14 +29,8 @@
     const controls = new OrbitControls(camera, canvas);
     controls.dampingFactor = 0.08;
     controls.enableDamping = true;
-    controls.mouseButtons = {
-      LEFT: null,
-      MIDDLE: THREE.MOUSE.DOLLY,
-      RIGHT: THREE.MOUSE.ROTATE,
-    };
 
-    // Defaults are intentionally hard-coded here; the reactive settings
-    // effect below will synchronise with app.settings on mount and changes.
+    // Defaults are hard-coded here; the settings effect synchronises later.
     const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambient);
 
@@ -49,9 +42,13 @@
     const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2c3138);
     scene.add(grid);
 
-    const loader = new GLTFLoader();
     let model = null;
+    let boxHelper = null;
     let disposed = false;
+
+    const loader = new GLTFLoader();
+    const ray = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
 
     function frameCamera() {
       const box = new THREE.Box3();
@@ -88,11 +85,21 @@
           }
         });
         model = null;
+        setModelRoot(null);
+      }
+    }
+
+    function clearSelectionBox() {
+      if (boxHelper) {
+        scene.remove(boxHelper);
+        boxHelper = null;
       }
     }
 
     function load(src) {
       clearModel();
+      clearSelectionBox();
+      clearSelection();
       setModelLoading(true);
       setModelError(null);
       controls.enabled = false;
@@ -102,6 +109,7 @@
           if (disposed) return;
           model = gltf.scene;
           scene.add(model);
+          setModelRoot(model);
           setModelLoading(false);
           controls.enabled = true;
           frameCamera();
@@ -118,6 +126,50 @@
       );
     }
 
+    function findByUuid(uuid) {
+      if (!model) return null;
+      let found = null;
+      model.traverse((o) => {
+        if (o.uuid === uuid) found = o;
+      });
+      return found;
+    }
+
+    function updateSelection(sel) {
+      clearSelectionBox();
+      if (!sel) return;
+      const node = findByUuid(sel.uuid);
+      if (!node) return;
+      boxHelper = new THREE.BoxHelper(node, 0xffd94f);
+      scene.add(boxHelper);
+    }
+
+    let pointerDown = null;
+    function onPointerDown(e) {
+      if (e.button !== 0) return;
+      pointerDown = { x: e.clientX, y: e.clientY };
+    }
+    function onPointerUp(e) {
+      if (!pointerDown || !model) return;
+      const dx = e.clientX - pointerDown.x;
+      const dy = e.clientY - pointerDown.y;
+      pointerDown = null;
+      if (Math.hypot(dx, dy) > 4) return; // drag, not click
+
+      const rect = canvas.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      ray.setFromCamera(pointer, camera);
+      const hit = ray.intersectObjects([model], true)[0];
+      if (!hit) {
+        clearSelection();
+        return;
+      }
+      selectObject(hit.object);
+    }
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointerup', onPointerUp);
+
     function resize() {
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
@@ -130,15 +182,19 @@
     let raf = requestAnimationFrame(function loop() {
       raf = requestAnimationFrame(loop);
       controls.update();
+      if (boxHelper) boxHelper.update();
       renderer.render(scene, camera);
     });
 
-    sceneApi = { load, ambient, dir, renderer, controls };
+    sceneApi = { load, ambient, dir, updateSelection };
 
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      clearSelectionBox();
       clearModel();
       renderer.dispose();
       controls.dispose();
@@ -146,21 +202,25 @@
     };
   });
 
-  // Reactively load the model whenever the URL or forced revision changes.
   $effect(() => {
     if (!sceneApi) return;
     const fullUrl = app.model.url.startsWith('http')
       ? app.model.url
       : `${apiBase}${app.model.url}`;
+    // This dependency also re-runs when app.model.rev increments (SSE changed).
     sceneApi.load(fullUrl);
   });
 
-  // Apply settings without reloading the model.
   $effect(() => {
     if (!sceneApi) return;
     sceneApi.ambient.intensity = app.settings.ambient;
     sceneApi.dir.visible = app.settings.directional;
     sceneApi.dir.intensity = app.settings.directional ? 1.6 : 0;
+  });
+
+  $effect(() => {
+    if (!sceneApi) return;
+    sceneApi.updateSelection(app.selection);
   });
 </script>
 

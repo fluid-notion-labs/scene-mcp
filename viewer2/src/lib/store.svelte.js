@@ -28,6 +28,17 @@ export const apiUrl = (path) => {
   return `${baseUrl()}/api${p}`;
 };
 
+// Raw reference to the currently loaded three.js scene root. Not proxied.
+let modelRoot = $state.raw(null);
+
+export function getModelRoot() {
+  return modelRoot;
+}
+
+export function setModelRoot(root) {
+  modelRoot = root;
+}
+
 function initApp() {
   const app = $state({
     connection: 'idle', // 'connecting' | 'open' | 'error' | 'closed'
@@ -44,6 +55,7 @@ function initApp() {
       ambient: 0.6,
       directional: true,
       overviewOpen: true,
+      lastModel: null, // { url, label }
     }),
   });
   return app;
@@ -55,6 +67,7 @@ export function loadModelUrl(url) {
   app.model.url = url;
   app.model.rev += 1;
   app.model.error = null;
+  app.settings.lastModel = { url, label: url.split('/').pop() };
 }
 
 export function reloadModel() {
@@ -82,6 +95,36 @@ export async function fetchTree() {
   }
 }
 
+export function clearSelection() {
+  app.selection = null;
+}
+
+export function selectObject(obj) {
+  let node = obj;
+  for (let n = obj; n; n = n.parent) {
+    const u = n.userData || {};
+    if (u.scene_id !== undefined || u.part) {
+      node = n;
+      break;
+    }
+  }
+  app.selection = {
+    uuid: node.uuid,
+    name: node.name || '(unnamed)',
+    sceneId: node.userData?.scene_id,
+    part: node.userData?.part,
+  };
+}
+
+export function selectTreeNode(treeNode) {
+  app.selection = {
+    uuid: treeNode.uuid,
+    name: treeNode.name || '(unnamed)',
+    sceneId: treeNode.id,
+    part: treeNode.part_id ? { part_id: treeNode.part_id } : null,
+  };
+}
+
 export function connectEvents() {
   if (typeof EventSource === 'undefined') return () => {};
 
@@ -94,10 +137,7 @@ export function connectEvents() {
   }
 
   function onMessage(ev) {
-    app.lastEvent = { type: ev.event || 'message', data: ev.data, ts: Date.now() };
-    if (ev.lastEventId) {
-      // EventSource may include lastEventId; not used currently.
-    }
+    app.lastEvent = { type: ev.type || 'message', data: ev.data, ts: Date.now() };
     if (ev.type === 'changed') {
       if (app.model.url === '/api/scene.glb') {
         reloadModel();
@@ -109,7 +149,6 @@ export function connectEvents() {
     app.connection = 'error';
   }
 
-  // Some runtimes only fire `onopen`/`onerror` properties; use both.
   es.onopen = onOpen;
   es.onerror = onError;
 
