@@ -25,3 +25,4 @@ dist-ssr
 
 # test harnesses (local only)
 capture.cjs
+drive.mjs
