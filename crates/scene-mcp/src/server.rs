@@ -209,10 +209,13 @@ pub struct GetTerrainAreaParams {
     /// Longitude in decimal degrees (WGS84). Box center.
     pub lon: f64,
     /// Patch size in metres (square, centered on lat/lon). E.g. 25000 = 25 km.
+    /// Minimum 100 m.
     pub span_m: f64,
-    /// Source zoom 0..15 (default: highest zoom keeping ≤4 tiles/side).
-    /// Higher = finer imagery/DEM, more tiles to fetch.
+    /// Source zoom 0..19 (default: highest keeping ≤4 tiles/side, capped 18).
+    /// Imagery is fetched at this zoom; DEM (terrarium) is clamped to z15.
     pub zoom: Option<u32>,
+    /// Optional node name; default is "Terrain <lat>,<lon> <span>".
+    pub name: Option<String>,
     /// Grid resolution, 32..=512 (default 256).
     pub samples: Option<u32>,
     /// Parent node id; omit for scene root.
@@ -984,7 +987,7 @@ impl SceneServer {
         ))]))
     }
 
-    #[tool(description = "Import a real-world terrain patch covering a square area (span_m metres per side) centered on a lat/lon, stitched from multiple map tiles with one draped aerial-image mosaic. Metres, Y-up; ground at the request point is y=0 (its real elevation is reported). Use for areas spanning several single-tile patches (e.g. span_m 25000 = 25 km). Attribution is stored in the node's part notes.")]
+    #[tool(description = "Import a real-world terrain patch covering a square area (span_m metres per side, 100..300000) centered on a lat/lon, stitched from multiple map tiles with one draped aerial-image mosaic. Metres, Y-up; ground at the request point is y=0 (its real elevation is reported). Imagery zoom 0..19 (default: highest keeping ≤4 tiles/side, capped 18); elevation data is clamped to z15 source tiles. Use for areas spanning several single-tile patches (e.g. span_m 25000 = 25 km) or sub-km lots with fine imagery. Attribution is stored in the node's part notes.")]
     async fn get_terrain_area(
         &self,
         Parameters(p): Parameters<GetTerrainAreaParams>,
@@ -1000,12 +1003,18 @@ impl SceneServer {
         .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch failed: {e}")));
         let patch = patch?;
 
-        let name = format!(
-            "Terrain {:.4},{:.4} {:.0}km",
-            p.lat,
-            p.lon,
-            patch.span_m / 1000.0
-        );
+        let name = p.name.clone().unwrap_or_else(|| {
+            if patch.span_m >= 1000.0 {
+                format!(
+                    "Terrain {:.4},{:.4} {:.0}km",
+                    p.lat,
+                    p.lon,
+                    patch.span_m / 1000.0
+                )
+            } else {
+                format!("Terrain {:.4},{:.4} {:.0}m", p.lat, p.lon, patch.span_m)
+            }
+        });
         let mut st = self.state.lock().unwrap();
         let id = st
             .scene
@@ -1033,9 +1042,14 @@ impl SceneServer {
             )
             .map_err(err)?;
         push::scene(&st.scene);
+        let span_txt = if patch.span_m >= 1000.0 {
+            format!("{:.0} km", patch.span_m / 1000.0)
+        } else {
+            format!("{:.0} m", patch.span_m)
+        };
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-            "Added '{}' id={} — {:.0} km square at z{} (tiles {}), elevation at request point {:.1} m ASL (mesh y=0 there). {} verts, {} tris, textured. Attribution: {}",
-            name, id, patch.span_m / 1000.0, patch.zoom, tile_range,
+            "Added '{}' id={} — {} square at z{} (tiles {}), elevation at request point {:.1} m ASL (mesh y=0 there). {} verts, {} tris, textured. Attribution: {}",
+            name, id, span_txt, patch.zoom, tile_range,
             patch.elevation_at_point,
             st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.vertex_count()).unwrap_or(0),
             st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.triangle_count()).unwrap_or(0),

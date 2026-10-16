@@ -143,6 +143,11 @@
         center.y + distance * 0.5,
         center.z + distance * 0.7
       );
+      // Clip planes must scale with the model: a 200 m landscape needs a
+      // far plane well beyond 200 (the old hard-coded 200 clipped it away).
+      camera.near = Math.max(distance / 1000, 0.01);
+      camera.far = Math.max(distance * 20, 500);
+      camera.updateProjectionMatrix();
       controls.target.copy(center);
       controls.update();
     }
@@ -263,6 +268,8 @@
     });
 
     sceneApi = { load, ambient, dir, updateSelection, applyFeatureVisibility };
+    // Debug/automation handle: lets tests and the console drive the camera.
+    window.__viewer = { camera, controls, scene };
 
     return () => {
       disposed = true;

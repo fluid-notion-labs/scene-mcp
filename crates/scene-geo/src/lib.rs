@@ -26,11 +26,11 @@ const DEM_RES: u32 = 256;
 pub enum GeoError {
     #[error("lat {lat} out of web-mercator range (±85.05°)")]
     LatOutOfRange { lat: f64 },
-    #[error("zoom {0} out of range 0..=15")]
+    #[error("zoom {0} too high for this fetch")]
     ZoomOutOfRange(u32),
     #[error("samples {0} out of range 32..=512")]
     SamplesOutOfRange(u32),
-    #[error("span {0:.0} m out of range 500..=300000")]
+    #[error("span {0:.0} m out of range 100..=300000")]
     SpanOutOfRange(f64),
     #[error("zoom {zoom} needs {count} tiles for this span (max 64) — lower the zoom")]
     TooManyTiles { zoom: u32, count: u32 },
@@ -93,10 +93,12 @@ pub struct AreaPatch {
 }
 
 /// Default zoom for an area fetch: the highest zoom keeping the tile
-/// count ≤ 4 per side (≤ 16 tiles total).
+/// count ≤ 4 per side (≤ 16 tiles total). Capped at 18: Esri imagery is
+/// generally available there, while going higher only helps for spans
+/// under ~150 m.
 pub fn default_area_zoom(lat: f64, span_m: f64) -> u32 {
     let mut z = 0;
-    while z < 15 && span_m / tile_size_meters(lat, z + 1) <= 4.0 {
+    while z < 18 && span_m / tile_size_meters(lat, z + 1) <= 4.0 {
         z += 1;
     }
     z
@@ -104,14 +106,20 @@ pub fn default_area_zoom(lat: f64, span_m: f64) -> u32 {
 
 /// DEM mosaic across a rectangle of tiles, sampled by global fractional
 /// tile coordinates (integer part selects the tile, fraction the pixel).
+/// `div` converts caller coords (imagery zoom) into DEM-zoom coords:
+/// terrarium tiles only exist to z15, so when the imagery zoom is higher
+/// the mosaic is built from z15 tiles and sample coords are divided by
+/// `div = 2^(imagery_zoom - dem_zoom)`.
 struct DemMosaic {
     tiles: std::collections::HashMap<(u32, u32), Vec<f32>>,
+    div: f64,
 }
 
 impl DemMosaic {
     /// Outside the mosaic reads sea level (0 m) — only reachable for a
     /// malformed box, since the tile range always covers it.
     fn sample(&self, tfx: f64, tfy: f64) -> f64 {
+        let (tfx, tfy) = (tfx / self.div, tfy / self.div);
         let tx = tfx.floor();
         let ty = tfy.floor();
         match self.tiles.get(&(tx as u32, ty as u32)) {
@@ -149,13 +157,15 @@ pub fn fetch_terrain_area(
     if !(-85.051_1..=85.051_1).contains(&lat) {
         return Err(GeoError::LatOutOfRange { lat });
     }
-    if zoom > 15 {
+    // Imagery goes to z19 (Esri World Imagery); the DEM is clamped to
+    // z15 because terrarium tiles stop there.
+    if zoom > 19 {
         return Err(GeoError::ZoomOutOfRange(zoom));
     }
     if !(32..=512).contains(&samples) {
         return Err(GeoError::SamplesOutOfRange(samples));
     }
-    if !(500.0..=300_000.0).contains(&span_m) {
+    if !(100.0..=300_000.0).contains(&span_m) {
         return Err(GeoError::SpanOutOfRange(span_m));
     }
 
@@ -177,14 +187,27 @@ pub fn fetch_terrain_area(
         return Err(GeoError::TooManyTiles { zoom, count: nx * ny });
     }
 
+    // DEM tiles at their own (clamped) zoom; imagery tiles at full zoom.
+    let dem_zoom = zoom.min(15);
+    let dem_div = f64::from(1u32 << (zoom - dem_zoom));
+    let dx0 = (tfx_w / dem_div).floor() as u32;
+    let dx1 = (tfx_e / dem_div).floor() as u32;
+    let dy0 = (tfy_n / dem_div).floor() as u32;
+    let dy1 = (tfy_s / dem_div).floor() as u32;
+
     let mut dem_tiles = std::collections::HashMap::new();
+    for ty in dy0..=dy1 {
+        for tx in dx0..=dx1 {
+            let dem_bytes = http_get(&format!(
+                "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{dem_zoom}/{tx}/{ty}.png"
+            ))?;
+            dem_tiles.insert((tx, ty), decode_dem(&dem_bytes)?);
+        }
+    }
+
     let mut canvas = image::RgbImage::new(nx * DEM_RES, ny * DEM_RES);
     for ty in y0..=y1 {
         for tx in x0..=x1 {
-            let dem_bytes = http_get(&format!(
-                "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{zoom}/{tx}/{ty}.png"
-            ))?;
-            dem_tiles.insert((tx, ty), decode_dem(&dem_bytes)?);
             let img_bytes = http_get(&format!(
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ty}/{tx}"
             ))?;
@@ -202,7 +225,7 @@ pub fn fetch_terrain_area(
     image::DynamicImage::ImageRgb8(canvas)
         .write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)?;
 
-    let mosaic = DemMosaic { tiles: dem_tiles };
+    let mosaic = DemMosaic { tiles: dem_tiles, div: dem_div };
     let (ptx, pty) = deg2tile_f(lat, lon, zoom);
     let elev0 = mosaic.sample(ptx, pty);
     let geom = AreaGeom {
