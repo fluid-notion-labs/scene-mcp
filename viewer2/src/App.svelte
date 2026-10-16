@@ -3,10 +3,12 @@
   import Scene3D from './lib/Scene3D.svelte';
   import SceneTree from './lib/SceneTree.svelte';
   import InfoCard from './lib/InfoCard.svelte';
-  import { app, loadModelUrl, reloadModel, connectEvents } from './lib/store.svelte.js';
+  import EntityTree from './lib/EntityTree.svelte';
+  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities } from './lib/store.svelte.js';
 
   onMount(() => {
     connectEvents();
+    fetchEntities();
     if (app.settings.lastModel?.url) {
       loadModelUrl(app.settings.lastModel.url);
     }
@@ -36,6 +38,13 @@
   </header>
 
   <aside class="panel">
+    <details open>
+      <summary>Projects</summary>
+      <div class="section">
+        <EntityTree />
+      </div>
+    </details>
+
     <details open>
       <summary>Settings</summary>
       <div class="section">

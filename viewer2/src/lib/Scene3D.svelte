@@ -2,7 +2,7 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, selectObject, clearSelection } from './store.svelte.js';
+  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff } from './store.svelte.js';
 
   const apiBase = typeof location !== 'undefined' ? `${location.origin}` : '';
 
@@ -298,6 +298,20 @@
   $effect(() => {
     if (!sceneApi) return;
     sceneApi.updateSelection(app.selection);
+  });
+
+  // Apply entity visibility to the loaded model — the ONE place this
+  // happens. Reads modelRoot so it re-runs when a model finishes loading
+  // (a fresh root is created visible; this re-applies its stored state,
+  // so a hidden model cannot resurrect after a slow download).
+  $effect(() => {
+    const root = getModelRoot();
+    const url = app.model.url;
+    const entities = app.entities;
+    const solo = app.soloKey;
+    if (!root) return;
+    const eff = modelEff(url);
+    root.visible = eff === null ? true : eff !== 'off';
   });
 </script>
 

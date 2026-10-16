@@ -50,6 +50,8 @@ function initApp() {
       error: null,
     },
     tree: null,
+    entities: null, // /api/entities tree: project → model → scan
+    soloKey: null, // "show only this" entity key (transient)
     selection: null,
     settings: persisted('viewer2.settings', {
       ambient: 0.6,
@@ -98,6 +100,93 @@ export async function fetchTree() {
 
 export function clearSelection() {
   app.selection = null;
+}
+
+// --- entity visibility -----------------------------------------------------
+// Visibility state lives server-side (work/.visibility.json); the viewer
+// only POSTs changes and re-fetches. Solo is client-side, on top of the
+// fetched state.
+
+let soloAllowed = new Set();
+
+function nodeKey(n) {
+  if (n.kind === "scan") return "scan:" + n.scan_id;
+  return n.url || null;
+}
+
+function computeSoloAllowed() {
+  soloAllowed = new Set();
+  if (!app.soloKey || !app.entities) {
+    app.soloKey = null;
+    return;
+  }
+  const path = [];
+  let found = false;
+  (function walk(n) {
+    path.push(nodeKey(n));
+    if (nodeKey(n) === app.soloKey) {
+      for (const k of path) if (k) soloAllowed.add(k);
+      found = true;
+    }
+    for (const c of n.children || []) if (!found) walk(c);
+    if (!found) path.pop();
+  })(app.entities);
+  if (!found) app.soloKey = null;
+}
+
+// Display-effective visibility including the client-side solo overlay:
+// when solo is active everything off the solo path reads as "off".
+export function effDisplay(n) {
+  if (app.soloKey) {
+    const key = nodeKey(n);
+    if (key && !soloAllowed.has(key)) return "off";
+  }
+  return n.eff || "on";
+}
+
+// Effective visibility for the loaded model url (null = no matching
+// entity node → visible, e.g. the live scene).
+export function modelEff(url) {
+  if (!app.entities || !url) return null;
+  let eff = null;
+  (function walk(n) {
+    if (n.kind === "model" && n.url === url) {
+      eff = effDisplay(n);
+    }
+    for (const c of n.children || []) walk(c);
+  })(app.entities);
+  return eff;
+}
+
+export async function fetchEntities() {
+  try {
+    const res = await fetch(apiUrl('/entities'));
+    if (!res.ok) throw new Error(`entities ${res.status}`);
+    app.entities = await res.json();
+    computeSoloAllowed();
+  } catch (err) {
+    console.error('fetchEntities failed', err);
+    app.entities = null;
+  }
+}
+
+export async function setEntityVisibility(key, vis) {
+  await fetch(apiUrl('/visibility'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key, channel: 'self', vis }),
+  });
+  await fetchEntities();
+}
+
+export function soloEntity(key) {
+  app.soloKey = key;
+  computeSoloAllowed();
+}
+
+export function clearSolo() {
+  app.soloKey = null;
+  soloAllowed = new Set();
 }
 
 export function selectObject(obj) {
