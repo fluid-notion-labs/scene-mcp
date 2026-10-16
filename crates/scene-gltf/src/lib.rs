@@ -293,6 +293,9 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
                     "length": length, "thickness": thickness
                 })
             }
+            Some(Primitive::Wedge { size }) => {
+                extras["primitive"] = json!({ "kind": "wedge", "size": size })
+            }
             Some(Primitive::Imported { .. }) | None => {}
         }
 
@@ -439,6 +442,9 @@ fn primitive_from_extras(value: &serde_json::Value) -> Option<Primitive> {
             width: map.get("width")?.as_f64()? as f32,
             length: map.get("length")?.as_f64()? as f32,
             thickness: map.get("thickness")?.as_f64()? as f32,
+        }),
+        "wedge" => Some(Primitive::Wedge {
+            size: serde_json::from_value(map.get("size")?.clone()).ok()?,
         }),
         _ => None,
     }

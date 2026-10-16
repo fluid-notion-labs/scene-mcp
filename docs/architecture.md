@@ -54,7 +54,10 @@ the same core operations.
   (default 32), `Plane { width, depth }`,
   `CorrugatedSheet { width, length, thickness }` (Custom Orb profile: sine
   wave across the width, ribs along the length, thickness = peak-to-peak
-  profile depth, 76.2 mm pitch), or `Imported { mesh }` for
+  profile depth, 76.2 mm pitch), `Wedge { size }` (right-triangle prism:
+  cross-section in XZ — right angle at (-sx/2, -sz/2), legs +X/+Z,
+  hypotenuse to (-sx/2, +sz/2) — extruded along Y; bounding-box centred),
+  or `Imported { mesh }` for
   foreign geometry, which is preserved verbatim but not editable in v0.
   Dimensions are baked into vertices by `Primitive::mesh()`; `set_transform`
   and `add_primitive` **reject** non-identity scale on parametric nodes

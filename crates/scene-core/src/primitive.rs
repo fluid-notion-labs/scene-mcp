@@ -16,6 +16,11 @@ pub enum Primitive {
     /// Corrugated metal sheet (Custom Orb profile): wave across the width,
     /// corrugations along the length, thickness = peak-to-peak profile depth.
     CorrugatedSheet { width: f32, length: f32, thickness: f32 },
+    /// Right-triangle prism (wedge): cross-section in the XZ plane — right
+    /// angle at (-sx/2, -sz/2), legs along +X and +Z, hypotenuse from
+    /// (+sx/2, -sz/2) to (-sx/2, +sz/2) — extruded along Y (thickness sy),
+    /// centred on origin. See [`MeshData::wedge_mesh`].
+    Wedge { size: [f32; 3] },
     /// Opaque imported geometry (e.g. from a Blender GLB). Not editable in
     /// v0, but preserved verbatim on round trips.
     Imported { mesh: MeshData },
@@ -36,6 +41,7 @@ impl Primitive {
             Primitive::CorrugatedSheet { width, length, thickness } => {
                 MeshData::corrugated_sheet_mesh(*width, *length, *thickness)
             }
+            Primitive::Wedge { size } => MeshData::wedge_mesh(size),
             Primitive::Imported { mesh } => mesh.clone(),
         }
     }
@@ -49,6 +55,7 @@ impl Primitive {
                 | Primitive::Cylinder { .. }
                 | Primitive::Plane { .. }
                 | Primitive::CorrugatedSheet { .. }
+                | Primitive::Wedge { .. }
         )
     }
 
@@ -73,6 +80,7 @@ impl Primitive {
             Primitive::Cylinder { .. } => "cylinder",
             Primitive::Plane { .. } => "plane",
             Primitive::CorrugatedSheet { .. } => "corrugated-sheet",
+            Primitive::Wedge { .. } => "wedge",
             Primitive::Imported { .. } => "imported",
         }
     }
@@ -90,5 +98,6 @@ mod tests {
             Primitive::CorrugatedSheet { width: 0.762, length: 1.8, thickness: 0.018 }.kind_name(),
             "corrugated-sheet"
         );
+        assert_eq!(Primitive::Wedge { size: [1.0; 3] }.kind_name(), "wedge");
     }
 }

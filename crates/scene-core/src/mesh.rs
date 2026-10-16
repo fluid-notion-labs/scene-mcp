@@ -57,6 +57,64 @@ impl MeshData {
         this
     }
 
+    /// Right-triangle prism (wedge): the cross-section is a right triangle
+    /// in the XZ plane — right angle at (-sx/2, -sz/2), legs along +X and +Z,
+    /// hypotenuse from (+sx/2, -sz/2) to (-sx/2, +sz/2) — extruded along Y
+    /// (thickness sy), centred on origin.
+    pub fn wedge_mesh(size: &[f32; 3]) -> MeshData {
+        let [sx, sy, sz] = *size;
+        let hx = sx / 2.0;
+        let hy = sy / 2.0;
+        let hz = sz / 2.0;
+
+        // Cross-section corners (XZ): right angle A, X-leg end B, Z-leg end C.
+        let a = [-hx, -hz];
+        let b = [hx, -hz];
+        let c = [-hx, hz];
+        // Hypotenuse outward normal (XZ): perpendicular to B->C, pointing away
+        // from A. For sx=sz it is (1,1)/sqrt(2).
+        let hlen = (sx * sx + sz * sz).sqrt().max(1e-6);
+        let hn = [sz / hlen, 0.0, sx / hlen];
+
+        let mut this = MeshData::default();
+        let mut push_tri = |n: [f32; 3], v: [[f32; 3]; 3], m: &mut MeshData| {
+            let base = m.vertex_count() as u32;
+            for p in v {
+                m.positions.extend_from_slice(&p);
+                m.normals.extend_from_slice(&n);
+            }
+            m.indices.extend([base, base + 1, base + 2]);
+        };
+        let mut push_quad = |n: [f32; 3], v: [[f32; 3]; 4], m: &mut MeshData| {
+            let base = m.vertex_count() as u32;
+            for p in v {
+                m.positions.extend_from_slice(&p);
+                m.normals.extend_from_slice(&n);
+            }
+            m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        };
+
+        // Top/bottom triangles (CCW from outside; see box_mesh).
+        let at = |p: [f32; 2], y: f32| [p[0], y, p[1]];
+        push_tri([0.0, -1.0, 0.0], [at(a, -hy), at(b, -hy), at(c, -hy)], &mut this);
+        push_tri([0.0, 1.0, 0.0], [at(a, hy), at(c, hy), at(b, hy)], &mut this);
+
+        // Edge A-B face (z = -hz), quad A_bot, A_top, B_top, B_bot.
+        push_quad([0.0, 0.0, -1.0], [
+            at(a, -hy), at(a, hy), at(b, hy), at(b, -hy),
+        ], &mut this);
+        // Edge A-C face (x = -hx), quad C_bot, C_top, A_top, A_bot
+        // (same winding pattern as the box's -x face).
+        push_quad([-1.0, 0.0, 0.0], [
+            at(c, -hy), at(c, hy), at(a, hy), at(a, -hy),
+        ], &mut this);
+        // Hypotenuse face (edge B-C), quad B_bot, B_top, C_top, C_bot.
+        push_quad(hn, [
+            at(b, -hy), at(b, hy), at(c, hy), at(c, -hy),
+        ], &mut this);
+        this
+    }
+
     /// Cylinder on the XZ plane, height along Y, centred on origin.
     pub fn cylinder_mesh(radius: f32, height: f32, segments: u32) -> MeshData {
         let segments = segments.max(3);
@@ -240,6 +298,59 @@ mod tests {
     fn cylinder_few_segments_is_fine() {
         let md = MeshData::cylinder_mesh(1.0, 1.0, 3);
         assert!(!degenerate(&md));
+    }
+
+    #[test]
+    fn wedge_mesh_counts_and_winding() {
+        let md = MeshData::wedge_mesh(&[2.0, 0.5, 1.0]);
+        // 2 triangles (top/bottom) + 3 quads; 3 + 3 + 4*3 vertices.
+        assert_eq!(md.vertex_count(), 18);
+        assert_eq!(md.triangle_count(), 8);
+        assert!(!degenerate(&md));
+        // Every triangle's geometric normal must agree with its stated
+        // vertex normals (CCW-from-outside winding).
+        for tri in md.indices.chunks(3) {
+            let p = |i: u32| {
+                let o = 3 * i as usize;
+                [md.positions[o], md.positions[o + 1], md.positions[o + 2]]
+            };
+            let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+            let cross = |a: [f32; 3], b: [f32; 3]| {
+                [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+            };
+            let (a, b, c) = (p(tri[0]), p(tri[1]), p(tri[2]));
+            let n = cross(sub(b, a), sub(c, a));
+            for &i in tri {
+                let o = 3 * i as usize;
+                let vn = [md.normals[o], md.normals[o + 1], md.normals[o + 2]];
+                assert!(n[0] * vn[0] + n[1] * vn[1] + n[2] * vn[2] > 0.0, "wound against normals");
+            }
+        }
+    }
+
+    #[test]
+    fn wedge_is_bbox_centred_and_hypotenuse_faces_out() {
+        let md = MeshData::wedge_mesh(&[2.0, 0.5, 1.0]);
+        // Unlike the box, a triangle has no vertex symmetry, so "centred"
+        // means the bounding box is centred on origin (all six bounds touched).
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for p in md.positions.chunks(3) {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        for k in 0..3 {
+            assert!((min[k] + max[k]).abs() < 1e-6, "axis {} not centred", k);
+        }
+        // The hypotenuse face is the last face built; its first vertex is
+        // index 14, so its normal starts at element 42.
+        let hn = [md.normals[42], md.normals[43], md.normals[44]];
+        let expect = [0.4472136, 0.0, 0.8944272]; // (sz, 0, sx)/len for sx=2, sz=1
+        for k in 0..3 {
+            assert!((hn[k] - expect[k]).abs() < 1e-5, "hypotenuse normal {:?}", hn);
+        }
     }
 
     #[test]

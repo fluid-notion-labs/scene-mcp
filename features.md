@@ -430,7 +430,7 @@ Classify wall voxels by air
   ~20–30k bricks must stay interactive. Acceptance: building-v2 relays
   to bricks and scrubs from assembled to fully exploded at interactive
   frame rate.
-- [ ] 43. **Wedge (right-triangle prism) primitive in scene-mcp.** Add
+- [x] 43. **Wedge (right-triangle prism) primitive in scene-mcp.** Add
   `add_primitive` kind `wedge`: a right-triangle cross-section extruded
   along one axis — dims give the two legs and the extrusion length;
   hypotenuse runs from the top of one leg to the end of the other

@@ -626,7 +626,7 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Created group '{}' id={}", p.name, id))]))
     }
 
-    #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]; corrugated-sheet: [width,length,thickness]. Metres, Y-up.")]
+    #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]; corrugated-sheet: [width,length,thickness]; wedge: [sx,sy,sz] right-triangle prism — cross-section in XZ, right angle at (-sx/2,-sz/2), legs +X/+Z, hypotenuse (+sx/2,-sz/2)-(-sx/2,+sz/2), extruded along Y. Metres, Y-up.")]
     fn add_primitive(
         &self,
         Parameters(p): Parameters<AddPrimitiveParams>,
@@ -646,6 +646,10 @@ impl SceneServer {
             "corrugated-sheet" => {
                 let d = dim3(&p.dimensions, "corrugated-sheet needs [width, length, thickness]")?;
                 Primitive::CorrugatedSheet { width: d[0], length: d[1], thickness: d[2] }
+            }
+            "wedge" => {
+                let d = dim3(&p.dimensions, "wedge needs [sx, sy, sz]")?;
+                Primitive::Wedge { size: [d[0], d[1], d[2]] }
             }
             other => return Err(err(SceneError::UnknownKind(other.into()))),
         };
