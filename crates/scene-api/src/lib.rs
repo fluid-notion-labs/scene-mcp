@@ -379,7 +379,9 @@ fn build_entity_tree(
     let tombstones = load_tombstones();
     let mut root = EntityNode::dir("entities");
     root.eff = "on".into();
-    for root_name in ["fixtures", "work"] {
+    // fixtures/ is dev-only content (sample scenes); it stays on disk and
+    // remains loadable by URL, but is not part of the project browser.
+    for root_name in ["work"] {
         let mut node = EntityNode::dir(root_name);
         let mut models: Vec<(String, String)> = Vec::new();
         let mut stack = vec![(static_path(root_name), String::new())];
@@ -861,7 +863,8 @@ async fn projects() -> impl axum::response::IntoResponse {
     use axum::Json;
     let tombstones = load_tombstones();
     let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None, disabled: None };
-    for root_name in ["fixtures", "work"] {
+    // fixtures/ intentionally excluded from the browser (dev-only samples).
+    for root_name in ["work"] {
         let root = static_path(root_name);
         let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None, disabled: None };
         // Collect (relative dir, name) for every .glb, then build the tree.

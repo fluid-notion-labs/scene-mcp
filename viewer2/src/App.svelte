@@ -6,11 +6,24 @@
   import EntityTree from './lib/EntityTree.svelte';
   import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities } from './lib/store.svelte.js';
 
-  onMount(() => {
+  /** Depth-first first loadable model in the entity tree. */
+  function firstModelUrl(node) {
+    if (node.url && node.kind === 'model' && !node.disabled) return node.url;
+    for (const child of node.children ?? []) {
+      const found = firstModelUrl(child);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  onMount(async () => {
     connectEvents();
-    fetchEntities();
+    await fetchEntities();
     if (app.settings.lastModel?.url) {
       loadModelUrl(app.settings.lastModel.url);
+    } else {
+      const url = firstModelUrl(app.entities);
+      if (url) loadModelUrl(url);
     }
   });
 </script>
