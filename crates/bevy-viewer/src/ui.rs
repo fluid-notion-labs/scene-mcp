@@ -168,7 +168,9 @@ pub fn overview_panel(
                         projects_ui(ui, &mut app, persist.data.edit_mode, &api, &mut loads);
                     });
                 }
-                ui.add_space(4.0);
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
 
                 // --- Settings
                 let mut open = persist.data.settings_open;
@@ -190,7 +192,9 @@ pub fn overview_panel(
                         }
                     });
                 }
-                ui.add_space(4.0);
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
 
                 // --- Scan
                 let mut open = persist.data.scan_open;
@@ -204,7 +208,9 @@ pub fn overview_panel(
                         scan_ui(ui, &mut app, &api);
                     });
                 }
-                ui.add_space(4.0);
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
 
                 // --- Scene (outliner)
                 let mut open = persist.data.tree_open;
@@ -218,7 +224,9 @@ pub fn overview_panel(
                         outliner_ui(ui, &mut app);
                     });
                 }
-                ui.add_space(4.0);
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
 
                 // --- Photos (debug-* excluded)
                 let n = app
@@ -237,7 +245,9 @@ pub fn overview_panel(
                         photos_ui(ui, &app, &api, false);
                     });
                 }
-                ui.add_space(4.0);
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
 
                 // --- Videos
                 let n = app.videos.len();
@@ -252,7 +262,9 @@ pub fn overview_panel(
                         videos_ui(ui, &app, &api);
                     });
                 }
-                ui.add_space(4.0);
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(2.0);
 
                 // --- Debug (photos named debug-*)
                 let n = app
@@ -303,7 +315,7 @@ fn projects_ui(
         None => {
             ui.label(egui::RichText::new("(no projects yet)").color(MUTED));
         }
-        Some(root) => project_tree(ui, app, edit_mode, api, loads, &root),
+        Some(root) => project_tree(ui, app, edit_mode, api, loads, &root, 0),
     }
 }
 
@@ -314,51 +326,101 @@ fn project_tree(
     api: &Api,
     loads: &mut MessageWriter<LoadModel>,
     node: &ProjectNode,
+    depth: usize,
 ) {
     if node.name.is_empty() && node.url.is_none() {
         // root container
         for child in &node.children {
-            project_tree(ui, app, edit_mode, api, loads, child);
+            project_tree(ui, app, edit_mode, api, loads, child, depth);
         }
         return;
     }
     match &node.url {
-        Some(url) => {
-            let disabled = node.disabled.unwrap_or(false);
-            if disabled && !edit_mode {
-                return; // hidden when edit mode is off
-            }
-            ui.horizontal_wrapped(|ui| {
-                let label = if disabled {
-                    egui::RichText::new(format!("† {}", node.name))
-                        .strikethrough()
-                        .color(MUTED)
-                } else {
-                    egui::RichText::new(&node.name).color(TEXT)
-                };
-                let resp = ui.add(egui::Label::new(label).sense(if disabled {
-                    egui::Sense::hover()
-                } else {
-                    egui::Sense::click()
-                }));
-                if !disabled && resp.clicked() {
-                    // Project scenes load through the server worker.
-                    let _ = api.tx.send(ApiRequest::FetchModel { url: url.clone() });
-                    app.status = format!("loading {}…", node.name);
-                }
-                if !disabled && edit_mode && ui.small_button("✕").clicked() {
-                    let _ = api.tx.send(ApiRequest::Tombstone { url: url.clone() });
-                    app.toasts.push((format!("tombstoned {}", node.name), 2.6));
-                }
-            });
-            let _ = loads; // local loads go through top bar / drop, not the tree
+        Some(url) => project_leaf(ui, app, edit_mode, api, node, url, depth),
+        None => project_folder(ui, app, edit_mode, api, loads, node, depth),
+    }
+}
+
+fn project_leaf(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    edit_mode: bool,
+    api: &Api,
+    node: &ProjectNode,
+    url: &str,
+    depth: usize,
+) {
+    let disabled = node.disabled.unwrap_or(false);
+    if disabled && !edit_mode {
+        return;
+    }
+    // Strip .glb suffix for a cleaner display name.
+    let display = if node.name.to_ascii_lowercase().ends_with(".glb") {
+        &node.name[..node.name.len() - 4]
+    } else {
+        &node.name
+    };
+    ui.horizontal(|ui| {
+        // Indent only when nested inside a folder.
+        if depth > 0 {
+            ui.add_space(18.0);
         }
-        None => {
-            ui.strong(&node.name);
+        let label = if disabled {
+            egui::RichText::new(format!("† {}", display))
+                .strikethrough()
+                .color(MUTED)
+        } else {
+            egui::RichText::new(display).color(TEXT)
+        };
+        let resp = ui.add(egui::Label::new(label).sense(if disabled {
+            egui::Sense::hover()
+        } else {
+            egui::Sense::click()
+        }));
+        if !disabled && resp.clicked() {
+            let _ = api.tx.send(ApiRequest::FetchModel { url: url.to_string() });
+            app.status = format!("loading {}…", display);
+        }
+        if !disabled && edit_mode && ui.small_button("✕").clicked() {
+            let _ = api.tx.send(ApiRequest::Tombstone { url: url.to_string() });
+            app.toasts.push((format!("tombstoned {}", display), 2.6));
+        }
+    });
+}
+
+fn project_folder(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    edit_mode: bool,
+    api: &Api,
+    loads: &mut MessageWriter<LoadModel>,
+    node: &ProjectNode,
+    depth: usize,
+) {
+    let open_id = egui::Id::new(("proj-open", &node.name));
+    let mut open = ui
+        .ctx()
+        .data_mut(|d| *d.get_temp_mut_or_insert_with(open_id, || true));
+    ui.horizontal(|ui| {
+        if depth > 0 {
+            ui.add_space(18.0);
+        }
+        let arrow = if open { "▾" } else { "▸" };
+        if ui
+            .add(egui::Label::new(arrow).sense(egui::Sense::click()))
+            .clicked()
+        {
+            open = !open;
+            ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+        }
+        ui.strong(&node.name);
+    });
+    if open {
+        ui.indent(egui::Id::new(("proj-indent", &node.name)), |ui| {
             for child in &node.children {
-                project_tree(ui, app, edit_mode, api, loads, child);
+                project_tree(ui, app, edit_mode, api, loads, child, depth + 1);
             }
-        }
+        });
     }
 }
 

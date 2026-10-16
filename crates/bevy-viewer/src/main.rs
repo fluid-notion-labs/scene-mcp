@@ -47,6 +47,18 @@ fn workspace_root() -> std::path::PathBuf {
         .to_path_buf()
 }
 
+/// Whether the bevy-inspector-egui World Inspector window is open
+/// (F9 toggles; closed by default so it doesn't cover the UI).
+#[derive(Resource)]
+struct InspectorOpen(bool);
+
+/// F9 press flips the World Inspector.
+fn toggle_inspector(mut open: ResMut<InspectorOpen>, keys: Res<ButtonInput<KeyCode>>) {
+    if keys.just_pressed(KeyCode::F9) {
+        open.0 = !open.0;
+    }
+}
+
 fn main() {
     // No Vulkan here: the r600 (HD 5770) card has no Vulkan driver, and
     // llvmpipe's Vulkan dies at device creation (cooperativeMatrix). GL 4.6
@@ -161,8 +173,14 @@ fn main() {
         .insert_resource(state::PendingUploads::default())
         .add_message::<scene::LoadModel>()
         .add_plugins(EguiPlugin::default())
-        // Dev aid for the UI port: shared bevy_egui 0.40 (pinned in Cargo.toml).
-        .add_plugins(bevy_inspector_egui::quick::WorldInspectorPlugin::new())
+        // Dev aid: World Inspector, closed by default — F9 toggles it
+        // (it used to open on startup and cover the overview panel).
+        .insert_resource(InspectorOpen(false))
+        .add_plugins(
+            bevy_inspector_egui::quick::WorldInspectorPlugin::new()
+                .run_if(|open: Res<InspectorOpen>| open.0),
+        )
+        .add_systems(Update, toggle_inspector)
         .add_systems(
             Startup,
             (state::load_persist, scene::setup_scene, setup, state::initial_fetch).chain(),

@@ -543,6 +543,9 @@ async fn projects() -> impl axum::response::IntoResponse {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if path.is_dir() {
+                    if name == "cache" {
+                        continue; // model-load cache, not user projects
+                    }
                     let rel_child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
                     stack.push((path, rel_child));
                 } else if name.to_ascii_lowercase().ends_with(".glb") {
