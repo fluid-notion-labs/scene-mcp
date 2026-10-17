@@ -42,6 +42,53 @@
     const grid = new THREE.GridHelper(20, 20, 0x444a52, 0x2c3138);
     scene.add(grid);
 
+    // Orientation gizmo: XYZ tripod + north arrow, drawn in a corner
+    // viewport each frame, synced to the main camera's orientation.
+    // World convention: east = +X, up = +Y, north = +Z.
+    const gizmoScene = new THREE.Scene();
+    const axesHelper = new THREE.AxesHelper(1.2);
+    gizmoScene.add(axesHelper);
+    function makeLabel(text, color) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 64;
+      const ctx = c.getContext('2d');
+      ctx.font = 'bold 44px sans-serif';
+      ctx.fillStyle = color;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, 32, 34);
+      const spr = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false })
+      );
+      spr.scale.setScalar(0.55);
+      return spr;
+    }
+    function axisLabel(text, color, x, y, z) {
+      const l = makeLabel(text, color);
+      l.position.set(x, y, z);
+      return l;
+    }
+    const axisLabels = [
+      axisLabel('X', '#ff5a5a', 1.5, 0, 0),
+      axisLabel('Y', '#46d17a', 0, 1.5, 0),
+      axisLabel('Z', '#4d8dff', 0, 0, 1.5),
+    ];
+    gizmoScene.add(...axisLabels);
+    // North arrow: cone pointing +Z, offset slightly so it reads beside the Z axis.
+    const northGroup = new THREE.Group();
+    const northCone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.12, 0.35, 12),
+      new THREE.MeshBasicMaterial({ color: 0xffd94f })
+    );
+    northCone.geometry.rotateX(Math.PI / 2); // +Y (cone default) -> +Z
+    northCone.position.set(0.32, 0, 0.95);
+    const northLabel = makeLabel('N', '#ffd94f');
+    northLabel.position.set(0.32, 0, 1.5);
+    northGroup.add(northCone, northLabel);
+    gizmoScene.add(northGroup);
+    const gizmoCam = new THREE.OrthographicCamera(-1.8, 1.8, 1.8, -1.8, 0.1, 10);
+    const gizmo = { scene: gizmoScene, cam: gizmoCam };
+
     let model = null;
     let boxHelper = null;
     let featureOverlays = [];
@@ -265,9 +312,36 @@
       controls.update();
       if (boxHelper) boxHelper.update();
       renderer.render(scene, camera);
+
+      // Corner gizmo: same orientation as the main camera's view of the
+      // target, drawn into a small scissored viewport.
+      const wantAxes = app.settings.axesWidget;
+      const wantNorth = app.settings.northWidget;
+      if (wantAxes || wantNorth) {
+        const size = 96;
+        const vx = canvas.clientWidth - size - 8;
+        const vy = 8;
+        renderer.setScissorTest(true);
+        renderer.setViewport(vx, vy, size, size);
+        renderer.setScissor(vx, vy, size, size);
+        const v = camera.position.clone().sub(controls.target).normalize();
+        gizmoCam.position.copy(v.multiplyScalar(2.6));
+        gizmoCam.up.copy(camera.up);
+        gizmoCam.lookAt(0, 0, 0);
+        axesHelper.visible = wantAxes;
+        for (const l of axisLabels) l.visible = wantAxes;
+        northGroup.visible = wantNorth;
+        const prevAutoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        renderer.clearDepth(); // scissor-limited
+        renderer.render(gizmoScene, gizmoCam);
+        renderer.autoClear = prevAutoClear;
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, canvas.clientWidth, canvas.clientHeight);
+      }
     });
 
-    sceneApi = { load, ambient, dir, updateSelection, applyFeatureVisibility };
+    sceneApi = { load, ambient, dir, updateSelection, applyFeatureVisibility, gizmo };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__viewer = { camera, controls, scene };
 
@@ -305,6 +379,19 @@
   $effect(() => {
     if (!sceneApi) return;
     sceneApi.updateSelection(app.selection);
+  });
+
+  // Two-sided rendering: re-applies when the toggle changes or a new model
+  // loads (fresh materials default to FrontSide).
+  $effect(() => {
+    const on = app.settings.doubleSided;
+    app.model.rev; // dependency: re-run after model load
+    const root = getModelRoot();
+    if (!root) return;
+    root.traverse((o) => {
+      const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+      for (const m of mats) m.side = on ? THREE.DoubleSide : THREE.FrontSide;
+    });
   });
 
   // Apply entity visibility to the loaded model — the ONE place this

@@ -70,6 +70,18 @@
           <input type="checkbox" bind:checked={app.settings.directional} />
           directional
         </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.axesWidget} />
+          axes widget
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.northWidget} />
+          north widget
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.doubleSided} />
+          double-sided
+        </label>
       </div>
     </details>
 

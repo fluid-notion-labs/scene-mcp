@@ -58,6 +58,9 @@ function initApp() {
       directional: true,
       overviewOpen: true,
       showFeatures: true,
+      axesWidget: true, // corner XYZ tripod
+      northWidget: true, // corner north arrow
+      doubleSided: false, // render model materials two-sided
       lastModel: null, // { url, label }
     }),
   });
