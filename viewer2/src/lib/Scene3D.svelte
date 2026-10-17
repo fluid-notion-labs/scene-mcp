@@ -44,7 +44,7 @@
 
     // Orientation gizmo: XYZ tripod + north arrow, drawn in a corner
     // viewport each frame, synced to the main camera's orientation.
-    // World convention: east = +X, up = +Y, north = +Z.
+    // World convention (right-handed Y-up): north = +Z, west = +X (east = −X).
     const gizmoScene = new THREE.Scene();
     const axesHelper = new THREE.AxesHelper(1.2);
     gizmoScene.add(axesHelper);
@@ -343,6 +343,7 @@
 
     sceneApi = { load, ambient, dir, updateSelection, applyFeatureVisibility, gizmo };
     // Debug/automation handle: lets tests and the console drive the camera.
+    window.__THREE = THREE; // test hook
     window.__viewer = { camera, controls, scene };
 
     return () => {

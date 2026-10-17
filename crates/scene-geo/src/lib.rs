@@ -254,7 +254,10 @@ pub fn fetch_terrain_area(
 }
 
 /// Heightmap grid over the area box. Origin (0,0,0) is the box center
-/// (the requested lat/lon) at ground level; north = +Z, east = +X.
+/// (the requested lat/lon) at ground level. Frame convention (right-handed
+/// Y-up, so renders match a north-up map): north = +Z, west = +X (east is
+/// −X). The naive (east, up, north) triple is left-handed and renders
+/// E-W mirrored in three.js — verified against imagery and DEM ground truth.
 fn build_area_mesh(mosaic: &DemMosaic, geom: &AreaGeom, samples: u32) -> MeshData {
     let n = samples as usize;
     let ny = f64::from(geom.ny);
@@ -272,7 +275,7 @@ fn build_area_mesh(mosaic: &DemMosaic, geom: &AreaGeom, samples: u32) -> MeshDat
             let g_y = geom.tfy_edge(v);
             let elev = mosaic.sample(g_x, g_y);
             mesh.positions.extend_from_slice(&[
-                ((u - 0.5) * geom.span_m) as f32,
+                ((0.5 - u) * geom.span_m) as f32,
                 (elev - geom.elev0) as f32,
                 ((0.5 - v) * geom.span_m) as f32,
             ]);
@@ -296,8 +299,8 @@ impl AreaGeom {
 }
 
 /// Grid index buffer for an n×n vertex grid. Quad corners:
-/// a=(i,j), b=(i,j+1), c=(i+1,j+1), d=(i+1,j); (a,b,c) and (a,c,d) are
-/// CCW seen from above (+Y front face) given east=+X, north=+Z.
+/// a=(i,j), b=(i,j+1), c=(i+1,j+1), d=(i+1,j); (a,c,b) and (a,d,c) are
+/// CCW seen from above (+Y front face) given west=+X, north=+Z.
 fn grid_indices(n: usize) -> Vec<u32> {
     let mut idx = Vec::with_capacity((n - 1) * (n - 1) * 6);
     for i in 0..n - 1 {
@@ -306,7 +309,7 @@ fn grid_indices(n: usize) -> Vec<u32> {
             let b = a + 1;
             let c = a + n as u32 + 1;
             let d = a + n as u32;
-            idx.extend_from_slice(&[a, b, c, a, c, d]);
+            idx.extend_from_slice(&[a, c, b, a, d, c]);
         }
     }
     idx
@@ -437,7 +440,7 @@ fn sample_bilinear(dem: &[f32], fx: f64, fy: f64) -> f64 {
 /// Build the heightmap grid mesh. `fx`/`fy` = requested point's fractional
 /// position within the tile, so the mesh origin sits exactly on it; the
 /// point's elevation is subtracted so ground level there is y=0.
-/// Row 0 = north (+Z), column n-1 = east (+X); winding is CCW from above.
+/// Row 0 = north (+Z), column n-1 = east (−X); winding is CCW from above.
 fn build_heightmap_mesh(dem: &[f32], fx: f64, fy: f64, size_m: f64, samples: u32) -> MeshData {
     let n = samples as usize;
     let elev_point = sample_bilinear(dem, fx, fy) as f32;
@@ -454,7 +457,7 @@ fn build_heightmap_mesh(dem: &[f32], fx: f64, fy: f64, size_m: f64, samples: u32
             let u = j as f64 / (n - 1) as f64;
             let elev = sample_bilinear(dem, u, v) as f32;
             mesh.positions
-                .extend_from_slice(&[((u - fx) * size_m) as f32, elev - elev_point, ((fy - v) * size_m) as f32]);
+                .extend_from_slice(&[((fx - u) * size_m) as f32, elev - elev_point, ((fy - v) * size_m) as f32]);
             mesh.tex_coords.extend_from_slice(&[u as f32, v as f32]);
         }
     }
@@ -514,7 +517,8 @@ mod tests {
 
     #[test]
     fn slope_faces_east_for_west_high_terrain() {
-        // DEM rising towards the east (larger column index = larger x = east).
+        // DEM rising towards the east (larger column index = east = −X in
+        // the right-handed scene frame).
         let mut dem = flat_dem();
         for y in 0..DEM_RES as usize {
             for x in 0..DEM_RES as usize {
@@ -522,11 +526,11 @@ mod tests {
             }
         }
         let mesh = build_heightmap_mesh(&dem, 0.5, 0.5, 1000.0, 64);
-        // Center vertex normal should tilt towards -X (downhill points west,
-        // so the surface normal leans away from the rising east: -X).
+        // Center vertex normal should tilt towards +X (downhill points west,
+        // so the surface normal leans away from the rising east: +X).
         let center = (32 * 64 + 32) * 3;
         let n = &mesh.normals[center..center + 3];
-        assert!(n[0] < -0.1, "normal should lean west (-x), got {n:?}");
+        assert!(n[0] > 0.1, "normal should lean west (+x), got {n:?}");
         assert!(n[1] > 0.5, "normal should stay mostly up, got {n:?}");
     }
 
@@ -542,7 +546,7 @@ mod tests {
 
     #[test]
     fn dem_mosaic_reads_across_tiles() {
-        let mut mosaic = DemMosaic { tiles: Default::default() };
+        let mut mosaic = DemMosaic { tiles: Default::default(), div: 1.0 };
         mosaic.tiles.insert((0, 0), vec![100.0; 256 * 256]);
         mosaic.tiles.insert((1, 0), vec![200.0; 256 * 256]);
         assert_eq!(mosaic.sample(0.5, 0.5), 100.0);
@@ -557,7 +561,7 @@ mod tests {
     #[test]
     fn area_mesh_origin_size_and_uvs() {
         // Two-tile mosaic, flat 100 m everywhere.
-        let mut mosaic = DemMosaic { tiles: Default::default() };
+        let mut mosaic = DemMosaic { tiles: Default::default(), div: 1.0 };
         mosaic.tiles.insert((10, 20), vec![100.0; 256 * 256]);
         mosaic.tiles.insert((11, 20), vec![100.0; 256 * 256]);
         let geom = AreaGeom {
