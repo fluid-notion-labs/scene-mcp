@@ -651,7 +651,10 @@ crates/scene-geo/     satellite/aerial data: web-mercator tiles, terrarium
                       draped texture. Single-tile (`get_terrain`) and
                       multi-tile square (`get_terrain_area`, DEM/imagery
                       mosaics re-encoded to one JPEG); no-key sources,
-                      blocking fetch — call under spawn_blocking
+                      blocking fetch — call under spawn_blocking. Terrain
+                      frame (right-handed so renders match a map):
+                      north = +Z, west = +X, east = −X; y = 0 at the
+                      request point
 crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0–B3)
 vendor/               local checkouts of patch forks (untracked):
                       bevy-r600, wgpu-r600, upstream bevy reference
