@@ -449,7 +449,10 @@ Classify wall voxels by air
   extras so it stays editable. Acceptance: bed pieces with curved
   pocket mouths and a side-pocket notch authored via MCP, solid in the
   viewer, exports to GLB and round-trips. Done: work/curves-test.glb
-  (side-pocket semicircular notch + circular hole + quarter-arc corner
-  mouth, reopen shows kind=extrude). Bulge sign note: two sign flips
-  cancel across the Y mirror + path reversal.
+  (side-pocket notch + circular hole + arc corner mouth, reopen shows
+  kind=extrude) AND the real pool table bed re-authored with curved
+  pocket mouths: 4 corner pieces with R300 concave mouth arcs + centre
+  panel with R150 dipped ends, felt mirrored, verified in the GLB.
+  Bulge direction: DXF CCW = positive bulges right of travel; reversing
+  a bulge chain shifts each bulge to the preceding vertex.
   ◀ HERE

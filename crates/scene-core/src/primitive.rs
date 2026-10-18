@@ -39,8 +39,10 @@ pub const DEFAULT_CYLINDER_SEGMENTS: u32 = 32;
 /// as bulge vertices `[x, z, bulge]` in metres (plan view, +X right, +Z up
 /// in plan). Contours must be closed implicitly (the last vertex connects
 /// back to the first) and non-self-intersecting. Arcs: bulge = tan(θ/4)
-/// where θ is the arc's included angle — positive bulges to the left of
-/// travel, negative to the right, 0 for a straight segment.
+/// where θ is the arc's included angle (DXF convention) — a positive bulge
+/// is a counter-clockwise arc, i.e. it bulges to the RIGHT of travel (out
+/// of a CCW contour); negative bulges left (into a CCW contour); 0 for a
+/// straight segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SketchProfile {
     /// Outer contour, counter-clockwise in plan view.

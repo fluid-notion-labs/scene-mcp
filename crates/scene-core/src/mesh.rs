@@ -149,21 +149,31 @@ impl MeshData {
             return Err("extrude outline needs at least 2 vertices".into());
         }
 
-        // Plan contour -> csgrs bulge contour: mirror Y (scene Z) into the
-        // csgrs plane, then reverse vertex order so the winding stays
-        // consistent through the mirror. Two sign flips cancel for the
-        // bulge: mirroring a left-turn arc makes it right-turn (bulge
-        // negates), and reversing the traversal negates it again — so the
-        // bulge value carries over unchanged.
+        // Plan contour -> csgrs bulge contour. Two steps:
+        //   1. Mirror Y (scene Z) into the csgrs plane. A mirror flips
+        //      handedness, so every arc bulge negates.
+        //   2. Reverse the vertex order so the winding stays consistent
+        //      through the mirror. Reversing a bulge chain negates each
+        //      arc again AND shifts the bulges one position: the arc
+        //      between P_i and P_{i+1} must stay between those same two
+        //      points, so in the reversed chain the bulge of the segment
+        //      leaving P_{i+1} is the (re-negated, i.e. sign-unchanged)
+        //      bulge of the vertex that follows it. Net effect: reverse
+        //      the points, keep each bulge's sign, and shift every bulge
+        //      onto the preceding vertex (cyclically).
         let to_contour = |verts: &[[f32; 3]]| -> Result<Contour2, String> {
-            let mut pts: Vec<_> = Vec::with_capacity(verts.len());
-            for [x, z, b] in verts {
-                let px = real(*x)?;
-                let py = real(-*z)?;
-                let bulge = real(*b)?;
+            let n = verts.len();
+            let mut pts: Vec<_> = Vec::with_capacity(n);
+            for j in 0..n {
+                let [x, z, _] = verts[n - 1 - j];
+                // bulge of the next vertex in the reversed chain (= the
+                // preceding vertex in the original chain, cyclically)
+                let src = (n + n - 2 - j) % n;
+                let px = real(x)?;
+                let py = real(-z)?;
+                let bulge = real(verts[src][2])?;
                 pts.push(hypercurve::BulgeVertex2::new(CPoint2::new(px, py), bulge));
             }
-            pts.reverse();
             let contour =
                 Contour2::from_bulge_vertices(&pts).map_err(|e| format!("invalid contour: {e}"))?;
             // Reject zero-area (degenerate, e.g. straight back-and-forth)
@@ -663,31 +673,52 @@ mod tests {
 
     #[test]
     fn extrude_with_rounded_corner_has_less_area_than_rectangle() {
-        // Rectangle with one corner rounded by a quarter-circle bulge.
+        // Rectangle with one corner cut by a semicircular arc (bulge 1 =
+        // tan(180°/4)); NEGATIVE bulge = clockwise = bulges left of travel
+        // = into the CCW contour, cutting the bottom-right corner.
         let outline = vec![
             [-1.0, -0.5, 0.0],
-            // arc from (0.5,-0.5) to (1.0,0.0): quarter circle r=0.5,
-            // bulge = tan(90/4) = 1, turning left (CCW outline). The bulge
-            // is stored at the vertex the arc LEAVES.
-            [0.5, -0.5, 1.0],
+            [0.5, -0.5, -1.0], // semicircular corner cut to (1.0, 0.0)
             [1.0, 0.0, 0.0],
             [1.0, 0.5, 0.0],
             [-1.0, 0.5, 0.0],
         ];
         let md = extrude(outline, vec![], 0.1);
         assert!(!degenerate(&md));
-        // Arc bulges toward the corner: signed area smaller than the
-        // full rectangle (r=0.5 quarter-disc kept minus...
-        // Just check the corner region has no vertices beyond the arc:
+        // The removed corner region (x - z > 1 side of the chord) must
+        // contain no vertices; the arc apex reaches (0.5, 0).
         for p in md.positions.chunks(3) {
             let (x, z) = (p[0], p[2]);
-            if x > 0.5 && z < 0.0 {
-                // kept material near the rounded bottom-right corner must
-                // lie on/inside the quarter-arc centred at (0.5, 0)
-                let d = ((x - 0.5).powi(2) + (z - 0.0).powi(2)).sqrt();
-                assert!(d <= 0.5 + 1e-4, "vertex outside arc: {d}");
-            }
+            assert!(x - z <= 1.0 + 1e-3, "vertex in removed corner: {x},{z}");
         }
+        let apex = md
+            .positions
+            .chunks(3)
+            .any(|p| (p[0] - 0.5).abs() < 0.05 && p[2].abs() < 0.05);
+        assert!(apex, "arc apex region missing");
+    }
+
+    #[test]
+    fn extrude_positive_bulge_bulges_right_of_travel() {
+        // Pin the direction convention: positive bulge on a CCW contour
+        // bulges OUTWARD (right of travel). Semicircular bump on the
+        // bottom edge (chord 0.2 => radius 0.1) reaches z = -0.6.
+        let outline = vec![
+            [-0.1, -0.5, 1.0], // semicircular bump below the bottom edge
+            [0.1, -0.5, 0.0],
+            [0.1, 0.5, 0.0],
+            [-0.1, 0.5, 0.0],
+        ];
+        let md = extrude(outline, vec![], 0.1);
+        let min_z = md
+            .positions
+            .chunks(3)
+            .map(|p| p[2])
+            .fold(f32::MAX, f32::min);
+        assert!(
+            (min_z + 0.6).abs() < 0.01,
+            "bump should reach z=-0.6, got {min_z}"
+        );
     }
 
     #[test]

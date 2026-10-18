@@ -646,7 +646,7 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Created group '{}' id={}", p.name, id))]))
     }
 
-    #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]; corrugated-sheet: [width,length,thickness]; wedge: [sx,sy,sz] right-triangle prism — cross-section in XZ, right angle at (-sx/2,-sz/2), legs +X/+Z, hypotenuse (+sx/2,-sz/2)-(-sx/2,+sz/2), extruded along Y. kind=extrude: profile={outline:[[x,z,bulge],...], holes:[[...]], height:h} — 2D sketch of line+arc segments (bulge=tan(θ/4), 0=straight, stored at the vertex the arc leaves) in the XZ plan view, extruded along Y, centred; holes subtract from the outline. Metres, Y-up.")]
+    #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]; corrugated-sheet: [width,length,thickness]; wedge: [sx,sy,sz] right-triangle prism — cross-section in XZ, right angle at (-sx/2,-sz/2), legs +X/+Z, hypotenuse (+sx/2,-sz/2)-(-sx/2,+sz/2), extruded along Y. kind=extrude: profile={outline:[[x,z,bulge],...], holes:[[...]], height:h} — 2D sketch of line+arc segments (DXF bulge=tan(θ/4): positive bulges RIGHT of travel, i.e. outward on a CCW outline; negative bulges into it; 0=straight; stored at the vertex the arc leaves) in the XZ plan view, extruded along Y, centred; holes subtract from the outline. Metres, Y-up.")]
     fn add_primitive(
         &self,
         Parameters(p): Parameters<AddPrimitiveParams>,

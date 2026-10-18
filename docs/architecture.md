@@ -144,11 +144,16 @@ Primitive kinds: `box`, `cylinder`, `plane`, `corrugated-sheet`, `wedge`,
 and `extrude` — a sketch of line + arc segments (DXF-style bulge vertices
 `[x, z, bulge]`, bulge = tan(θ/4), stored at the vertex the arc leaves, 0 =
 straight) in the XZ plan view, extruded along Y and centred, with optional
-hole contours subtracted. Meshed via csgrs: contours are converted (Y
-mirrored, path reversed — the two sign flips cancel, so the bulge value
-passes through unchanged), built as 2D regions, holes subtracted with a 2D
-boolean, then a single `curve::try_extrude` (the fast path validated in the
-CSG spike). The profile round-trips through extras and stays editable.
+hole contours subtracted. DXF bulge direction: positive = counter-clockwise
+arc = bulges RIGHT of travel (outward on a CCW contour). Meshed via csgrs:
+contours are converted (Y mirrored — which negates each bulge — then the
+path reversed, which negates again but SHIFTS every bulge onto the
+preceding vertex so each arc stays between its own endpoints), built as 2D
+regions, holes subtracted with a 2D boolean, then a single
+`curve::try_extrude` (the fast path validated in the CSG spike). The
+profile round-trips through extras and stays editable. Used for the pool
+table bed: corner-pocket mouths are R300 concave arcs and the centre panel
+ends dip in R150 arcs (replacing the 45° chamfer wedges).
 
 Every primitive also gets an explicit PBR material (`metallicFactor 0.0`,
 `roughnessFactor 0.9`): base color from the part's material family
