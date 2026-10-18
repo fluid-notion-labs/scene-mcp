@@ -366,6 +366,8 @@ struct ObjectSummary {
     name: String,
     kind: String,
     part_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transform: Option<Transform>,
 }
 
 #[derive(Clone)]
@@ -601,6 +603,7 @@ impl SceneServer {
                 name: n.name.clone(),
                 kind: n.kind.clone(),
                 part_id: n.part_id.clone(),
+                transform: n.transform.clone(),
             });
             n.children.iter().for_each(|c| collect(c, objs));
         }

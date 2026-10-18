@@ -541,3 +541,10 @@ Classify wall voxels by air
   README/architecture/viewer-ui-spec updated — the spec stays as the
   functional reference for behaviors viewer2 has yet to grow (scan UI,
   annotations controls, photo-cam frusta, videos).
+- [x] 52. **Transforms in `get_tree`/`list_objects` JSON.** *Shipped
+  2026-10-18.* TreeNode and ObjectSummary now carry a `transform` (TRS,
+  metres, Y-up) whenever a node's transform is non-identity — omitted
+  otherwise so default trees stay compact. Makes placement visible from
+  the tree without a `get_node` round-trip per node (motivated by moving
+  the 395b house within its project file). Unit test
+  `tree_transform_only_when_non_identity`.

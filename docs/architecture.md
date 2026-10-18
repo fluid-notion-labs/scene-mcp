@@ -114,7 +114,9 @@ rejects scale on parametric primitives, rolling the node back), `rename`,
 `set_transform` (rejects scale on parametric nodes), `set_part_info`,
 `reparent` (cycle-checked — the target may
 not be inside the moved subtree, covering self-reparent), `remove_subtree`,
-`get_tree` (recursive `TreeNode` summaries), and `bill_of_materials`
+`get_tree` (recursive `TreeNode` summaries; each carries a `transform`
+(TRS, metres, Y-up) when non-identity — omitted otherwise so default
+trees stay compact), and `bill_of_materials`
 (aggregates `PartInfo` over a subtree by `part_id`, summing quantities,
 deterministic sort; `BomEntry.material` surfaces the rendered material
 (e.g. "timber MGP10 (H2F)") when the nodes carrying that part_id that have
