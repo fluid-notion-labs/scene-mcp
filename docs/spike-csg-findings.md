@@ -32,13 +32,13 @@ debug builds. The winning workflow avoids most 3D booleans:
 
 ## Results
 
-| demo | tris | closed | time (debug) |
-|---|---|---|---|
-| rail-single-miter (45° end cut, extruded-triangle wedge) | 24 | yes | 30 ms |
-| rail-pocket-jaw (45° entry ∪ cup cylinder → concave jaw) | 224 | yes | 59 s |
-| bed-corner-pocket (2D: rect − arc cutter, extruded) | 76 | yes | 1.1 s |
-| bed-side-pocket (2D: rect − circle, extruded) | 72 | yes | 0.8 s |
-| bed-all-pockets (2D: 4 corners + 2 sides, one extrusion) | 316 | yes* | 4.3 s |
+| demo | tris | closed | time (debug) | time (release) |
+|---|---|---|---|---|
+| rail-single-miter (45° end cut, extruded-triangle wedge) | 24 | yes | 30 ms | **2.8 ms** |
+| rail-pocket-jaw (45° entry ∪ cup cylinder → concave jaw) | 224 | yes | 59 s | **8.6 s** |
+| bed-corner-pocket (2D: rect − arc cutter, extruded) | 76 | yes | 1.1 s | **122 ms** |
+| bed-side-pocket (2D: rect − circle, extruded) | 72 | yes | 0.8 s | **107 ms** |
+| bed-all-pockets (2D: 4 corners + 2 sides, one extrusion) | 316 | yes* | 4.3 s | **570 ms** |
 
 \* `is_closed_manifold()` reported false on the 2D-extruded beds, but bit-exact
 edge analysis of the exported STLs shows **zero** non-manifold edges (every
