@@ -17,3 +17,4 @@ work/
 .pi/
 # machine-local cargo config (r600 profile env, see docs/bevy-viewer.md)
 .cargo/
+work-backup/
