@@ -22,6 +22,16 @@ SCENE_API_ADDR=127.0.0.1:8788 cargo run -p scene-api
 # viewer at http://127.0.0.1:8788/viewer/
 ```
 
+Bind to `0.0.0.0` for external/LAN access (tablet, other machines) — the
+viewer is then reachable at `http://nick-MacPro5-1.local:8788/viewer/`:
+
+```
+SCENE_API_ADDR=0.0.0.0:8788 cargo run -p scene-api
+```
+
+Current running instance binds `0.0.0.0:8788` (restarted via `setsid`, log
+at `/tmp/scene-api.log`).
+
 Never push scenes to 8787 from this repo — that's the sibling's live
 scene. In-memory scenes are lost when a scene-api process dies, and a
 wrong push overwrites whatever the other session had in the viewer.
