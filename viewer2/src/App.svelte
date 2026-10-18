@@ -11,6 +11,8 @@
   // this opens the camera app directly; it needs no secure context (unlike
   // getUserMedia), so plain http://host:8789 over LAN works. On desktop it
   // is a normal image file chooser.
+  let captureInput; // bind:this to the hidden input below
+
   async function onCapture(e) {
     const files = e.currentTarget.files;
     e.currentTarget.value = ''; // allow re-shooting the same file
