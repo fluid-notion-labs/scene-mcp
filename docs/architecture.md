@@ -349,17 +349,19 @@ unchanged.
   viewer; the walls mode uses them to pick/snap the plane per side
   instead of trusting the densest cluster. Seeds render as cyan markers
   through the annotations channel and survive scan replacements.
-- Static: `/viewer/` and `/fixtures/` served from the repo directories
-  (relative paths with a source-tree fallback, so `cargo run` works from
-  anywhere); `/` redirects to `/viewer/`. The viewer is therefore normally
-  served by scene-api itself (same origin, no CORS needed); any other
-  static server over the repo root also works.
 - Static: `/viewer2/` serves the Svelte 5 SPA (`viewer2/dist`, built with
-  `npm run build` in `viewer2/`). The phone/desktop client: entity tree,
-  SSE live sync, 📷 capture (file input `capture=environment` — no secure
-  context needed) → `/api/photos`, photo strip with delete, console/error
-  relay to `/api/log` (`get_viewer_logs` sees viewer2), and a PWA
-  manifest + icons for Add-to-Home-Screen over plain http LAN.
+  `npm run build` in `viewer2/`); `/` redirects there. The browser viewer
+  (desktop + phone): live scene, entity tree, SSE sync, 📷 capture (file
+  input `capture=environment` — no secure context needed) → `/api/photos`,
+  photo strip with delete, console/error relay to `/api/log`
+  (`get_viewer_logs` sees viewer2), and a PWA manifest + icons for
+  Add-to-Home-Screen over plain http LAN. The old no-build `viewer/` was
+  retired 2026-10-18 — recoverable in git history if a behavioral
+  reference is needed.
+- Static: `/fixtures/` served from the repo directory (relative paths with
+  a source-tree fallback, so `cargo run` works from anywhere); scene-api
+  normally serves the viewer itself (same origin, no CORS needed), and any
+  other static server over the repo root also works.
 
 CORS headers (`*`) on all responses so a viewer served from a different
 origin/port still works. No auth — same caveat as the MCP filesystem

@@ -951,7 +951,7 @@ async fn set_tombstone(
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { Redirect::temporary("/viewer/") }))
+        .route("/", get(|| async { Redirect::temporary("/viewer2/") }))
         .route("/health", get(health))
         .route("/favicon.ico", get(favicon))
         .route("/api/tree", get(tree))
@@ -1021,7 +1021,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/photos", options(cors_ok))
         .route("/api/videos", options(cors_ok))
         .route("/api/scene", options(cors_ok))
-        .nest_service("/viewer", static_dir("viewer"))
+
         .nest_service("/viewer2", static_dir("viewer2/dist"))
         .nest_service("/fixtures", static_dir("fixtures"))
         .nest_service("/work", static_dir("work"))

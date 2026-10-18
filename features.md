@@ -535,3 +535,9 @@ Classify wall voxels by air
   Add-to-Home-Screen. Acceptance: over LAN on Android, capture uploads a
   photo the agent reads via `get_viewer_photos`; `get_viewer_logs` shows
   viewer2 console entries; the page installs with an icon.
+- [x] 51. **Retire the old `viewer/`; viewer2 is the viewer.** *Shipped
+  2026-10-18.* Deleted `viewer/` (recoverable in git history); scene-api
+  `/` now redirects to `/viewer2/` and the `/viewer` static nest is gone.
+  README/architecture/viewer-ui-spec updated — the spec stays as the
+  functional reference for behaviors viewer2 has yet to grow (scan UI,
+  annotations controls, photo-cam frusta, videos).
