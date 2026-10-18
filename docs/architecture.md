@@ -152,8 +152,8 @@ preceding vertex so each arc stays between its own endpoints), built as 2D
 regions, holes subtracted with a 2D boolean, then a single
 `curve::try_extrude` (the fast path validated in the CSG spike). The
 profile round-trips through extras and stays editable. Used for the pool
-table bed: corner-pocket mouths are R300 concave arcs and the centre panel
-ends dip in R150 arcs (replacing the 45° chamfer wedges).
+table bed: corner-pocket mouths and the centre panel ends dip in R100
+arcs (130 mm chord, ~24 mm deep) (replacing the 45° chamfer wedges).
 
 Every primitive also gets an explicit PBR material (`metallicFactor 0.0`,
 `roughnessFactor 0.9`): base color from the part's material family

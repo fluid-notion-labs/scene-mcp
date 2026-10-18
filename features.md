@@ -451,8 +451,8 @@ Classify wall voxels by air
   viewer, exports to GLB and round-trips. Done: work/curves-test.glb
   (side-pocket notch + circular hole + arc corner mouth, reopen shows
   kind=extrude) AND the real pool table bed re-authored with curved
-  pocket mouths: 4 corner pieces with R300 concave mouth arcs + centre
-  panel with R150 dipped ends, felt mirrored, verified in the GLB.
+  pocket mouths: 4 corner pieces with R100 concave mouth arcs + centre
+  panel with R100 dipped ends (130 mm chord, ~24 mm deep), felt mirrored, verified in the GLB.
   Bulge direction: DXF CCW = positive bulges right of travel; reversing
   a bulge chain shifts each bulge to the preceding vertex.
   ◀ HERE
