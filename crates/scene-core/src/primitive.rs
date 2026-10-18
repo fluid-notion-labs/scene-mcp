@@ -21,12 +21,36 @@ pub enum Primitive {
     /// (+sx/2, -sz/2) to (-sx/2, +sz/2) — extruded along Y (thickness sy),
     /// centred on origin. See [`MeshData::wedge_mesh`].
     Wedge { size: [f32; 3] },
+    /// Sketch → extrude: a 2D profile of line + arc segments in the XZ
+    /// plane (plan view), extruded along Y and centred on origin.
+    /// Contours are DXF-style bulge vertices `[x, z, bulge]` where bulge =
+    /// tan(θ/4) for the arc leaving the vertex (0 = straight line).
+    /// Hole contours are subtracted from the outline. Meshed via csgrs
+    /// (exact 2D booleans + extrusion); see [`MeshData::extrude_mesh`].
+    Extrude { profile: SketchProfile },
     /// Opaque imported geometry (e.g. from a Blender GLB). Not editable in
     /// v0, but preserved verbatim on round trips.
     Imported { mesh: MeshData },
 }
 
 pub const DEFAULT_CYLINDER_SEGMENTS: u32 = 32;
+
+/// A 2D sketch profile: one outer contour plus optional hole contours, all
+/// as bulge vertices `[x, z, bulge]` in metres (plan view, +X right, +Z up
+/// in plan). Contours must be closed implicitly (the last vertex connects
+/// back to the first) and non-self-intersecting. Arcs: bulge = tan(θ/4)
+/// where θ is the arc's included angle — positive bulges to the left of
+/// travel, negative to the right, 0 for a straight segment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SketchProfile {
+    /// Outer contour, counter-clockwise in plan view.
+    pub outline: Vec<[f32; 3]>,
+    /// Hole contours (same format), subtracted from the outline.
+    #[serde(default)]
+    pub holes: Vec<Vec<[f32; 3]>>,
+    /// Extrusion height along +Y (metres), centred on origin.
+    pub height: f32,
+}
 
 impl Primitive {
     /// Mesh for the primitive at local scale 1 (dimensions are baked in,
@@ -42,6 +66,9 @@ impl Primitive {
                 MeshData::corrugated_sheet_mesh(*width, *length, *thickness)
             }
             Primitive::Wedge { size } => MeshData::wedge_mesh(size),
+            Primitive::Extrude { profile } => {
+                MeshData::extrude_mesh(profile).unwrap_or_default()
+            }
             Primitive::Imported { mesh } => mesh.clone(),
         }
     }
@@ -56,6 +83,7 @@ impl Primitive {
                 | Primitive::Plane { .. }
                 | Primitive::CorrugatedSheet { .. }
                 | Primitive::Wedge { .. }
+                | Primitive::Extrude { .. }
         )
     }
 
@@ -81,6 +109,7 @@ impl Primitive {
             Primitive::Plane { .. } => "plane",
             Primitive::CorrugatedSheet { .. } => "corrugated-sheet",
             Primitive::Wedge { .. } => "wedge",
+            Primitive::Extrude { .. } => "extrude",
             Primitive::Imported { .. } => "imported",
         }
     }

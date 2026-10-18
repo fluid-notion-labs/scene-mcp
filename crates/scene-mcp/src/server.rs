@@ -19,10 +19,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{logs, photos, prep, push};
+use scene_core::mesh::MeshData;
+use scene_core::primitive::SketchProfile;
 use scene_core::{
-    BomEntry, FeatureRole, PartInfo, Primitive, Scene, SceneError, SpatialFeature, Transform,
-    TreeNode,
+    BomEntry, FeatureRole, PartInfo, Primitive, Scene, SceneError,
+    SpatialFeature, Transform, TreeNode,
 };
+
+/// 2D sketch profile for kind="extrude": line + arc contours in the XZ
+/// plane (plan view, metres), extruded along Y.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExtrudeProfileParams {
+    /// Outer contour vertices `[x, z, bulge]` (plan view, +X right, +Z up in
+    /// plan). bulge = tan(θ/4) for the arc LEAVING the vertex; 0 = straight.
+    pub outline: Vec<[f32; 3]>,
+    /// Hole contours (same format), subtracted from the outline.
+    #[serde(default)]
+    pub holes: Vec<Vec<[f32; 3]>>,
+    /// Extrusion height along +Y (metres), centred on origin.
+    pub height: f32,
+}
 
 /// Params types — serde Deserialize + JsonSchema, so rmcp generates the
 /// input schemas for us.
@@ -82,11 +98,15 @@ pub struct AddPrimitiveParams {
     pub kind: String,
     pub name: String,
     /// Box: full [x, y, z] extents in metres. Cylinder: [radius, height].
-    /// Plane: [width, depth]. Ignored fields are OK.
+    /// Plane: [width, depth]. Ignored fields are OK. Not used by extrude
+    /// (pass `profile` instead).
+    #[serde(default)]
     pub dimensions: Vec<f32>,
     pub parent: Option<u32>,
     /// Optional position [x, y, z] in metres (Y-up).
     pub position: Option<Vec<f32>>,
+    /// For kind="extrude": the 2D sketch profile.
+    pub profile: Option<ExtrudeProfileParams>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -626,7 +646,7 @@ impl SceneServer {
         Ok(CallToolResult::success(vec![ContentBlock::text(format!("Created group '{}' id={}", p.name, id))]))
     }
 
-    #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]; corrugated-sheet: [width,length,thickness]; wedge: [sx,sy,sz] right-triangle prism — cross-section in XZ, right angle at (-sx/2,-sz/2), legs +X/+Z, hypotenuse (+sx/2,-sz/2)-(-sx/2,+sz/2), extruded along Y. Metres, Y-up.")]
+    #[tool(description = "Add a parametric primitive. kind=box: dimensions=[sx,sy,sz]; cylinder: [radius,height]; plane: [width,depth]; corrugated-sheet: [width,length,thickness]; wedge: [sx,sy,sz] right-triangle prism — cross-section in XZ, right angle at (-sx/2,-sz/2), legs +X/+Z, hypotenuse (+sx/2,-sz/2)-(-sx/2,+sz/2), extruded along Y. kind=extrude: profile={outline:[[x,z,bulge],...], holes:[[...]], height:h} — 2D sketch of line+arc segments (bulge=tan(θ/4), 0=straight, stored at the vertex the arc leaves) in the XZ plan view, extruded along Y, centred; holes subtract from the outline. Metres, Y-up.")]
     fn add_primitive(
         &self,
         Parameters(p): Parameters<AddPrimitiveParams>,
@@ -650,6 +670,23 @@ impl SceneServer {
             "wedge" => {
                 let d = dim3(&p.dimensions, "wedge needs [sx, sy, sz]")?;
                 Primitive::Wedge { size: [d[0], d[1], d[2]] }
+            }
+            "extrude" => {
+                let prof = p.profile.as_ref().ok_or_else(|| {
+                    err(SceneError::UnknownKind(
+                        "extrude needs a `profile` {outline, holes, height}".into(),
+                    ))
+                })?;
+                let sketch = SketchProfile {
+                    outline: prof.outline.clone(),
+                    holes: prof.holes.clone(),
+                    height: prof.height,
+                };
+                // Validate up front so agents get an immediate, readable
+                // error instead of an empty mesh.
+                MeshData::extrude_mesh(&sketch)
+                    .map_err(|e| err(SceneError::UnknownKind(format!("extrude profile invalid: {e}"))))?;
+                Primitive::Extrude { profile: sketch }
             }
             other => return Err(err(SceneError::UnknownKind(other.into()))),
         };

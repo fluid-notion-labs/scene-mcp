@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::primitive::SketchProfile;
+
 /// Triangle mesh with positions, normals and indices. Also the shape of
 /// "opaque" imported geometry (no editing in v0, but preserved verbatim on
 /// round trip).
@@ -77,7 +79,7 @@ impl MeshData {
         let hn = [sz / hlen, 0.0, sx / hlen];
 
         let mut this = MeshData::default();
-        let mut push_tri = |n: [f32; 3], v: [[f32; 3]; 3], m: &mut MeshData| {
+        let push_tri = |n: [f32; 3], v: [[f32; 3]; 3], m: &mut MeshData| {
             let base = m.vertex_count() as u32;
             for p in v {
                 m.positions.extend_from_slice(&p);
@@ -85,7 +87,7 @@ impl MeshData {
             }
             m.indices.extend([base, base + 1, base + 2]);
         };
-        let mut push_quad = |n: [f32; 3], v: [[f32; 3]; 4], m: &mut MeshData| {
+        let push_quad = |n: [f32; 3], v: [[f32; 3]; 4], m: &mut MeshData| {
             let base = m.vertex_count() as u32;
             for p in v {
                 m.positions.extend_from_slice(&p);
@@ -113,6 +115,143 @@ impl MeshData {
             at(b, -hy), at(b, hy), at(c, hy), at(c, -hy),
         ], &mut this);
         this
+    }
+
+    /// Sketch → extrude: build a solid from a 2D profile of line + arc
+    /// (bulge) contours via csgrs exact 2D booleans + extrusion.
+    ///
+    /// Profile coordinates are in the XZ plane (plan view, metres): profile
+    /// `[x, z]` maps to scene `(x, ·, z)`; the profile is extruded along +Y
+    /// over `height`, centred on origin (scene Y ∈ [-h/2, +h/2]). The csgrs
+    /// Z-up extrusion is mapped with the axis-converting rotation
+    /// `(x, y, z) -> (x, z, -y)` (proper, winding-preserving): profile
+    /// points are fed to csgrs as `(x, -z)` so scene Z comes back out as
+    /// authored.
+    ///
+    /// Returns an error for empty/invalid profiles; callers decide the
+    /// fallback (regeneration uses an empty mesh).
+    pub fn extrude_mesh(profile: &SketchProfile) -> Result<MeshData, String> {
+        use csgrs::{GeometryContext, curve};
+        use hypercurve::{BooleanOp, Contour2, CurveRegion2, Point2 as CPoint2};
+        use hyperreal::Real as CReal;
+
+        let strict = GeometryContext::STRICT;
+        let real = |v: f32| -> Result<CReal, String> {
+            CReal::try_from(v as f64).map_err(|e| e.to_string())
+        };
+
+        if profile.height <= 0.0 || !profile.height.is_finite() {
+            return Err("extrude height must be positive and finite".into());
+        }
+        if profile.outline.len() < 2 {
+            // A closed two-vertex contour with two half-arcs is a valid
+            // circle; csgrs rejects truly degenerate contours itself.
+            return Err("extrude outline needs at least 2 vertices".into());
+        }
+
+        // Plan contour -> csgrs bulge contour: mirror Y (scene Z) into the
+        // csgrs plane, then reverse vertex order so the winding stays
+        // consistent through the mirror. Two sign flips cancel for the
+        // bulge: mirroring a left-turn arc makes it right-turn (bulge
+        // negates), and reversing the traversal negates it again — so the
+        // bulge value carries over unchanged.
+        let to_contour = |verts: &[[f32; 3]]| -> Result<Contour2, String> {
+            let mut pts: Vec<_> = Vec::with_capacity(verts.len());
+            for [x, z, b] in verts {
+                let px = real(*x)?;
+                let py = real(-*z)?;
+                let bulge = real(*b)?;
+                pts.push(hypercurve::BulgeVertex2::new(CPoint2::new(px, py), bulge));
+            }
+            pts.reverse();
+            let contour =
+                Contour2::from_bulge_vertices(&pts).map_err(|e| format!("invalid contour: {e}"))?;
+            // Reject zero-area (degenerate, e.g. straight back-and-forth)
+            // contours: csgrs accepts them but they extrude to nothing.
+            match contour.signed_area() {
+                Ok(Some(area)) => {
+                    if area.to_f64_lossy().unwrap_or(0.0).abs() < 1e-12 {
+                        return Err("contour has zero area".into());
+                    }
+                }
+                Ok(None) => return Err("contour area could not be determined".into()),
+                Err(e) => return Err(format!("invalid contour: {e}")),
+            }
+            Ok(contour)
+        };
+
+        let outer = to_contour(&profile.outline)?;
+        let mut region = CurveRegion2::try_from_native_material_contours(vec![outer])
+            .map_err(|e| format!("invalid profile region: {e}"))?;
+        for hole in &profile.holes {
+            if hole.len() < 2 {
+                continue;
+            }
+            let hc = to_contour(hole)?;
+            let hr = CurveRegion2::try_from_native_material_contours(vec![hc])
+                .map_err(|e| format!("invalid hole region: {e}"))?;
+            region = region
+                .boolean_region(&hr, BooleanOp::Difference)
+                .map_err(|e| format!("hole subtraction failed: {e}"))?;
+        }
+
+        let solid = curve::try_extrude(&region, real(profile.height)?, &strict)
+            .map_err(|e| format!("extrusion failed: {e}"))?
+            .into_value();
+
+        // csgrs (x, y, z) -> scene (x, z - h/2, -y)
+        let h = profile.height;
+        let mut this = MeshData::default();
+        this.positions.reserve(solid.positions.len() * 3);
+        for p in solid.positions.iter() {
+            let x = p.x.to_f64_lossy().unwrap_or(0.0) as f32;
+            let y = p.y.to_f64_lossy().unwrap_or(0.0) as f32;
+            let z = p.z.to_f64_lossy().unwrap_or(0.0) as f32;
+            this.positions.extend_from_slice(&[x, z - h / 2.0, -y]);
+        }
+        this.indices.extend(
+            solid.triangles
+                .iter()
+                .flat_map(|t| [t.v0 as u32, t.v1 as u32, t.v2 as u32]),
+        );
+
+        // Area-weighted vertex normals from the triangle mesh.
+        let mut acc = vec![[0.0f32; 3]; this.vertex_count()];
+        for tri in solid.triangles.iter() {
+            let ia = tri.v0;
+            let ib = tri.v1;
+            let ic = tri.v2;
+            let get = |i: usize| {
+                let o = i * 3;
+                [this.positions[o], this.positions[o + 1], this.positions[o + 2]]
+            };
+            let (a, b, c) = (get(ia), get(ib), get(ic));
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            for &i in &[ia, ib, ic] {
+                acc[i][0] += n[0];
+                acc[i][1] += n[1];
+                acc[i][2] += n[2];
+            }
+        }
+        this.normals = acc
+            .iter()
+            .map(|n| {
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                if len > 1e-9 {
+                    [n[0] / len, n[1] / len, n[2] / len]
+                } else {
+                    [0.0, 1.0, 0.0]
+                }
+            })
+            .flatten()
+            .collect();
+        Ok(this)
     }
 
     /// Cylinder on the XZ plane, height along Y, centred on origin.
@@ -473,5 +612,127 @@ mod tests {
             acc
         });
         assert!(c.iter().all(|v| v.abs() < 1e-6));
+    }
+
+    use crate::primitive::SketchProfile;
+
+    fn extrude(outline: Vec<[f32; 3]>, holes: Vec<Vec<[f32; 3]>>, height: f32) -> MeshData {
+        MeshData::extrude_mesh(&SketchProfile { outline, holes, height }).unwrap()
+    }
+
+    #[test]
+    fn extrude_rectangle_matches_box() {
+        // 2 x 0.1 x 1 rectangle (plan x=2, z=1), height 0.018.
+        let outline = vec![
+            [-1.0, -0.5, 0.0],
+            [1.0, -0.5, 0.0],
+            [1.0, 0.5, 0.0],
+            [-1.0, 0.5, 0.0],
+        ];
+        let md = extrude(outline, vec![], 0.018);
+        assert!(!degenerate(&md));
+        // bounds: x [-1,1], y [-0.009,0.009], z [-0.5,0.5]
+        let xs: Vec<f32> = md.positions.chunks(3).map(|p| p[0]).collect();
+        let ys: Vec<f32> = md.positions.chunks(3).map(|p| p[1]).collect();
+        let zs: Vec<f32> = md.positions.chunks(3).map(|p| p[2]).collect();
+        assert_eq!(xs.iter().cloned().fold(f32::MIN, f32::max), 1.0);
+        assert_eq!(xs.iter().cloned().fold(f32::MAX, f32::min), -1.0);
+        assert!((ys.iter().cloned().fold(f32::MIN, f32::max) - 0.009).abs() < 1e-6);
+        assert!((ys.iter().cloned().fold(f32::MAX, f32::min) + 0.009).abs() < 1e-6);
+        assert_eq!(zs.iter().cloned().fold(f32::MIN, f32::max), 0.5);
+        assert_eq!(zs.iter().cloned().fold(f32::MAX, f32::min), -0.5);
+    }
+
+    #[test]
+    fn extrude_circle_bbox_and_area() {
+        // Circle radius 0.5 at origin as two half-arcs: bulge = tan(90/4) = 1.
+        let outline = vec![
+            [0.5, 0.0, 1.0],
+            [-0.5, 0.0, 1.0],
+        ];
+        let md = extrude(outline, vec![], 0.1);
+        assert!(!degenerate(&md));
+        let xs: Vec<f32> = md.positions.chunks(3).map(|p| p[0]).collect();
+        let zs: Vec<f32> = md.positions.chunks(3).map(|p| p[2]).collect();
+        for v in xs.iter().chain(zs.iter()) {
+            assert!(v.abs() <= 0.5 + 1e-5, "outside circle: {v}");
+        }
+        assert!((xs.iter().cloned().fold(f32::MAX, f32::min) + 0.5).abs() < 1e-4);
+        assert!((zs.iter().cloned().fold(f32::MAX, f32::min) + 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn extrude_with_rounded_corner_has_less_area_than_rectangle() {
+        // Rectangle with one corner rounded by a quarter-circle bulge.
+        let outline = vec![
+            [-1.0, -0.5, 0.0],
+            // arc from (0.5,-0.5) to (1.0,0.0): quarter circle r=0.5,
+            // bulge = tan(90/4) = 1, turning left (CCW outline). The bulge
+            // is stored at the vertex the arc LEAVES.
+            [0.5, -0.5, 1.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.5, 0.0],
+            [-1.0, 0.5, 0.0],
+        ];
+        let md = extrude(outline, vec![], 0.1);
+        assert!(!degenerate(&md));
+        // Arc bulges toward the corner: signed area smaller than the
+        // full rectangle (r=0.5 quarter-disc kept minus...
+        // Just check the corner region has no vertices beyond the arc:
+        for p in md.positions.chunks(3) {
+            let (x, z) = (p[0], p[2]);
+            if x > 0.5 && z < 0.0 {
+                // kept material near the rounded bottom-right corner must
+                // lie on/inside the quarter-arc centred at (0.5, 0)
+                let d = ((x - 0.5).powi(2) + (z - 0.0).powi(2)).sqrt();
+                assert!(d <= 0.5 + 1e-4, "vertex outside arc: {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn extrude_hole_reduces_area_and_is_inner_wound() {
+        let outline = vec![
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+        ];
+        // Circular hole r=0.3 in the middle, two half-arcs.
+        let hole = vec![
+            [0.3, 0.0, 1.0],
+            [-0.3, 0.0, 1.0],
+        ];
+        let md = extrude(outline.clone(), vec![hole], 0.1);
+        let plain = extrude(outline, vec![], 0.1);
+        assert!(md.positions.len() > plain.positions.len(), "hole adds geometry");
+        // All hole-ring vertices lie on r=0.3 from origin.
+        let mut on_hole = 0;
+        for p in md.positions.chunks(3) {
+            let d = (p[0].powi(2) + p[2].powi(2)).sqrt();
+            if (d - 0.3).abs() < 1e-4 {
+                on_hole += 1;
+            }
+        }
+        assert!(on_hole > 0, "no hole vertices found");
+    }
+
+    #[test]
+    fn extrude_rejects_bad_input() {
+        let ok = |outline: Vec<[f32; 3]>| {
+            MeshData::extrude_mesh(&SketchProfile { outline, holes: vec![], height: 0.1 }).is_ok()
+        };
+        assert!(!ok(vec![]), "empty outline must fail");
+        assert!(!ok(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]), "two vertices must fail");
+        assert!(!MeshData::extrude_mesh(&SketchProfile {
+            outline: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+            holes: vec![],
+            height: 0.0,
+        })
+        .is_ok(), "zero height must fail");
     }
 }

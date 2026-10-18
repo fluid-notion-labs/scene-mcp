@@ -440,3 +440,16 @@ Classify wall voxels by air
   as a solid triangular prism in the viewer and exports correctly in the
   GLB; used to replace the stepped triangular leg plates on
   work/pool-table-7ft-v2.glb.
+- [x] 44. **Sketch → extrude primitive (curved profiles).** Add
+  `add_primitive` kind `extrude`: a 2D profile of line + arc segments
+  (DXF-style bulge vertices: `[x, y, bulge]`, bulge = tan(θ/4), 0 =
+  straight) in the XZ plane, extruded along Y, optional hole contours;
+  meshed via the csgrs 2D boolean + extrude path validated in the CSG
+  spike (docs/spike-csg-findings.md). Profile round-trips through glTF
+  extras so it stays editable. Acceptance: bed pieces with curved
+  pocket mouths and a side-pocket notch authored via MCP, solid in the
+  viewer, exports to GLB and round-trips. Done: work/curves-test.glb
+  (side-pocket semicircular notch + circular hole + quarter-arc corner
+  mouth, reopen shows kind=extrude). Bulge sign note: two sign flips
+  cancel across the Y mirror + path reversal.
+  ◀ HERE

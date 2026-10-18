@@ -138,7 +138,17 @@ Node `extras` carry:
 |-------------|------------------------------------------------------------|
 | `scene_id`  | stable node id (restored id, else current arena id)        |
 | `part`      | full `PartInfo` (serde JSON)                               |
-| `primitive` | parametric dimensions, e.g. `{kind:"box",size:[...]}`       |
+| `primitive` | parametric dimensions, e.g. `{kind:"box",size:[...]}` or `{kind:"extrude",profile:{outline,holes,height}}` |
+
+Primitive kinds: `box`, `cylinder`, `plane`, `corrugated-sheet`, `wedge`,
+and `extrude` — a sketch of line + arc segments (DXF-style bulge vertices
+`[x, z, bulge]`, bulge = tan(θ/4), stored at the vertex the arc leaves, 0 =
+straight) in the XZ plan view, extruded along Y and centred, with optional
+hole contours subtracted. Meshed via csgrs: contours are converted (Y
+mirrored, path reversed — the two sign flips cancel, so the bulge value
+passes through unchanged), built as 2D regions, holes subtracted with a 2D
+boolean, then a single `curve::try_extrude` (the fast path validated in the
+CSG spike). The profile round-trips through extras and stays editable.
 
 Every primitive also gets an explicit PBR material (`metallicFactor 0.0`,
 `roughnessFactor 0.9`): base color from the part's material family
@@ -191,7 +201,7 @@ from serde+`schemars` param types), plus the tree as a resource:
   `scene-core::wallgrid::label_walls`)
   and the `scene://tree` resource
 - **Authoring** — `create_group(name, parent?)`,
-  `add_primitive(kind, dimensions, name, parent?, position?)`,
+  `add_primitive(kind, dimensions?, name, parent?, position?, profile?)` (extrude takes `profile: {outline, holes, height}`),
   `set_transform(id, translation?/rotation?/scale?)`, `rename(id, name)`,
   `reparent(id, parent?)` (refuses cycles), `delete(id)`
 - **Parts** — `set_part_info(id, fields, material {kind, spec, treatment?}?)`

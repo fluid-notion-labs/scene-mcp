@@ -6,6 +6,9 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+csgrs = { path = "../../vendor/csgrs-src", default-features = false, features = ["curve"] }
+hypercurve = { path = "../../vendor/csgrs-src/crates/hypercurve" }
+hyperreal = { path = "../../vendor/csgrs-src/crates/hyperreal", default-features = false, features = ["cached-f64-approx"] }
 glam.workspace = true
 rayon.workspace = true
 serde.workspace = true
