@@ -523,3 +523,15 @@ Classify wall voxels by air
   **Open decision:** extras/part-info capture — prefer extending loadfu
   upstream (one NodeData field) over a side-channel extras pass in
   scene-gltf.
+- [x] 50. **viewer2 as the phone client — photos, log relay, PWA.** *Queued
+  2026-10-17; shipped 2026-10-18.* viewer2 gains the mobile-client features the old web viewer
+  has, so one Svelte app serves desktop and phone: 📷 capture button
+  (file input `accept="image/*" capture="environment"` → POST /api/photos
+  `{name, data_url}` — no HTTPS needed, unlike getUserMedia), Photos
+  accordion (thumbnail grid from GET /api/photos + /api/photos/{id},
+  delete, count, refresh on SSE `photos` events), log relay (console +
+  window.onerror batched to POST /api/log `{entries}` every 500 ms so
+  `get_viewer_logs` covers viewer2), and a PWA manifest + icons for
+  Add-to-Home-Screen. Acceptance: over LAN on Android, capture uploads a
+  photo the agent reads via `get_viewer_photos`; `get_viewer_logs` shows
+  viewer2 console entries; the page installs with an icon.

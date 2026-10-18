@@ -50,6 +50,7 @@ function initApp() {
       error: null,
     },
     tree: null,
+    photos: [], // GET /api/photos metadata: {id, name, mime, bytes, ts_ms, camera}
     entities: null, // /api/entities tree: project → model → scan
     soloKey: null, // "show only this" entity key (transient)
     selection: null,
@@ -103,6 +104,47 @@ export async function fetchTree() {
 
 export function clearSelection() {
   app.selection = null;
+}
+
+// --- reference photos ------------------------------------------------------
+// Uploaded via the 📷 button (phone camera) or any image file. The agent
+// reads them back through get_viewer_photo.
+
+export async function fetchPhotos() {
+  try {
+    const res = await fetch(apiUrl('/photos'));
+    if (!res.ok) throw new Error(`photos ${res.status}`);
+    const j = await res.json();
+    app.photos = j.photos ?? [];
+  } catch (err) {
+    console.warn(`fetchPhotos failed: ${err.message}`);
+  }
+}
+
+export async function uploadPhoto(name, dataUrl) {
+  const res = await fetch(apiUrl('/photos'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, data_url: dataUrl }),
+  });
+  if (!res.ok) throw new Error(`photo upload failed: ${res.status}`);
+  await fetchPhotos();
+}
+
+export async function deletePhoto(id) {
+  const res = await fetch(apiUrl(`/photos/${id}`), { method: 'DELETE' });
+  if (!res.ok) throw new Error(`photo delete failed: ${res.status}`);
+  await fetchPhotos();
+}
+
+/** File → data URL for the photo upload path. */
+export function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 // --- entity visibility -----------------------------------------------------
@@ -235,6 +277,8 @@ export function connectEvents() {
       if (app.model.url === '/api/scene.glb') {
         reloadModel();
       }
+    } else if (ev.type === 'photos') {
+      fetchPhotos();
     }
   }
 
@@ -247,6 +291,7 @@ export function connectEvents() {
 
   es.addEventListener('changed', onMessage);
   es.addEventListener('photos', onMessage);
+  fetchPhotos();
   es.addEventListener('videos', onMessage);
   es.addEventListener('annotations', onMessage);
 

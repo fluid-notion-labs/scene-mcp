@@ -4,7 +4,25 @@
   import SceneTree from './lib/SceneTree.svelte';
   import InfoCard from './lib/InfoCard.svelte';
   import EntityTree from './lib/EntityTree.svelte';
-  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities } from './lib/store.svelte.js';
+  import PhotoStrip from './lib/PhotoStrip.svelte';
+  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl } from './lib/store.svelte.js';
+
+  // 📷 capture: a hidden file input with capture=environment. On Android
+  // this opens the camera app directly; it needs no secure context (unlike
+  // getUserMedia), so plain http://host:8789 over LAN works. On desktop it
+  // is a normal image file chooser.
+  async function onCapture(e) {
+    const files = e.currentTarget.files;
+    e.currentTarget.value = ''; // allow re-shooting the same file
+    for (const file of files ?? []) {
+      try {
+        const name = 'viewer2-' + (file.name || `photo-${Date.now()}.jpg`);
+        await uploadPhoto(name, await fileToDataUrl(file));
+      } catch (err) {
+        console.error(`photo upload failed: ${err.message}`);
+      }
+    }
+  }
 
   /** Depth-first first loadable model in the entity tree. */
   function firstModelUrl(node) {
@@ -18,6 +36,7 @@
 
   onMount(async () => {
     connectEvents();
+    fetchPhotos();
     await fetchEntities();
     if (app.settings.lastModel?.url) {
       loadModelUrl(app.settings.lastModel.url);
@@ -45,6 +64,18 @@
     <button class="toggle" class:on={app.settings.showFeatures} onclick={() => (app.settings.showFeatures = !app.settings.showFeatures)}>
       📋 features
     </button>
+    <button class="capture" onclick={() => captureInput.click()} title="shoot a photo for the agent">
+      📷 capture
+    </button>
+    <input
+      bind:this={captureInput}
+      type="file"
+      accept="image/*"
+      capture="environment"
+      multiple
+      hidden
+      onchange={onCapture}
+    />
     <span class="status" class:open={app.connection === 'open'} class:error={app.connection === 'error'}>
       {app.connection}
     </span>
@@ -95,6 +126,13 @@
         {:else}
           <SceneTree />
         {/if}
+      </div>
+    </details>
+
+    <details open>
+      <summary>Photos ({app.photos.length})</summary>
+      <div class="section">
+        <PhotoStrip />
       </div>
     </details>
 
@@ -229,6 +267,11 @@
     color: #888;
   }
   button.toggle.on {
+    background: #2a3a4a;
+    border-color: #4a6a8a;
+    color: #e0f0ff;
+  }
+  button.capture {
     background: #2a3a4a;
     border-color: #4a6a8a;
     color: #e0f0ff;

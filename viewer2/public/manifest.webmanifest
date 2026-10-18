@@ -1,0 +1,16 @@
+{
+  "name": "scene viewer2",
+  "short_name": "viewer2",
+  "description": "Live 3D scene viewer for scene-mcp — photos, projects, scans.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#111316",
+  "theme_color": "#1f2328",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "./icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
