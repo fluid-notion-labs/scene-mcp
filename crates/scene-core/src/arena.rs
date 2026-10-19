@@ -129,6 +129,14 @@ impl NodeArena {
         self.get(ROOT).expect("root always exists")
     }
 
+    /// First node whose stable id (`extras.scene_id`) matches.
+    pub fn find_by_scene_id(&self, scene_id: NodeId) -> Option<NodeId> {
+        self.nodes
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|n| n.scene_id == Some(scene_id)))
+            .map(|i| i as NodeId)
+    }
+
     /// Depth-first walk of ids below (and including) `start`.
     pub fn subtree_ids(&self, start: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();

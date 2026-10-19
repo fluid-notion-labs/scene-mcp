@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use scene_core::PartInfo;
 
-use crate::state::{App, OutlinerNode};
+use crate::state::{find_outliner_by_scene_id, App, OutlinerNode};
 
 /// Stable `scene_id` from the GLB node `extras` (typed component).
 #[derive(Component, Clone, Debug)]
@@ -98,6 +98,15 @@ pub fn await_scene(
     }
     app.outliner = nodes;
 
+    // Re-select what was selected before a server-triggered reload.
+    if app.selected.is_none() {
+        if let Some(rid) = app.restore_scene_id.take() {
+            if let Some(entity) = find_outliner_by_scene_id(&app.outliner, &rid) {
+                app.selected = Some(entity);
+            }
+        }
+    }
+
     // M-B1: parse extras into typed ECS components.
     for child in kids.iter() {
         attach_extras_components(child, &children, &extras, &mut commands);
@@ -156,8 +165,14 @@ fn attach_extras_components(
     if let Ok(e) = extras.get(entity) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&e.value) {
             if let Some(obj) = val.as_object() {
-                if let Some(sid) = obj.get("scene_id").and_then(|v| v.as_str()) {
-                    commands.entity(entity).insert(SceneNodeId(sid.to_string()));
+                // scene_id exports as a number; accept strings too.
+                let sid = obj.get("scene_id").and_then(|v| match v {
+                    serde_json::Value::String(s) => Some(s.clone()),
+                    serde_json::Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
+                if let Some(sid) = sid {
+                    commands.entity(entity).insert(SceneNodeId(sid));
                 }
                 if let Some(part_val) = obj.get("part") {
                     if let Ok(part) = serde_json::from_value::<PartInfo>(part_val.clone()) {

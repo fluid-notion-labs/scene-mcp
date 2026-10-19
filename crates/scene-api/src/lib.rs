@@ -961,6 +961,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/bom", get(bom))
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
+        .route("/api/transform", post(post_transform))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
         .route(
@@ -1105,6 +1106,107 @@ async fn put_scene(State(state): State<AppState>, req: Request) -> Response {
     let _ = state.version.send(version);
     tracing::debug!(version, bytes = body.len(), source, "scene replaced");
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Request body for `POST /api/transform`: a transform edit from a
+/// viewer, addressed by the project file (url) and the target node's
+/// stable `extras.scene_id`.
+#[derive(Deserialize)]
+struct TransformReq {
+    /// Project url as listed by /api/projects (e.g. "/work/x.glb").
+    url: String,
+    /// Node identity from the GLB node `extras.scene_id`.
+    scene_id: u32,
+    /// New TRS for the node (metres, Y-up).
+    transform: scene_core::Transform,
+}
+
+/// Error from `apply_transform_to_file`. `not_found: true` means the
+/// scene_id doesn't exist in that file (HTTP 404); anything else is a
+/// file, parse or scale-guard failure (HTTP 400).
+#[derive(Debug)]
+struct TransformError {
+    not_found: bool,
+    source: anyhow::Error,
+}
+
+impl std::fmt::Display for TransformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.source)
+    }
+}
+
+/// Serialize one project-file transform edit: load/import → apply →
+/// export back to the same path. Sync and file-local so tests can call
+/// it directly; the handler serializes accesses via `PROJECT_WRITE`
+/// and bumps the version (SSE `changed`) on success.
+fn apply_transform_to_file(
+    path: &std::path::Path,
+    scene_id: u32,
+    transform: &scene_core::Transform,
+) -> Result<String, TransformError> {
+    let fail = |source: anyhow::Error| TransformError { not_found: false, source };
+    let io = |e: std::io::Error| fail(e.into());
+    let sc = |e: scene_core::SceneError| fail(e.into());
+    let bytes = std::fs::read(path).map_err(io)?;
+    let mut scene = scene_gltf::import_glb_bytes(&bytes).map_err(fail)?;
+    let id = scene
+        .find_by_scene_id(scene_id)
+        .ok_or_else(|| TransformError {
+            not_found: true,
+            source: anyhow::anyhow!(
+                "no node with scene_id {scene_id} in {}",
+                path.display()
+            ),
+        })?;
+    let name = scene
+        .get_node(id)
+        .map_err(sc)?
+        .name
+        .clone();
+    scene
+        .set_transform(id, transform.clone())
+        .map_err(sc)?;
+    let out = scene_gltf::export_glb_bytes(&scene).map_err(fail)?;
+    // Write to a temp file next to the target, then rename, so a crash
+    // mid-write can never leave a truncated GLB behind.
+    let tmp = path.with_extension("glb.tmp");
+    std::fs::write(&tmp, &out).map_err(io)?;
+    std::fs::rename(&tmp, path).map_err(io)?;
+    Ok(name)
+}
+
+/// Serialize all project-file writes (currently transform edits) so two
+/// rapid requests can't read-modify-write over each other.
+static PROJECT_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `POST /api/transform {url, scene_id, transform}` — apply a viewer
+/// edit to the on-disk project GLB, then bump the version so SSE
+/// `changed` makes every client (re)load the file.
+async fn post_transform(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<TransformReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") && !req.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", req.url));
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| {
+            apply_transform_to_file(&path, req.scene_id, &req.transform)
+        })
+    };
+    match result {
+        Ok(name) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            tracing::debug!(version, scene_id = req.scene_id, url = %req.url, "transform applied");
+            axum::Json(serde_json::json!({"ok": true, "node": name, "version": version})).into_response()
+        }
+        Err(e) if e.not_found => not_found(e),
+        Err(e) => bad_request(e),
+    }
 }
 
 /// Save a GLB body into `work/decimated/`. Used by the viewer's
@@ -2537,3 +2639,76 @@ async fn cors_ok() -> StatusCode {
     StatusCode::OK
 }
 
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+    use scene_core::Transform;
+
+    fn temp_glb() -> (tempfile::NamedTempFile, scene_core::Scene, u32) {
+        let mut scene = scene_core::Scene::new();
+        let house = scene
+            .add_group("house", None)
+            .expect("add group");
+        let out = scene_gltf::export_glb_bytes(&scene).expect("export");
+        let file = tempfile::NamedTempFile::with_suffix(".glb").expect("temp file");
+        std::fs::write(file.path(), &out).expect("write");
+        (file, scene, house)
+    }
+
+    #[test]
+    fn apply_transform_round_trips_through_file() {
+        let (file, _scene, _house) = temp_glb();
+        let t = Transform {
+            translation: glam::Vec3::new(1.0, 2.0, 3.0),
+            rotation: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            scale: glam::Vec3::ONE,
+        };
+        // scene_id 1 is the first exported node (house).
+        let name = apply_transform_to_file(file.path(), 1, &t).expect("apply");
+        assert_eq!(name, "house");
+        // Re-import and check the transform stuck (and extras survive).
+        let bytes = std::fs::read(file.path()).expect("read back");
+        let scene = scene_gltf::import_glb_bytes(&bytes).expect("re-import");
+        let id = scene.find_by_scene_id(1).expect("node found");
+        let node = scene.get_node(id).expect("get node");
+        assert_eq!(node.name, "house");
+        // Matrix decompose round trip loses a few ULPs; compare loosely.
+        let a = node.transform.matrix();
+        let b = t.matrix();
+        for i in 0..16 {
+            assert!((a.to_cols_array()[i] - b.to_cols_array()[i]).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn missing_scene_id_is_not_found() {
+        let (file, _scene, _house) = temp_glb();
+        let err = apply_transform_to_file(file.path(), 99, &Transform::IDENTITY)
+            .expect_err("should fail");
+        assert!(err.not_found, "expected not_found, got: {err}");
+    }
+
+    #[test]
+    fn scale_guard_rejects_parametric_scale() {
+        // A box is parametric: non-unit scale must be rejected (400-class).
+        let mut scene = scene_core::Scene::new();
+        scene
+            .add_primitive(
+                "box",
+                scene_core::Primitive::Box { size: [1.0, 1.0, 1.0] },
+                None,
+                None,
+            )
+            .expect("add box");
+        let out = scene_gltf::export_glb_bytes(&scene).expect("export");
+        let file = tempfile::NamedTempFile::with_suffix(".glb").expect("temp file");
+        std::fs::write(file.path(), &out).expect("write");
+        let t = Transform {
+            scale: glam::Vec3::new(2.0, 1.0, 1.0),
+            ..Transform::IDENTITY
+        };
+        let err = apply_transform_to_file(file.path(), 1, &t).expect_err("should fail");
+        assert!(!err.not_found, "guard failure is a bad request, not 404");
+    }
+}

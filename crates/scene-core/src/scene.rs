@@ -81,6 +81,13 @@ impl Scene {
         Ok(id)
     }
 
+    /// Find a node by its stable exported id (`extras.scene_id` in the
+    /// GLB). This is the identity external clients (viewers) address
+    /// nodes by across export/import round trips.
+    pub fn find_by_scene_id(&self, scene_id: NodeId) -> Option<NodeId> {
+        self.arena.find_by_scene_id(scene_id)
+    }
+
     pub fn get_node(&self, id: NodeId) -> Result<&Node, SceneError> {
         self.arena.get(id).ok_or(SceneError::NotFound(id))
     }
@@ -303,6 +310,18 @@ mod tests {
             )
             .unwrap();
         (scene, wall)
+    }
+
+    #[test]
+    fn find_by_scene_id_round_trip() {
+        // Fresh nodes have no stable id; after export+import the exported
+        // scene_id comes back and is findable.
+        let mut scene = Scene::new();
+        let wall = scene.add_group("Wall", None).unwrap();
+        assert!(scene.find_by_scene_id(wall).is_none());
+        scene.arena.get_mut(wall).unwrap().scene_id = Some(7);
+        assert_eq!(scene.find_by_scene_id(7), Some(wall));
+        assert_eq!(scene.find_by_scene_id(8), None);
     }
 
     #[test]

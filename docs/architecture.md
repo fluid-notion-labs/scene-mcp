@@ -310,6 +310,14 @@ unchanged.
 - `PUT|POST /api/scene` — replace the scene. Body sniffed, not trusted:
   `{` ⇒ serialised `Scene` JSON, anything else ⇒ GLB via
   `import_glb_bytes`. Returns 204; bumps a version counter.
+- `POST /api/transform` — apply a transform edit to a **project file**
+  on disk (`{url, scene_id, transform}`; `url` limited to `/work/` and
+  `/fixtures/`). Loads the GLB, `set_transform`s the node whose extras
+  `scene_id` matches (404 if absent, 400 on parse/scale-guard errors),
+  re-exports atomically (tmp + rename), bumps the version counter so
+  SSE `changed` fans out. Serialized by the global `PROJECT_WRITE`
+  mutex. Used by the bevy-viewer transform panel and viewer2's modal
+  P/R/S editing.
 - `GET /api/events` — server-sent events; one `changed` message per scene
   replacement (`data: <version>`, initial value on connect). Clients
   re-fetch `/api/scene.glb` on each event.
@@ -378,6 +386,15 @@ unchanged.
   Add-to-Home-Screen over plain http LAN. The old no-build `viewer/` was
   retired 2026-10-18 — recoverable in git history if a behavioral
   reference is needed.
+  Modal transform editing (feature #56, `lib/transformModal.js`):
+  with a part selected, `P`/`R`/`S` start a Blender-style modal
+  transform, `X`/`Y`/`Z` constrain to a world axis, the mouse drives a
+  live preview on the node (HUD line shows mode/axis/delta),
+  left-click/Enter confirms (→ `POST /api/transform`), Esc/right-click
+  cancels. All math in world space converted to the node's parent
+  frame; orbit is suspended during the modal. SSE `changed` reloads
+  project-file models too (not just `/api/scene.glb`), and selection
+  is re-resolved by `scene_id` after the reload.
 - Static: `/fixtures/` served from the repo directory (relative paths with
   a source-tree fallback, so `cargo run` works from anywhere); scene-api
   normally serves the viewer itself (same origin, no CORS needed), and any
@@ -502,8 +519,30 @@ recursively walks the spawned entity hierarchy and parses `GltfExtras`
 JSON into typed ECS components (`SceneNodeId`, `NodePart`) so the
 outliner inspects the scene-core tree.
 
-**M-B2 interaction / live sync:** raycast pick (slab-method AABB test);
-SSE listener in `api.rs` already refreshes the scene on `Changed` events.
+**M-B2 interaction / live sync:** raycast pick (slab-method AABB test;
+the pick selects the **owning scene node** by walking `ChildOf` up to
+the entity carrying `SceneNodeId`); SSE listener in `api.rs` already
+refreshes the scene on `Changed` events. On SSE reload the selected
+`scene_id` is saved and re-applied, so selection survives round-trips.
+
+**Transform editor (feature #55):** the info card shows P/R/S rows for
+the selected node — translation XYZ (m), rotation as Euler XYZ degrees
+(`to_euler(EulerRot::XYZ)`, Blender-style display in the glTF/local
+frame), scale XYZ — via egui DragValues. Edits apply instantly and
+queue a debounced write (0.35 s) through `POST /api/transform`; only
+models loaded from `/work/` or `/fixtures/` URLs are writable (a local
+file path gives a read-only panel). A write error surfaces as a toast.
+
+Viewer-hardening bugs fixed along the way (all pre-existing):
+`attach_extras_components` now parses numeric `scene_id` (GLB exports
+it as a JSON number); the ureq fetch agent raises the 10 MB default
+body limit to 256 MB (models >10 MB silently failed to load);
+`/api/annotations` is a bare array (was expected wrapped); the SSE
+connection uses a dedicated agent without ureq's 30 s global timeout
+(idle streams died and every reconnect replayed the initial `changed`,
+causing an endless reload loop); `bevy_image` gets the `jpeg` feature
+(GLB textures are usually JPEG — without it the whole asset load
+failed and the viewport stayed grey).
 
 **M-B3 screenshot → agent:** `pending.0.push(path)` in the screenshot
 systems + `state::poll_uploads` (reads the file once it appears on disk

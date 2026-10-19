@@ -274,7 +274,14 @@ export function connectEvents() {
   function onMessage(ev) {
     app.lastEvent = { type: ev.type || 'message', data: ev.data, ts: Date.now() };
     if (ev.type === 'changed') {
-      if (app.model.url === '/api/scene.glb') {
+      // Live scene plus project files: transform edits rewrite a /work/
+      // or /fixtures/ file, so the viewer must reload those too.
+      const u = app.model.url;
+      if (
+        u === '/api/scene.glb' ||
+        u.startsWith('/work/') ||
+        u.startsWith('/fixtures/')
+      ) {
         reloadModel();
       }
     } else if (ev.type === 'photos') {

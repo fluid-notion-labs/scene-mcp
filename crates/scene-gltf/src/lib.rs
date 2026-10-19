@@ -467,10 +467,13 @@ fn write_glb(json_bytes: &[u8], bin: &[u8]) -> anyhow::Result<Vec<u8>> {
     out.extend_from_slice(&JSON_CHUNK.to_le_bytes());
     out.extend_from_slice(json_bytes);
     out.extend(std::iter::repeat(b' ').take(pad_json));
-    // glTF 2.0 spec: BIN chunk may be omitted when empty.
+    // glTF 2.0 spec allows omitting the BIN chunk when empty, but the
+    // import side requires `blob` (an absent chunk reads as an external
+    // .gltf), so the chunk header is always emitted — even with zero
+    // length for mesh-less scenes.
+    out.extend_from_slice(&(bin_len_padded as u32).to_le_bytes());
+    out.extend_from_slice(&BIN_CHUNK.to_le_bytes());
     if bin_len > 0 {
-        out.extend_from_slice(&(bin_len_padded as u32).to_le_bytes());
-        out.extend_from_slice(&BIN_CHUNK.to_le_bytes());
         out.extend_from_slice(bin);
         out.extend(std::iter::repeat(0u8).take(bin_pad));
     }

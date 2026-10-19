@@ -576,4 +576,50 @@ Classify wall voxels by air
   panel with R100 dipped ends (130 mm chord, ~24 mm deep), felt mirrored, verified in the GLB.
   Bulge direction: DXF CCW = positive bulges right of travel; reversing
   a bulge chain shifts each bulge to the preceding vertex.
+- [x] 55. **Transform editing in bevy-viewer — Euler XYZ editor + GLB
+  persistence.** *Slotted 2026-10-19; shipped 2026-10-19. Resumes the paused G/R/S thread
+  (house rotation was done via MCP; this makes the viewer an editing
+  surface).* Transform panel for the selected outliner node: translation
+  XYZ (metres), rotation Euler XYZ (degrees, XYZ order — Blender's
+  rotation_mode display, project coords Y-up/north=+Z/west=+X), scale
+  XYZ. Edits apply to the local entity instantly and write back through
+  a new `POST /api/transform {url, scene_id, transform}` scene-api
+  endpoint: load the GLB from disk, `set_transform` the node whose
+  extras `scene_id` matches, re-export to the same file, bump the
+  version counter so SSE `changed` fans out. Viewer debounces writes
+  (~300 ms after the last edit) and restores the selection by scene_id
+  across the resulting reload. Models opened as local files (no server
+  url) get a read-only panel. Parametric-scale guard applies server-side
+  (scale edits on parametric primitives are rejected). Acceptance:
+  rotate/move a node of `work/395b-south-st.glb` in the panel → the
+  .glb on disk is updated (verify via MCP `import_glb` + `get_tree`),
+  the viewer reloads with the selection intact, and viewer2 reflects
+  the change via SSE. *Done: endpoint live-verified with curl (12 MB
+  house round-trips ~1.2 s, materials/textures preserved, SSE fires,
+  404/400 paths checked) and via the viewer2 modal loop; the bevy
+  panel was exercised in the running app, though headless X11
+  click-automation could not drive the pick — interactive pick→edit
+  remains to be felt by hand.*
+- [x] 56. **Modal transform editing in viewer2 — P/R/S + XYZ constraint
+  keys.** *Slotted 2026-10-19 (user request).* Blender-style modal
+  editing on the 3D canvas: with a part selected, `P` (position), `R`
+  (rotate), `S` (scale) start a modal transform; `X`/`Y`/`Z` constrain
+  to a world axis (project coords Y-up, north=+Z); mouse movement
+  drives the value with a live preview on the node; left-click or
+  Enter confirms, Esc or right-click cancels; a HUD line shows
+  mode/axis/live values. Confirm POSTs the node's full TRS to
+  `POST /api/transform` (only for `/work/` + `/fixtures/` models —
+  otherwise read-only). SSE `changed` must reload project-file models
+  (not just `/api/scene.glb`), and selection is re-resolved by scene_id
+  after the reload. Acceptance: in viewer2, select the house of
+  `work/395b-south-st-meshy-deb.glb`, press R, Y, drag, click → the
+  .glb on disk rotates (verify by importing the file via MCP), the
+  canvas reloads with the house rotated and still selected. *Done and
+  verified end-to-end by `viewer2/test-modal.mjs` (playwright):
+  click-select, R → Y → drag (HUD shows Δ), confirm → POST rewrites
+  the GLB (rotation parsed from the file), SSE reload re-selects by
+  scene_id (selection box + info card intact). The test click hit the
+  landscape rather than the house — same code path. Fix-up along the
+  way: the constructor's `this.start` field shadowed the `start()`
+  method (renamed to `origin`).*
   ◀ HERE

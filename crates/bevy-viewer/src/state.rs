@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::api::{self, Api, ApiEvents, ApiRequest, PhotoMeta, ProjectNode, ScanStatus, SseKind, VideoMeta, Annotation};
+use crate::scene;
 
 /// Where the settings file lives: `work/bevy-viewer.json` relative to
 /// the workspace root (work/ is gitignored scratch, same as the server's
@@ -195,9 +196,92 @@ pub struct OutlinerNode {
 }
 
 impl OutlinerNode {
+    /// Extra as a display string; numbers (e.g. the numeric `scene_id`
+    /// our GLB exports carry) are stringified too.
     pub fn extra_str(&self, key: &str) -> Option<String> {
-        self.extras.as_ref()?.get(key)?.as_str().map(str::to_string)
+        let v = self.extras.as_ref()?.get(key)?;
+        match v {
+            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
     }
+}
+
+/// Live edit buffer for the transform panel of the selected node.
+/// Rebuilt from the entity whenever the selection changes so egui
+/// draggers have a stable value to mutate between frames.
+pub struct XfEdit {
+    pub entity: Entity,
+    /// Addressable node (nearest self-or-ancestor with a `SceneNodeId`).
+    pub target: Entity,
+    pub translation: [f32; 3],
+    /// Euler XYZ in degrees (Blender-style rotation_mode display).
+    pub euler_deg: [f32; 3],
+    pub scale: [f32; 3],
+    pub scene_id: Option<String>,
+    /// True when the model came from a server url, so edits can be
+    /// persisted through POST /api/transform.
+    pub writable: bool,
+}
+
+/// A transform edit queued for write-back, sent once the user stops
+/// editing (debounced — each POST rewrites the GLB and reloads clients).
+pub struct PendingWrite {
+    pub body: serde_json::Value,
+    /// Due time in `Time::elapsed_secs`.
+    pub due: f32,
+}
+
+/// Walk up from `entity` to the nearest self-or-ancestor with a
+/// `SceneNodeId` (picked mesh children edit their owning node).
+pub fn resolve_node_target(
+    entity: Entity,
+    nodes: &Query<(Entity, &scene::SceneNodeId)>,
+    parents: &Query<&ChildOf>,
+) -> Option<Entity> {
+    let mut cur = entity;
+    loop {
+        if nodes.contains(cur) {
+            return Some(cur);
+        }
+        cur = parents.get(cur).ok()?.parent();
+    }
+}
+
+/// scene_id string of the currently selected outliner node.
+pub fn selected_scene_id(app: &App) -> Option<String> {
+    let sel = app.selected?;
+    find_outliner(&app.outliner, sel).and_then(|n| n.extra_str("scene_id"))
+}
+
+/// Find an outliner node by stable scene_id (selection restore after a
+/// server-triggered model reload).
+pub fn find_outliner_by_scene_id(
+    nodes: &[OutlinerNode],
+    scene_id: &str,
+) -> Option<Entity> {
+    for n in nodes {
+        if n.extra_str("scene_id").as_deref() == Some(scene_id) {
+            return Some(n.entity);
+        }
+        if let Some(found) = find_outliner_by_scene_id(&n.children, scene_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Send a queued transform edit once the debounce window has elapsed.
+pub fn transform_debounce(time: Res<Time>, mut app: ResMut<App>, api: Res<Api>) {
+    let Some(pw) = &app.pending_write else { return };
+    if time.elapsed_secs() < pw.due {
+        return;
+    }
+    let body = pw.body.clone();
+    app.pending_write = None;
+    let _ = api.tx.send(ApiRequest::SetTransform { body });
+    app.status = "saving transform…".into();
 }
 
 #[derive(Resource, Default)]
@@ -217,6 +301,13 @@ pub struct App {
     pub model_url: Option<String>,
     pub model_label: String,
     pub show_features: bool,
+    /// Pending transform edit, sent via POST /api/transform after the
+    /// debounce window (see `transform_debounce`).
+    pub pending_write: Option<PendingWrite>,
+    /// Editing buffer of the transform panel (rebuilt on selection change).
+    pub xf_edit: Option<XfEdit>,
+    /// scene_id to re-select after a server-triggered model reload.
+    pub restore_scene_id: Option<String>,
 }
 
 /// Find a node by entity anywhere in the outliner tree.
@@ -273,6 +364,8 @@ pub fn process_api_events(
                 SseKind::Changed => {
                     // The live scene changed: reload whatever we have open.
                     if let Some(url) = app.model_url.clone() {
+                        // Keep the selection across the reload.
+                        app.restore_scene_id = selected_scene_id(&app);
                         let _ = api.tx.send(ApiRequest::FetchModel { url });
                         app.status = "server change — reloading".into();
                     }
