@@ -107,4 +107,12 @@ const houseNode = json.nodes.find((n) => n.name === 'house');
 console.log('house rotation in file: ' + JSON.stringify(houseNode?.rotation));
 
 await page.screenshot({ path: '../tmp/viewer2-screenshots/modal-rotate-result.png' });
+
+// cleanup: reset the landscape rotation so the test is idempotent
+await fetch('http://127.0.0.1:8789/api/transform', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ url: '/work/transform-test.glb', scene_id: 2,
+    transform: { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] } })
+});
 await browser.close();

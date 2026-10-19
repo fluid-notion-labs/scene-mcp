@@ -627,4 +627,30 @@ Classify wall voxels by air
   is saved (localStorage, on interaction end + settled-pose polling +
   beforeunload) and restored on startup/reload; SSE reloads of the
   same URL no longer re-frame the camera.*
+- [ ] 57. **Grade terrain flat under a building's footprint.**
+  *Planned 2026-10-19 (user request): the terrain pokes through the
+  house — flatten a pad under it, grade out to natural relief.*
+  Survey of `work/transform-test.glb`: terrain is a 256×256 grid over
+  200×200 m (0.78 m cells, relief −7.65..+5.41 m); the house
+  (scene_id 1) is 1.9×1.9 m in XZ with base at y=−0.20; terrain
+  vertices inside the footprint sit at −0.08..+0.08, i.e. up to
+  ~0.28 m of terrain pierces a house that is only 0.4 m tall.
+  Key constraint: at 0.78 m spacing only ~2×2 grid verts fall inside
+  the footprint, and triangles interpolate between verts — so the
+  flat pad must extend ≥1 cell beyond the footprint or the surface
+  under the house still slopes.
+  Plan: scene-core op `grade_terrain_under(part, terrain, clearance,
+  pad_expand, band)` — plateau rect = house world AABB (node
+  transform applied) expanded by max(1 cell, 0.5 m); plateau height =
+  house base − clearance (default 0.05 m); for each terrain vertex,
+  rect-distance d outside the plateau, smoothstep blend
+  y = lerp(plateau, y_orig, smoothstep(d/band)), band default 3 m;
+  handles fill (terrain below pad) and cut (terrain above) symmetric;
+  UVs untouched (imagery stretches slightly on the skirt — fine);
+  write back through the standard /work/ GLB path (atomic + SSE),
+  idempotent and re-runnable after terrain re-import. Expose as an
+  MCP tool once proven. Acceptance: survey shows zero terrain verts
+  above the house base inside the footprint; viewer shows flat pad +
+  smooth graded skirt, no z-fighting with the house base; house mesh
+  and imagery untouched.
   ◀ HERE
