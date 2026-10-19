@@ -22,6 +22,8 @@ pub struct TreeNode {
     /// "group" | "box" | "cylinder" | "plane" | "imported"
     pub kind: String,
     pub part_id: Option<String>,
+    /// Present only when non-identity, so default trees stay compact.
+    pub transform: Option<Transform>,
     pub children: Vec<TreeNode>,
 }
 
@@ -238,6 +240,11 @@ impl Scene {
                 name: node.name.clone(),
                 kind,
                 part_id: node.part.as_ref().map(|p| p.part_id.clone()),
+                transform: if node.transform == Transform::default() {
+                    None
+                } else {
+                    Some(node.transform.clone())
+                },
                 children,
             })
         }
@@ -270,6 +277,7 @@ fn is_unit_scale(scale: &glam::Vec3) -> bool {
 mod tests {
     use super::*;
     use crate::material::{Material, MaterialKind};
+    use glam::Vec3;
 
     fn wall_scene() -> (Scene, NodeId) {
         let mut scene = Scene::new();
@@ -341,7 +349,7 @@ mod tests {
         let imported = scene
             .add_primitive(
                 "Imported",
-                Primitive::Imported { mesh: mesh::MeshData::default() },
+                Primitive::Imported { mesh: mesh::MeshData::default(), texture: None },
                 None,
                 Some(t),
             )
@@ -365,6 +373,25 @@ mod tests {
         let (scene, wall) = wall_scene();
         let tree = scene.get_tree(Some(wall), Some(1)).unwrap();
         assert!(tree.children.is_empty());
+    }
+
+    #[test]
+    fn tree_transform_only_when_non_identity() {
+        let mut scene = Scene::new();
+        let moved = scene
+            .add_primitive(
+                "moved",
+                Primitive::Box { size: [1.0, 1.0, 1.0] },
+                None,
+                Some(Transform::at(Vec3::new(1.0, 2.0, 3.0))),
+            )
+            .unwrap();
+        scene.add_primitive("plain", Primitive::Box { size: [1.0, 1.0, 1.0] }, None, None)
+            .unwrap();
+        let tree = scene.get_tree(None, None).unwrap();
+        let by_id = |id: NodeId| tree.children.iter().find(|n| n.id == id).unwrap();
+        assert_eq!(by_id(moved).transform.as_ref().unwrap().translation, Vec3::new(1.0, 2.0, 3.0));
+        assert!(tree.children.iter().find(|n| n.name == "plain").unwrap().transform.is_none());
     }
 
     #[test]

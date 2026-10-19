@@ -25,6 +25,7 @@ use scene_core::{
     BomEntry, FeatureRole, PartInfo, Primitive, Scene, SceneError,
     SpatialFeature, Transform, TreeNode,
 };
+use scene_geo::fetch_terrain;
 
 /// 2D sketch profile for kind="extrude": line + arc contours in the XZ
 /// plane (plan view, metres), extruded along Y.
@@ -222,6 +223,41 @@ pub struct ExportGlbParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetTerrainAreaParams {
+    /// Latitude in decimal degrees (WGS84). Box center.
+    pub lat: f64,
+    /// Longitude in decimal degrees (WGS84). Box center.
+    pub lon: f64,
+    /// Patch size in metres (square, centered on lat/lon). E.g. 25000 = 25 km.
+    /// Minimum 100 m.
+    pub span_m: f64,
+    /// Source zoom 0..19 (default: highest keeping ≤4 tiles/side, capped 18).
+    /// Imagery is fetched at this zoom; DEM (terrarium) is clamped to z15.
+    pub zoom: Option<u32>,
+    /// Optional node name; default is "Terrain <lat>,<lon> <span>".
+    pub name: Option<String>,
+    /// Grid resolution, 32..=512 (default 256).
+    pub samples: Option<u32>,
+    /// Parent node id; omit for scene root.
+    pub parent: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetTerrainParams {
+    /// Latitude in decimal degrees (WGS84).
+    pub lat: f64,
+    /// Longitude in decimal degrees (WGS84).
+    pub lon: f64,
+    /// Web-mercator zoom 0..15: higher = more detail, smaller patch.
+    /// z12 ≈ 8 km patch, z14 ≈ 2 km, z15 ≈ 1 km. Default 13.
+    pub zoom: Option<u32>,
+    /// Grid resolution, 32..=256 (default 128; 256 = native DEM detail).
+    pub samples: Option<u32>,
+    /// Parent node id; omit for scene root.
+    pub parent: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ImportGlbParams {
     pub path: String,
     /// Parent for imported tree; omit for scene root.
@@ -350,6 +386,8 @@ struct ObjectSummary {
     name: String,
     kind: String,
     part_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transform: Option<Transform>,
 }
 
 #[derive(Clone)]
@@ -585,6 +623,7 @@ impl SceneServer {
                 name: n.name.clone(),
                 kind: n.kind.clone(),
                 part_id: n.part_id.clone(),
+                transform: n.transform.clone(),
             });
             n.children.iter().for_each(|c| collect(c, objs));
         }
@@ -939,6 +978,126 @@ impl SceneServer {
         let tree = tree_summary(&st.scene.get_tree(None, None).unwrap());
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Imported {}:\n{}", p.path, tree
+        ))]))
+    }
+
+    #[tool(description = "Import a real-world terrain patch centred on a lat/lon: heightmap mesh from Mapzen/AWS terrain tiles with a draped Esri World Imagery texture. Metres, Y-up; the ground at the request point is y=0 (its real elevation is reported). Patch spans one web-mercator tile: z12 ≈ 8 km wide, z14 ≈ 2 km, z15 ≈ 1 km. Attribution is stored in the node's part notes.")]
+    async fn get_terrain(
+        &self,
+        Parameters(p): Parameters<GetTerrainParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let zoom = p.zoom.unwrap_or(13);
+        let samples = p.samples.unwrap_or(128);
+        let (lat, lon) = (p.lat, p.lon);
+        let patch = tokio::task::spawn_blocking(move || fetch_terrain(lat, lon, zoom, samples))
+            .await
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch panicked: {e}")))?
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch failed: {e}")));
+        let patch = patch?;
+
+        let name = format!("Terrain {:.4},{:.4} z{}", p.lat, p.lon, patch.zoom);
+        let mut st = self.state.lock().unwrap();
+        let id = st
+            .scene
+            .add_primitive(
+                &name,
+                Primitive::Imported { mesh: patch.mesh, texture: Some(patch.texture) },
+                p.parent,
+                Some(Transform::at(glam::Vec3::ZERO)),
+            )
+            .map_err(err)?;
+        // Provenance + attribution ride the part record, so they survive
+        // the GLB round trip in extras.part.
+        st.scene
+            .set_part_info(
+                id,
+                Some(PartInfo {
+                    part_id: format!("terrain-z{}-x{}-y{}", patch.zoom, patch.tile_x, patch.tile_y),
+                    notes: Some(patch.attribution.clone()),
+                    ..Default::default()
+                }),
+            )
+            .map_err(err)?;
+        push::scene(&st.scene);
+        let size_m = scene_geo::tile_size_meters(p.lat, patch.zoom);
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Added '{}' id={} — tile z{} x{} y{} ({} m wide), elevation at request point {:.1} m ASL (mesh y=0 there; terrain hangs below). {} verts, {} tris, textured. Attribution: {}",
+            name, id, patch.zoom, patch.tile_x, patch.tile_y,
+            (size_m * 10.0).round() / 10.0,
+            patch.elevation_at_point,
+            st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.vertex_count()).unwrap_or(0),
+            st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.triangle_count()).unwrap_or(0),
+            patch.attribution,
+        ))]))
+    }
+
+    #[tool(description = "Import a real-world terrain patch covering a square area (span_m metres per side, 100..300000) centered on a lat/lon, stitched from multiple map tiles with one draped aerial-image mosaic. Metres, Y-up; ground at the request point is y=0 (its real elevation is reported). Imagery zoom 0..19 (default: highest keeping ≤4 tiles/side, capped 18); elevation data is clamped to z15 source tiles. Use for areas spanning several single-tile patches (e.g. span_m 25000 = 25 km) or sub-km lots with fine imagery. Attribution is stored in the node's part notes.")]
+    async fn get_terrain_area(
+        &self,
+        Parameters(p): Parameters<GetTerrainAreaParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let zoom = p.zoom.unwrap_or_else(|| scene_geo::default_area_zoom(p.lat, p.span_m));
+        let samples = p.samples.unwrap_or(256);
+        let (lat, lon, span) = (p.lat, p.lon, p.span_m);
+        let patch = tokio::task::spawn_blocking(move || {
+            scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples)
+        })
+        .await
+        .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch panicked: {e}")))?
+        .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch failed: {e}")));
+        let patch = patch?;
+
+        let name = p.name.clone().unwrap_or_else(|| {
+            if patch.span_m >= 1000.0 {
+                format!(
+                    "Terrain {:.4},{:.4} {:.0}km",
+                    p.lat,
+                    p.lon,
+                    patch.span_m / 1000.0
+                )
+            } else {
+                format!("Terrain {:.4},{:.4} {:.0}m", p.lat, p.lon, patch.span_m)
+            }
+        });
+        let mut st = self.state.lock().unwrap();
+        let id = st
+            .scene
+            .add_primitive(
+                &name,
+                Primitive::Imported { mesh: patch.mesh, texture: Some(patch.texture) },
+                p.parent,
+                Some(Transform::at(glam::Vec3::ZERO)),
+            )
+            .map_err(err)?;
+        let (x0, y0, x1, y1) = patch.tiles;
+        let tile_range = if (x0, y0) == (x1, y1) {
+            format!("x{x0} y{y0}")
+        } else {
+            format!("x{x0}-{x1} y{y0}-{y1}")
+        };
+        st.scene
+            .set_part_info(
+                id,
+                Some(PartInfo {
+                    part_id: format!("terrain-area-z{}-{}", patch.zoom, tile_range.replace(' ', "")),
+                    notes: Some(patch.attribution.clone()),
+                    ..Default::default()
+                }),
+            )
+            .map_err(err)?;
+        push::scene(&st.scene);
+        let span_txt = if patch.span_m >= 1000.0 {
+            format!("{:.0} km", patch.span_m / 1000.0)
+        } else {
+            format!("{:.0} m", patch.span_m)
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Added '{}' id={} — {} square at z{} (tiles {}), elevation at request point {:.1} m ASL (mesh y=0 there). {} verts, {} tris, textured. Attribution: {}",
+            name, id, span_txt, patch.zoom, tile_range,
+            patch.elevation_at_point,
+            st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.vertex_count()).unwrap_or(0),
+            st.scene.node_mesh(id).ok().and_then(|m| m).map(|m| m.triangle_count()).unwrap_or(0),
+            patch.attribution,
         ))]))
     }
 

@@ -82,11 +82,28 @@ impl MeshyProvider {
         Ok(format!("data:{mime};base64,{}", b64(&bytes)))
     }
 
+    /// One status query for an existing task (used by `scene-gen status`).
+    pub fn query_task(&self, path: &str, task_id: &str) -> Result<Value> {
+        self.get_json(&format!("{path}/{task_id}"))
+    }
+
     fn poll_task(&self, path: &str, task_id: &str) -> Result<Value> {
         let started = Instant::now();
+        let mut last_line = String::new();
         loop {
             let v = self.get_json(&format!("{path}/{task_id}"))?;
             let status = v.get("status").and_then(Value::as_str).unwrap_or("?");
+            let progress = v.get("progress").and_then(Value::as_u64);
+            let elapsed = started.elapsed().as_secs();
+            let line = match progress {
+                Some(p) => format!("task {task_id}: {status} {p}% ({elapsed}s)"),
+                None => format!("task {task_id}: {status} ({elapsed}s)"),
+            };
+            if line != last_line && status != "SUCCEEDED" {
+                println!("{line}");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                last_line = line;
+            }
             match status {
                 "SUCCEEDED" => return Ok(v),
                 "FAILED" | "EXPIRED" | "CANCELED" => {
@@ -165,6 +182,20 @@ impl GenProvider for MeshyProvider {
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Api(format!("{create_path}: no result id: {created}")))?
             .to_string();
+
+        // Journal the task before polling: a killed CLI must not lose a
+        // billed task id (`scene-gen status` picks it up from here).
+        let image_paths: Vec<String> = input
+            .images
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        let kind = if uris.len() == 1 { "image" } else { "multi-image" };
+        if let Err(e) = crate::journal::record("meshy", &task_id, kind, &image_paths) {
+            eprintln!("warning: could not record task journal: {e}");
+        }
+        println!("task:      {task_id}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
 
         let done = self.poll_task(create_path, &task_id)?;
         let credits = done.get("credits_consumed").and_then(Value::as_f64);

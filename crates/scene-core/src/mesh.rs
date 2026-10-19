@@ -12,6 +12,12 @@ pub struct MeshData {
     /// 3 floats per vertex.
     pub normals: Vec<f32>,
     pub indices: Vec<u32>,
+    /// 2 floats per vertex (u, v) from glTF TEXCOORD_0. Empty when the
+    /// mesh has no UVs; treated as absent unless the length matches
+    /// `2 * vertex_count` exactly (partial coverage across merged
+    /// primitives means no usable UV set).
+    #[serde(default)]
+    pub tex_coords: Vec<f32>,
 }
 
 impl MeshData {
@@ -331,6 +337,7 @@ impl MeshData {
                 -hw, 0.0, -hd, -hw, 0.0, hd, hw, 0.0, hd, hw, 0.0, -hd,
             ],
             normals: vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+            tex_coords: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0],
             indices: vec![0, 1, 2, 0, 2, 3],
         }
     }

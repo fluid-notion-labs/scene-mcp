@@ -1,6 +1,10 @@
 # Viewer UI spec — scene-mcp
 
 Source of truth: `viewer/index.html` + `viewer/main.js` (v0.12-features).
+**Retired 2026-10-18:** the old `viewer/` is deleted; `viewer2/` (Svelte) is
+the UI of record. This spec remains as the functional description the Bevy
+port targets — the behaviors described here (photos, scan, annotations,
+photo-cam frusta) are the ones viewer2 still needs to grow.
 Purpose: functional spec for porting the UI to Bevy. Hierarchy is indented;
 each node carries `key: value` attributes. Metres, Y-up throughout.
 

@@ -264,3 +264,190 @@ fn corrugated_sheet_round_trips_parametric() {
         }
     }
 }
+
+// ---------------------------------------------------------- UVs + texture
+
+/// Valid 1x1 PNG (70 bytes) used as a stand-in texture payload.
+const PNG_1X1: [u8; 70] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+    0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+    0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xfc,
+    0xcf, 0xc0, 0x50, 0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9, 0x8c, 0x21, 0x00, 0x00,
+    0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// A textured imported node: 4-vertex quad with UVs and a texture attached.
+fn textured_scene() -> Scene {
+    let mut scene = Scene::new();
+    let mesh = scene_core::MeshData {
+        positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        normals: vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+        tex_coords: vec![0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    scene
+        .add_primitive(
+            "Textured patch",
+            Primitive::Imported {
+                mesh,
+                texture: Some(scene_core::TextureData {
+                    mime: "image/png".into(),
+                    bytes: PNG_1X1.to_vec(),
+                }),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    scene
+}
+
+#[test]
+fn glb_round_trip_preserves_uvs_and_texture() {
+    let dir = std::env::temp_dir().join("scene-gltf-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("textured.glb");
+    export_glb(&textured_scene(), &path).unwrap();
+
+    let imported = scene_gltf::import_glb(&path).unwrap();
+    let node = imported
+        .arena
+        .subtree_ids(scene_core::ROOT)
+        .into_iter()
+        .find_map(|id| (id != scene_core::ROOT).then(|| imported.arena.get(id).cloned()).flatten())
+        .unwrap();
+    let Primitive::Imported { mesh, texture } = node.mesh.unwrap() else {
+        panic!("expected imported primitive");
+    };
+    assert_eq!(mesh.tex_coords, vec![0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0], "UVs must survive");
+    let tex = texture.as_ref().expect("texture must survive");
+    assert_eq!(tex.mime, "image/png");
+    assert_eq!(tex.bytes, PNG_1X1.to_vec(), "texture bytes must survive verbatim");
+
+    // The exported GLB references the texture from a material, so external
+    // viewers render it too.
+    let (document, buffers, _images) = gltf::import(&path).unwrap();
+    let material = document.materials().next().expect("material present");
+    assert!(
+        material.pbr_metallic_roughness().base_color_texture().is_some(),
+        "exported material must bind the base-color texture"
+    );
+    let doc_mesh = document.meshes().next().unwrap();
+    let prim = doc_mesh.primitives().next().unwrap();
+    let reader = prim.reader(|buffer| Some(&buffers[buffer.index()]));
+    assert!(reader.read_tex_coords(0).is_some(), "TEXCOORD_0 must be in the GLB");
+
+    // Second pass: stable, no drift.
+    let path2 = dir.join("textured2.glb");
+    export_glb(&imported, &path2).unwrap();
+    let again = scene_gltf::import_glb(&path2).unwrap();
+    let node2 = again
+        .arena
+        .subtree_ids(scene_core::ROOT)
+        .into_iter()
+        .find_map(|id| (id != scene_core::ROOT).then(|| again.arena.get(id).cloned()).flatten())
+        .unwrap();
+    let Primitive::Imported { mesh: mesh2, texture: texture2 } = node2.mesh.unwrap() else {
+        panic!("expected imported primitive on second pass");
+    };
+    assert_eq!(mesh2.tex_coords, mesh.tex_coords);
+    assert_eq!(texture2.map(|t| t.bytes), texture.as_ref().map(|t| t.bytes.clone()));
+}
+
+#[test]
+fn untextured_primitives_have_no_uvs_after_round_trip() {
+    let mut scene = Scene::new();
+    scene
+        .add_primitive("Box", Primitive::Box { size: [1.0; 3] }, None, None)
+        .unwrap();
+    let dir = std::env::temp_dir().join("scene-gltf-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("plain_box.glb");
+    export_glb(&scene, &path).unwrap();
+    let imported = scene_gltf::import_glb(&path).unwrap();
+    let node = imported
+        .arena
+        .subtree_ids(scene_core::ROOT)
+        .into_iter()
+        .find_map(|id| (id != scene_core::ROOT).then(|| imported.arena.get(id).cloned()).flatten())
+        .unwrap();
+    assert!(matches!(node.mesh, Some(Primitive::Box { .. })));
+    let mesh = node.mesh.unwrap().mesh();
+    assert!(mesh.tex_coords.is_empty(), "parametric box must stay UV-less");
+}
+
+#[test]
+fn foreign_glb_with_texture_imports_as_textured() {
+    // Simulate a foreign file (Blender-style): take our own textured export
+    // and strip every "extras" object from the JSON chunk, so nothing marks
+    // the mesh as ours. The import must still produce an Imported node with
+    // UVs and the texture attached.
+    let dir = std::env::temp_dir().join("scene-gltf-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("textured.glb");
+    export_glb(&textured_scene(), &path).unwrap();
+
+    let mut bytes = std::fs::read(&path).unwrap();
+    let (jlen, _) = {
+        let mut hdr = [0u8; 8];
+        hdr.copy_from_slice(&bytes[12..20]);
+        (u32::from_le_bytes(hdr[0..4].try_into().unwrap()), u32::from_le_bytes(hdr[4..8].try_into().unwrap()))
+    };
+    let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + jlen as usize]).unwrap();
+    let mut stripped = strip_extras(json);
+    // Also drop our "generator" so the file is not recognizably ours.
+    if let Some(asset) = stripped.get_mut("asset") {
+        asset.as_object_mut().unwrap().remove("generator");
+    }
+    let json_bytes = serde_json::to_vec(&stripped).unwrap();
+
+    // Rebuild the GLB with the new JSON chunk (BIN chunk untouched,
+    // header + data as one unit). JSON chunks are space-padded to 4.
+    let bin_start = 20 + jlen as usize; // BIN chunk header + data, as-is
+    let json_pad = (4 - json_bytes.len() % 4) % 4;
+    let json_padded_len = json_bytes.len() + json_pad;
+    let total = 12 + 8 + json_padded_len + (bytes.len() - bin_start);
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&bytes[0..8]); // magic + version
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json_padded_len as u32).to_le_bytes());
+    out.extend_from_slice(&0x4e4f534au32.to_le_bytes());
+    out.extend_from_slice(&json_bytes);
+    out.extend(std::iter::repeat(b' ').take(json_pad));
+    out.extend_from_slice(&bytes[bin_start..]);
+    let foreign = dir.join("foreign.glb");
+    std::fs::write(&foreign, &out).unwrap();
+
+    let imported = scene_gltf::import_glb(&foreign).unwrap();
+    let node = imported
+        .arena
+        .subtree_ids(scene_core::ROOT)
+        .into_iter()
+        .find_map(|id| (id != scene_core::ROOT).then(|| imported.arena.get(id).cloned()).flatten())
+        .unwrap();
+    assert!(node.scene_id.is_none(), "no scene_id for foreign files");
+    let Primitive::Imported { mesh, texture } = node.mesh.unwrap() else {
+        panic!("foreign mesh must import as opaque");
+    };
+    assert_eq!(mesh.tex_coords.len(), 8, "UVs must survive from foreign files");
+    assert_eq!(texture.expect("texture from foreign file").bytes, PNG_1X1.to_vec());
+}
+
+fn strip_extras(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if k == "extras" {
+                    continue;
+                }
+                out.insert(k, strip_extras(v));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(strip_extras).collect())
+        }
+        other => other,
+    }
+}

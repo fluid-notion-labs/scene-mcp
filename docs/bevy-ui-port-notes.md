@@ -39,8 +39,9 @@ window).
    `bevy_egui 0.40`; we use `bevy_egui 0.42`, so either downgrade
    bevy_egui to 0.40 or check whether the inspector's bevy_egui req is
    `0.40-0.42` before assuming. It depends on individual bevy_* crates —
-   expect to extend the `[patch.crates-io]` fork list in the workspace
-   Cargo.toml the same way as for bevy_egui (see commit c03bbad).
+   expect to extend the `[patch.crates-io]` fork list on the
+   machine-local branch `macpro-5-1/r600` the same way as for
+   bevy_egui (see commit c03bbad).
 5. Hand-written egui panels: top bar, Overview accordion (Projects,
    Settings), status line, toasts, info card.
 6. Camera controls to spec: LMB orbit, RMB pan, wheel zoom, damping;
@@ -77,12 +78,15 @@ window).
 
 ## Environment gotchas (this machine)
 
-- r600 (HD 5770) has no Vulkan: app forces `WGPU_BACKEND=gl`;
-  `LIBGL_ALWAYS_SOFTWARE` must be unset (scoped to the zed alias in
-  ~/.bashrc). SSAO/OIT/GPU-preprocessing warnings are expected.
+- r600 (HD 5770) has no Vulkan: the app defaults to `WGPU_BACKEND=gl`
+  when `SCENE_VIEWER_R600=1` is set (machine-local via untracked
+  `.cargo/config.toml`); `LIBGL_ALWAYS_SOFTWARE` must be unset (scoped
+  to the zed alias in ~/.bashrc). SSAO/OIT/GPU-preprocessing warnings
+  are expected.
 - Fork patches live at `fluid-notion-labs/bevy-r600` (branch
   `r600-0.19.1`) and `fluid-notion-labs/wgpu-r600` (branch
-  `r600-29.0.4`), wired via `[patch.crates-io]`; local
+  `r600-29.0.4`), wired via `[patch.crates-io]` on the machine-local
+  branch `macpro-5-1/r600` (main stays on crates.io bevy); local
   checkouts in `vendor/` (untracked). There is also a branch
   `macpro-5-1/graphics-card-wonkiness` on both forks for machine-specific
   work.

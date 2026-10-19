@@ -13,6 +13,7 @@ them apart.
 |---|---|---|
 | `nursery/scene-mcp-materials` (this repo) | **8788** | materials/spatial-features work |
 | `nursery/scene-mcp` (sibling checkout) | **8787** | everything else; owns the user-level MCP config |
+| `nursery/scene-mcp-geo` (sibling checkout) | **8789** | geo/satellite-terrain work (8787 is occupied by scene-mcp's live release server) |
 
 scene-api reads its bind address from `SCENE_API_ADDR` (default 8787), so
 this repo runs:
@@ -33,7 +34,8 @@ Current running instance binds `0.0.0.0:8788` (restarted via `setsid`, log
 at `/tmp/scene-api.log`).
 
 Never push scenes to 8787 from this repo — that's the sibling's live
-scene. In-memory scenes are lost when a scene-api process dies, and a
+scene. The geo checkout has its own port (8789) and its own project
+MCP override; from here it's 8788 and never anyone else's. In-memory scenes are lost when a scene-api process dies, and a
 wrong push overwrites whatever the other session had in the viewer.
 
 ## MCP config

@@ -1,0 +1,307 @@
+export function persisted(key, initial) {
+  let stored = initial;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) stored = { ...initial, ...JSON.parse(raw) };
+  } catch {
+    // ignore corrupt storage
+  }
+  const state = $state(stored);
+
+  $effect.root(() => {
+    $effect(() => {
+      localStorage.setItem(key, JSON.stringify(state));
+    });
+    return () => {};
+  });
+
+  return state;
+}
+
+export const baseUrl = () => {
+  const loc = typeof location !== 'undefined' ? location : null;
+  return loc ? `${loc.origin}` : '';
+};
+
+export const apiUrl = (path) => {
+  const p = path.startsWith('/') ? path : `/${path}`;
+  return `${baseUrl()}/api${p}`;
+};
+
+// Raw reference to the currently loaded three.js scene root. Not proxied.
+let modelRoot = $state.raw(null);
+
+export function getModelRoot() {
+  return modelRoot;
+}
+
+export function setModelRoot(root) {
+  modelRoot = root;
+}
+
+function initApp() {
+  const app = $state({
+    connection: 'idle', // 'connecting' | 'open' | 'error' | 'closed'
+    lastEvent: null,
+    model: {
+      url: '/fixtures/sample.glb',
+      rev: 0,
+      loading: false,
+      error: null,
+    },
+    tree: null,
+    photos: [], // GET /api/photos metadata: {id, name, mime, bytes, ts_ms, camera}
+    entities: null, // /api/entities tree: project → model → scan
+    soloKey: null, // "show only this" entity key (transient)
+    selection: null,
+    settings: persisted('viewer2.settings', {
+      ambient: 0.6,
+      directional: true,
+      overviewOpen: true,
+      showFeatures: true,
+      axesWidget: true, // corner XYZ tripod
+      northWidget: true, // corner north arrow
+      doubleSided: false, // render model materials two-sided
+      lastModel: null, // { url, label }
+    }),
+  });
+  return app;
+}
+
+export const app = initApp();
+
+export function loadModelUrl(url) {
+  app.model.url = url;
+  app.model.rev += 1;
+  app.model.error = null;
+  app.settings.lastModel = { url, label: url.split('/').pop() };
+}
+
+export function reloadModel() {
+  app.model.rev += 1;
+  app.model.error = null;
+}
+
+export function setModelLoading(loading) {
+  app.model.loading = loading;
+}
+
+export function setModelError(error) {
+  app.model.error = error;
+  app.model.loading = false;
+}
+
+export async function fetchTree() {
+  try {
+    const res = await fetch(apiUrl('/tree'));
+    if (!res.ok) throw new Error(`tree ${res.status}`);
+    app.tree = await res.json();
+  } catch (err) {
+    console.error('fetchTree failed', err);
+    app.tree = null;
+  }
+}
+
+export function clearSelection() {
+  app.selection = null;
+}
+
+// --- reference photos ------------------------------------------------------
+// Uploaded via the 📷 button (phone camera) or any image file. The agent
+// reads them back through get_viewer_photo.
+
+export async function fetchPhotos() {
+  try {
+    const res = await fetch(apiUrl('/photos'));
+    if (!res.ok) throw new Error(`photos ${res.status}`);
+    const j = await res.json();
+    app.photos = j.photos ?? [];
+  } catch (err) {
+    console.warn(`fetchPhotos failed: ${err.message}`);
+  }
+}
+
+export async function uploadPhoto(name, dataUrl) {
+  const res = await fetch(apiUrl('/photos'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, data_url: dataUrl }),
+  });
+  if (!res.ok) throw new Error(`photo upload failed: ${res.status}`);
+  await fetchPhotos();
+}
+
+export async function deletePhoto(id) {
+  const res = await fetch(apiUrl(`/photos/${id}`), { method: 'DELETE' });
+  if (!res.ok) throw new Error(`photo delete failed: ${res.status}`);
+  await fetchPhotos();
+}
+
+/** File → data URL for the photo upload path. */
+export function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+// --- entity visibility -----------------------------------------------------
+// Visibility state lives server-side (work/.visibility.json); the viewer
+// only POSTs changes and re-fetches. Solo is client-side, on top of the
+// fetched state.
+
+let soloAllowed = new Set();
+
+function nodeKey(n) {
+  if (n.kind === "scan") return "scan:" + n.scan_id;
+  return n.url || null;
+}
+
+function computeSoloAllowed() {
+  soloAllowed = new Set();
+  if (!app.soloKey || !app.entities) {
+    app.soloKey = null;
+    return;
+  }
+  const path = [];
+  let found = false;
+  (function walk(n) {
+    path.push(nodeKey(n));
+    if (nodeKey(n) === app.soloKey) {
+      for (const k of path) if (k) soloAllowed.add(k);
+      found = true;
+    }
+    for (const c of n.children || []) if (!found) walk(c);
+    if (!found) path.pop();
+  })(app.entities);
+  if (!found) app.soloKey = null;
+}
+
+// Display-effective visibility including the client-side solo overlay:
+// when solo is active everything off the solo path reads as "off".
+export function effDisplay(n) {
+  if (app.soloKey) {
+    const key = nodeKey(n);
+    if (key && !soloAllowed.has(key)) return "off";
+  }
+  return n.eff || "on";
+}
+
+// Effective visibility for the loaded model url (null = no matching
+// entity node → visible, e.g. the live scene).
+export function modelEff(url) {
+  if (!app.entities || !url) return null;
+  let eff = null;
+  (function walk(n) {
+    if (n.kind === "model" && n.url === url) {
+      eff = effDisplay(n);
+    }
+    for (const c of n.children || []) walk(c);
+  })(app.entities);
+  return eff;
+}
+
+export async function fetchEntities() {
+  try {
+    const res = await fetch(apiUrl('/entities'));
+    if (!res.ok) throw new Error(`entities ${res.status}`);
+    app.entities = await res.json();
+    computeSoloAllowed();
+  } catch (err) {
+    console.error('fetchEntities failed', err);
+    app.entities = null;
+  }
+}
+
+export async function setEntityVisibility(key, vis) {
+  await fetch(apiUrl('/visibility'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key, channel: 'self', vis }),
+  });
+  await fetchEntities();
+}
+
+export function soloEntity(key) {
+  app.soloKey = key;
+  computeSoloAllowed();
+}
+
+export function clearSolo() {
+  app.soloKey = null;
+  soloAllowed = new Set();
+}
+
+export function selectObject(obj) {
+  let node = obj;
+  for (let n = obj; n; n = n.parent) {
+    const u = n.userData || {};
+    if (u.scene_id !== undefined || u.part) {
+      node = n;
+      break;
+    }
+  }
+  app.selection = {
+    uuid: node.uuid,
+    name: node.name || '(unnamed)',
+    sceneId: node.userData?.scene_id,
+    part: node.userData?.part,
+  };
+}
+
+export function selectTreeNode(treeNode) {
+  app.selection = {
+    uuid: treeNode.uuid,
+    name: treeNode.name || '(unnamed)',
+    sceneId: treeNode.id,
+    part: treeNode.part_id ? { part_id: treeNode.part_id } : null,
+  };
+}
+
+export function connectEvents() {
+  if (typeof EventSource === 'undefined') return () => {};
+
+  const url = apiUrl('/events');
+  let es = new EventSource(url);
+  app.connection = 'connecting';
+
+  function onOpen() {
+    app.connection = 'open';
+  }
+
+  function onMessage(ev) {
+    app.lastEvent = { type: ev.type || 'message', data: ev.data, ts: Date.now() };
+    if (ev.type === 'changed') {
+      if (app.model.url === '/api/scene.glb') {
+        reloadModel();
+      }
+    } else if (ev.type === 'photos') {
+      fetchPhotos();
+    }
+  }
+
+  function onError() {
+    app.connection = 'error';
+  }
+
+  es.onopen = onOpen;
+  es.onerror = onError;
+
+  es.addEventListener('changed', onMessage);
+  es.addEventListener('photos', onMessage);
+  fetchPhotos();
+  es.addEventListener('videos', onMessage);
+  es.addEventListener('annotations', onMessage);
+
+  return () => {
+    es.close();
+    es.onopen = null;
+    es.onerror = null;
+    es.removeEventListener('changed', onMessage);
+    es.removeEventListener('photos', onMessage);
+    es.removeEventListener('videos', onMessage);
+    es.removeEventListener('annotations', onMessage);
+  };
+}

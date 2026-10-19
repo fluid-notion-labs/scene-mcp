@@ -26,7 +26,7 @@ explorations repo (which symlinks this directory as `research/scene-mcp/scene-mc
 - `crates/scene-gltf/` — GLB import/export, `extras` mapping. (stub, M2)
 - `crates/scene-mcp/` — `rmcp` stdio MCP server with the authoring tool surface. With `SCENE_API_URL` set, every mutating tool call also pushes the scene to the HTTP API, so GUI clients live-update as the AI authoring session works.
 - `crates/scene-api/` — local HTTP API over a scene (axum): tree, BOM, GLB download/upload. This is what the viewer (and later the Bevy client) talks to.
-- `viewer/` — minimal three.js browser viewer, no build step. Loads GLB by file/drag-drop, the sample fixture, or live from `scene-api`.
+- `viewer2/` — Svelte 5 + three.js browser viewer (SPA, `npm run build` → served by scene-api at `/viewer2/`). Live scene + entity tree, 📷 capture → reference photos, log relay, PWA-installable. The old no-build `viewer/` was retired 2026-10-18 (recoverable in git history).
 - `crates/scene-frames/` — frame grabber for timelapse / walk-around videos: ffmpeg decode with LRU + keyframe seek, blur ranking, JPG export of the selected set. CLI `info|blur|export`.
 - `crates/scene-sfm/` — backend-neutral `SfmProvider` trait + types (`FrameSet`, `Camera`, `Intrinsic`, `Point3dRgb`, `SfmResult`), COLMAP model parser, `ColmapProvider` (CLI subprocess). CLI `probe|reconstruct|show`.
 - `scripts/remote-sfm/` — GPU runner script (RunPod instance + R2 data plane; design in `docs/gpu-runner.md`).
@@ -58,9 +58,9 @@ cargo run -p scene-frames -- info|blur|export <video|frames-dir> …
 cargo run -p scene-sfm -- probe|reconstruct|show …  # COLMAP backend
 cargo run -p scene-mcp --example demo_birdhouse     # scripted end-to-end demo
 
-# then open http://127.0.0.1:8787/viewer/
-# (scene-api serves viewer/ and fixtures/ itself; alternatively any static
-# server from the repo root works, e.g. serve-directory -l -p 8000 .)
+# then open http://127.0.0.1:8787/viewer2/
+# (scene-api serves viewer2/ and fixtures/ itself; alternatively any static
+# server over viewer2/dist plus the repo root works, e.g. serve-directory -l -p 8000 .)
 ```
 
 The viewer's "Live" button connects to `scene-api`: it fetches `http://127.0.0.1:8787/api/scene.glb` and then subscribes to `GET /api/events` (SSE), refetching automatically on every scene change. So MCP-driven authoring shows up in the browser as it happens: run `scene-api` and the viewer, then run an MCP session with `SCENE_API_URL=http://127.0.0.1:8787/api/scene` (see `tests/demo_birdhouse.py` for a scripted example). `PUT /api/scene` replaces the server's scene with a GLB or serialised scene JSON; `scene-api` sends CORS headers so the cross-origin fetches work.
@@ -83,8 +83,9 @@ RUST_LOG=debug cargo run -p scene-mcp   # push attempts, successes, failures
 ```
 
 Viewer logs are in the browser console, mirrored on the same level ladder:
-open `http://127.0.0.1:8787/viewer/?log=debug` (or set
-`localStorage.viewer_log = "debug"`; default `info`, `?log=off` disables).
+open the browser devtools console (viewer2 relays everything it logs to
+`/api/log`, see below; the old `viewer/?log=debug` URL parameter is gone
+with the retired viewer).
 Look for `SSE connect`, `SSE changed (version N) → refetching GLB`.
 
 The same entries are relayed to scene-api and readable from the MCP

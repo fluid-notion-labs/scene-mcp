@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::mesh::MeshData;
+use crate::texture::TextureData;
 
 /// Parametric primitive, regenerated from its dimensions. These cover the
 /// v0 building blocks: studs, sheets, plasterboard and slabs are boxes with
@@ -29,8 +30,14 @@ pub enum Primitive {
     /// (exact 2D booleans + extrusion); see [`MeshData::extrude_mesh`].
     Extrude { profile: SketchProfile },
     /// Opaque imported geometry (e.g. from a Blender GLB). Not editable in
-    /// v0, but preserved verbatim on round trips.
-    Imported { mesh: MeshData },
+    /// v0, but preserved verbatim on round trips. `texture` carries the
+    /// source GLB's base-color texture (if the mesh had exactly one), so
+    /// textured models round trip without re-encoding.
+    Imported {
+        mesh: MeshData,
+        #[serde(default)]
+        texture: Option<TextureData>,
+    },
 }
 
 pub const DEFAULT_CYLINDER_SEGMENTS: u32 = 32;
@@ -71,7 +78,7 @@ impl Primitive {
             Primitive::Extrude { profile } => {
                 MeshData::extrude_mesh(profile).unwrap_or_default()
             }
-            Primitive::Imported { mesh } => mesh.clone(),
+            Primitive::Imported { mesh, .. } => mesh.clone(),
         }
     }
 
@@ -94,7 +101,7 @@ impl Primitive {
     /// (small); for imported meshes the stored buffers are only read.
     pub fn mesh_summary(&self) -> (usize, usize) {
         match self {
-            Primitive::Imported { mesh } => (mesh.vertex_count(), mesh.triangle_count()),
+            Primitive::Imported { mesh, .. } => (mesh.vertex_count(), mesh.triangle_count()),
             other => {
                 let mesh = other.mesh();
                 (mesh.vertex_count(), mesh.triangle_count())
@@ -124,7 +131,10 @@ mod tests {
     #[test]
     fn kind_names_round_trip() {
         assert_eq!(Primitive::Box { size: [1.0; 3] }.kind_name(), "box");
-        assert_eq!(Primitive::Imported { mesh: MeshData::default() }.kind_name(), "imported");
+        assert_eq!(
+            Primitive::Imported { mesh: MeshData::default(), texture: None }.kind_name(),
+            "imported"
+        );
         assert_eq!(
             Primitive::CorrugatedSheet { width: 0.762, length: 1.8, thickness: 0.018 }.kind_name(),
             "corrugated-sheet"

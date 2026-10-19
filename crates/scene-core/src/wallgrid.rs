@@ -45,6 +45,11 @@ pub struct SideFit {
     /// Distance from the plane to the nearest voxel boundary plane after
     /// anchoring (metres).
     pub residual: f64,
+    /// True when no trustworthy dominant plane existed near the body
+    /// face and the side was anchored to the face itself (ragged
+    /// generative walls). Such sides are excluded from the pooled
+    /// thickness median when cleaner sides exist.
+    pub fallback: bool,
 }
 
 /// The fitted grid.
@@ -102,7 +107,10 @@ pub fn fit(
     cancel: Option<&AtomicBool>,
 ) -> anyhow::Result<GridFit> {
     let scaled = scaled_triangles(scene, scale)?;
-    let (mins, maxs) = scaled_bbox(&scaled);
+    // Body bbox, not the raw AABB: generative meshes carry a base
+    // skirt that extends the AABB past the house, which would anchor
+    // faces/planes on thin air.
+    let (mins, maxs) = scaled_body_bbox(&scaled);
 
     // Dominant wall plane per side, from the existing wall-plane scan.
     let sp = ScanParams::default();
@@ -118,11 +126,22 @@ pub fn fit(
         };
         let (a, b, side_char) = side_geometry(&sc.side);
         let face = if side_char == '-' { mins[a] } else { maxs[a] };
-        let plane_pos = if side_char == '-' {
+        let mut plane_pos = if side_char == '-' {
             face + plane.distance
         } else {
             face - plane.distance
         };
+        // A dominant plane far inside the body is not the outer wall —
+        // on ragged generative meshes it's often an interior feature
+        // (roof slope, floor line) that merely covers more face cells.
+        // The outer wall of a solid body is flush with its bounding
+        // face, so fall back to that instead of anchoring mid-house.
+        const MAX_PLANE_INSET: f64 = 0.5; // scaled metres
+        let mut fell_back = false;
+        if (plane_pos - face).abs() > MAX_PLANE_INSET {
+            plane_pos = face;
+            fell_back = true;
+        }
         // Sample points across the plane's extent; rays march inward.
         let (y0, y1) = plane.height_extent(&sp);
         let y0 = mins[1] + y0;
@@ -174,7 +193,11 @@ pub fn fit(
                 }
             }
         }
-        if samples.len() < 10 {
+        // Face-anchored (fallback) sides measure a ragged outer wall
+        // with no clean plane, so accept thinner evidence there — what
+        // they contribute is mostly the anchor position.
+        let min_samples = if fell_back { 2 } else { 10 };
+        if samples.len() < min_samples {
             continue; // not enough evidence on this side
         }
         samples.sort_by(|x, y| x.partial_cmp(y).unwrap());
@@ -189,6 +212,7 @@ pub fn fit(
             y1,
             s0,
             s1,
+            fallback: fell_back,
         });
     }
     if sides.len() < 2 {
@@ -198,8 +222,14 @@ pub fn fit(
         );
     }
 
-    // Pooled median thickness across sides.
-    let mut pooled: Vec<f64> = sides.iter().map(|s| s.thickness).collect();
+    // Pooled median thickness, preferring sides with a real dominant
+    // plane: ragged fallback sides measure noisy geometry and would
+    // drag the median down.
+    let mut pool: Vec<&SideFit> = sides.iter().filter(|s| !s.fallback).collect();
+    if pool.is_empty() {
+        pool = sides.iter().collect();
+    }
+    let mut pooled: Vec<f64> = pool.iter().map(|s| s.thickness).collect();
     pooled.sort_by(|x, y| x.partial_cmp(y).unwrap());
     let t = pooled[pooled.len() / 2];
 
@@ -301,7 +331,35 @@ fn scaled_triangles(scene: &Scene, scale: [f64; 3]) -> anyhow::Result<Vec<[[f32;
         .collect())
 }
 
-fn scaled_bbox(scaled: &[[[f32; 3]; 3]]) -> ([f64; 3], [f64; 3]) {
+fn scaled_body_bbox(scaled: &[[[f32; 3]; 3]]) -> ([f64; 3], [f64; 3]) {
+    let mut mins = [f64::INFINITY; 3];
+    let mut maxs = [f64::NEG_INFINITY; 3];
+    // Percentile-trim 0.5% of vertices off each end per axis to
+    // ignore sparse fringe (see sweep::body_bbox).
+    let mut vals: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for t in scaled {
+        for v in t {
+            for a in 0..3 {
+                vals[a].push(v[a]);
+            }
+        }
+    }
+    for a in 0..3 {
+        vals[a].sort_by(|x, y| x.partial_cmp(y).unwrap());
+        let n = vals[a].len();
+        if n == 0 {
+            continue; // empty scene: leave the infinities, fit will bail
+        }
+        let lo = (((n as f64 - 1.0) * 0.005).floor() as usize).min(n - 1);
+        let hi = (((n as f64 - 1.0) * 0.995).ceil() as usize).min(n - 1);
+        mins[a] = vals[a][lo] as f64;
+        maxs[a] = vals[a][hi] as f64;
+    }
+    (mins, maxs)
+}
+
+#[allow(dead_code)]
+fn scaled_bbox_exact(scaled: &[[[f32; 3]; 3]]) -> ([f64; 3], [f64; 3]) {
     let mut mins = [f64::INFINITY; 3];
     let mut maxs = [f64::NEG_INFINITY; 3];
     for t in scaled {
@@ -410,7 +468,7 @@ mod tests {
             scene
                 .add_primitive(
                     name,
-                    Primitive::Imported { mesh },
+                    Primitive::Imported { mesh, texture: None },
                     None,
                     Some(Transform::at(glam::Vec3::new(1.0, 1.0, 1.0))),
                 )
@@ -649,7 +707,12 @@ mod label_tests {
         for (name, size, at) in slabs {
             let mesh = MeshData::box_mesh(&size);
             scene
-                .add_primitive(name, Primitive::Imported { mesh }, None, Some(Transform::at(glam::Vec3::from_slice(&at))))
+                .add_primitive(
+                    name,
+                    Primitive::Imported { mesh, texture: None },
+                    None,
+                    Some(Transform::at(glam::Vec3::from_slice(&at))),
+                )
                 .unwrap();
         }
         scene

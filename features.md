@@ -430,7 +430,128 @@ Classify wall voxels by air
   ~20–30k bricks must stay interactive. Acceptance: building-v2 relays
   to bricks and scrubs from assembled to fully exploded at interactive
   frame rate.
-- [x] 43. **Wedge (right-triangle prism) primitive in scene-mcp.** Add
+- [x] 43. **Scan history, wall seeds, walls-mode debugging.** *Shipped
+  2026-10-13 (out of order, on direct user request after the Wallgrid
+  runs showed opaque output).* "I want to see each voxel grid, then the
+  result" — scan records (ring buffer of 20) with id/timestamp/mode/
+  report + annotation snapshot; `GET /api/scans`, `GET /api/scans/{id}`,
+  `POST /api/scans/{id}/show` re-activates a past overlay, DELETEs;
+  viewer 🗂 Scans accordion with Show/Delete. Wall seeds: click the
+  model to capture point + face normal, 🧩 Wall seed submits to
+  `POST /api/seeds` (list/clear/delete); cyan markers survive scan
+  replacements; walls mode snaps the per-side plane to the seed
+  (nearest extracted plane within step, else synthesizes from cells) so
+  the debug output shows why the densest cluster was the wrong plane.
+  Walls mode with `debug: true` draws every first-hit cell in the side
+  color; per-side report shows histogram bins, extracted planes with
+  coverage, seed match notes. Commit `ed45f96`.
+- [x] 44. **Generation task journal + `scene-gen status`.** *Shipped
+  2026-10-13.* Generation tasks used to poll silently — a killed CLI
+  lost the (billed) task id. `scene-gen` now journals every submitted
+  task (`backend`, id, kind, images, timestamp) to `tmp/gen-tasks.json`
+  immediately after the backend accepts it; the poll loop prints status
+  + progress + elapsed on every change (flushed, so redirected logs are
+  live). `scene-gen status [TASK_ID]` lists the journal (newest first)
+  and queries Meshy for live status/progress/`model_urls.glb`; task
+  journal is provider-agnostic (Tripo logs here too once it grows one).
+- [ ] 45. **Wire the generation pipeline end-to-end in code.** *Queued
+  2026-10-13. Today only the massing call is code (`scene-gen massing`,
+  task journal + status); photo prep and mesh post are manual CLI
+  calls over scratch scripts.* One `scene-gen pipeline <photos...>`
+  (or per-stage commands) that chains: resize (~1600px) → moondream
+  detect (subject bbox) → crop → GrabCut background removal
+  (scene-iopaint container) → `massing` → manifold weld
+  (--tolerance 0.0002) → decimate (--target-faces 100000) → mat
+  re-export via scene-gltf. Intermediates land in `tmp/gen/<task>/`,
+  the final `-mat` GLB in `work/`. Every stage idempotent and
+  skippable (`--from <stage>`, `--until <stage>`) so a step can be
+  redone without repeating the paid Meshy call. Acceptance: running
+  the pipeline on the 5 new photos reproduces
+  `work/decimated/building-v3-dec-mat.glb` from scratch with no
+  manual steps; a rerun with `--from massing` reuses the existing
+  intermediates.
+- [x] 46. **Preserve UVs + material/texture through the scene-gltf round
+  trip.** *Shipped 2026-10-13. `scene-core::MeshData` gained
+  `tex_coords: Vec<f32>` (serde-default for old saves) and
+  `Primitive::Imported` gained `texture: Option<TextureData>` (encoded
+  image bytes + mime, verbatim). Export writes TEXCOORD_0 only when the
+  full vertex set has UVs, embeds the image as a buffer-view image with
+  a shared repeat/linear sampler and a white base-color material,
+  deduplicating identical payloads. Import restores UVs only when every
+  merged primitive has them, and takes the first primitive's
+  base-color image (buffer-view images only). Round-trip tests: textured
+  quad (byte-identical texture, stable across two passes), UV-less box
+  regression, and a foreign GLB (extras stripped, generator removed)
+  imports as textured opaque.*
+- [x] 47. **Satellite terrain import (`get_terrain` tool).** *Shipped
+  2026-10-13. New `crates/scene-geo`: web-mercator tile math, terrarium
+  DEM decode (R*256+G+B/256-32768, bilinear with edge-clamped centers),
+  Esri World Imagery fetch, heightmap mesh builder (Y-up metres, CCW
+  from above, area-weighted normals, UVs matching the imagery tile,
+  ground at the request point = y0). `get_terrain {lat, lon, zoom?,
+  samples?, parent?}` tool: spawn_blocking fetch (ureq, not reqwest),
+  provenance + attribution in part notes (survives the GLB round trip
+  via extras.part). Verified end-to-end: Grand Canyon z12 (elevation
+  777.8 m at point, probe agreed 776.8 m; rim-to-river relief correct),
+  Matterhorn z11 (4284.9 m); textured GLB (image + texture +
+  TEXCOORD_0) served by scene-api at /api/scene.glb. This checkout
+  moved to port 8789 — the stale pre-#46 release scene-api still on
+  8787 silently strips tex_coords/texture from pushed scenes.*
+
+- [x] 48. **Google Photorealistic 3D Tiles import — punted 2026-10-13.**
+  *Closed without starting: API key + Google display-ToS friction not
+  worth it while the scene-geo path (terrain + imagery, no key) covers
+  the geo need. Revisit if photoreal city meshes become necessary.*
+  Approach for the record: Google Map Tiles API serves 3D Tiles whose
+  leaf content is `.glb` — walk the tileset JSON (serde_json + reqwest),
+  fetch leaf GLBs, import through the existing foreign-geometry path,
+  tiles in `tmp/` only (no caching beyond session per ToS).
+- [ ] 49. **Adopt loadfu as the GLB import path.** *Queued 2026-10-13
+  after reviewing `vendor/loadfu` (multi-asset steps 1–4 done: AssetData
+  with meshes/materials/textures/nodes, GLB UV+material+hierarchy
+  parsing, meshopt-compressed GLB decode behind feature). Load-only —
+  our scene-gltf writer stays (#46 already shipped the write side on
+  feat/geo).* Plan: path-dep on vendor/loadfu, pinned; extend
+  `scene-core::MeshData` with `vertex_colors`/`material_index`
+  (loadfu-mirroring names; tex_coords already landed with #46) plus a
+  Scene-level material/texture sidecar for verbatim round-trip;
+  `import_glb_bytes` becomes loadfu::parse_asset → arena mapping
+  (retire ~200 lines of hand parsing; put_scene/import_glb signatures
+  unchanged). Acceptance: import
+  `work/decimated/building-v3-manifold-uv-tex.glb` → export → identical
+  UV/material/texture per gltf_info; loadfu fixtures round-trip.
+  **Open decision:** extras/part-info capture — prefer extending loadfu
+  upstream (one NodeData field) over a side-channel extras pass in
+  scene-gltf.
+- [x] 50. **viewer2 as the phone client — photos, log relay, PWA.** *Queued
+  2026-10-17; shipped 2026-10-18.* viewer2 gains the mobile-client features the old web viewer
+  has, so one Svelte app serves desktop and phone: 📷 capture button
+  (file input `accept="image/*" capture="environment"` → POST /api/photos
+  `{name, data_url}` — no HTTPS needed, unlike getUserMedia), Photos
+  accordion (thumbnail grid from GET /api/photos + /api/photos/{id},
+  delete, count, refresh on SSE `photos` events), log relay (console +
+  window.onerror batched to POST /api/log `{entries}` every 500 ms so
+  `get_viewer_logs` covers viewer2), and a PWA manifest + icons for
+  Add-to-Home-Screen. Acceptance: over LAN on Android, capture uploads a
+  photo the agent reads via `get_viewer_photos`; `get_viewer_logs` shows
+  viewer2 console entries; the page installs with an icon.
+- [x] 51. **Retire the old `viewer/`; viewer2 is the viewer.** *Shipped
+  2026-10-18.* Deleted `viewer/` (recoverable in git history); scene-api
+  `/` now redirects to `/viewer2/` and the `/viewer` static nest is gone.
+  README/architecture/viewer-ui-spec updated — the spec stays as the
+  functional reference for behaviors viewer2 has yet to grow (scan UI,
+  annotations controls, photo-cam frusta, videos).
+- [x] 52. **Transforms in `get_tree`/`list_objects` JSON.** *Shipped
+  2026-10-18.* TreeNode and ObjectSummary now carry a `transform` (TRS,
+  metres, Y-up) whenever a node's transform is non-identity — omitted
+  otherwise so default trees stay compact. Makes placement visible from
+  the tree without a `get_node` round-trip per node (motivated by moving
+  the 395b house within its project file). Unit test
+  `tree_transform_only_when_non_identity`.
+
+- [x] 53. **Wedge (right-triangle prism) primitive in scene-mcp.** Add
+  *(shipped on feat/cad as #43/#44 in this checkout; renumbered 53/54 here — the geo checkout independently used #43/#44 for scan history
+  and the gen task journal while feat/cad was in flight)*
   `add_primitive` kind `wedge`: a right-triangle cross-section extruded
   along one axis — dims give the two legs and the extrusion length;
   hypotenuse runs from the top of one leg to the end of the other
@@ -440,7 +561,7 @@ Classify wall voxels by air
   as a solid triangular prism in the viewer and exports correctly in the
   GLB; used to replace the stepped triangular leg plates on
   work/pool-table-7ft-v2.glb.
-- [x] 44. **Sketch → extrude primitive (curved profiles).** Add
+- [x] 54. **Sketch → extrude primitive (curved profiles).** Add
   `add_primitive` kind `extrude`: a 2D profile of line + arc segments
   (DXF-style bulge vertices: `[x, y, bulge]`, bulge = tan(θ/4), 0 =
   straight) in the XZ plane, extruded along Y, optional hole contours;

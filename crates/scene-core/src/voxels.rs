@@ -482,7 +482,7 @@ mod tests {
             scene
                 .add_primitive(
                     name,
-                    Primitive::Imported { mesh },
+                    Primitive::Imported { mesh, texture: None },
                     None,
                     Some(Transform::at(glam::Vec3::from_slice(&at))),
                 )

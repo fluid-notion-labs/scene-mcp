@@ -14,7 +14,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, options, post, put};
+use axum::routing::{delete, get, options, post, put};
 use axum::Router;
 use scene_core::Scene;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use tokio_stream::StreamExt;
 use tower_http::services::ServeDir;
 
-pub const DEFAULT_ADDR: &str = "127.0.0.1:8787";
+pub const DEFAULT_ADDR: &str = "0.0.0.0:8787";
 
 /// Shared scene state (clonable handle; handlers share one scene).
 /// `photo_rev` increments on every photo-list or photo-camera change, so
@@ -48,6 +48,12 @@ pub struct AppState {
     annotation_rev: Arc<tokio::sync::watch::Sender<u64>>,
     /// User-initiated scan runner state (viewer Scan panel).
     scan: Arc<ScanState>,
+    /// Completed scan results (viewer Scans list): last report plus the
+    /// final annotation set, so past scans can be re-shown.
+    scans: Arc<Mutex<Vec<ScanRecord>>>,
+    /// User-placed wall seeds (click a wall in the viewer → known-good
+    /// plane point for the wall scan).
+    seeds: Arc<Mutex<Vec<Seed>>>,
 }
 
 /// Voxel grid from the most recent voxels-mode run, so layout mode can
@@ -86,6 +92,50 @@ impl Default for ScanState {
             fit: Mutex::new(None),
         }
     }
+}
+
+/// A completed scan: report text plus the final annotation set, kept so
+/// the viewer can list past scans and re-show any of them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScanRecord {
+    pub id: u64,
+    pub ts_ms: u64,
+    pub mode: String,
+    pub path: String,
+    pub footprint: Option<String>,
+    pub report: String,
+    pub annotations: Vec<Annotation>,
+}
+
+/// Short form for the list endpoint (no annotations).
+#[derive(Clone, Debug, Serialize)]
+pub struct ScanMeta {
+    pub id: u64,
+    pub ts_ms: u64,
+    pub mode: String,
+    pub path: String,
+    pub footprint: Option<String>,
+    pub report: String,
+}
+
+/// A user-placed wall seed: a clicked point on a wall that the next
+/// wall scan should treat as a known-good plane point. Point is in raw
+/// GLB coordinates (as loaded by the viewer).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Seed {
+    pub id: u64,
+    pub point: [f64; 3],
+    /// Face normal at the click point (raw GLB axes), best effort.
+    #[serde(default)]
+    pub normal: [f64; 3],
+}
+
+/// Request body for POST /api/seeds.
+#[derive(Deserialize)]
+struct SeedInput {
+    point: [f64; 3],
+    #[serde(default)]
+    normal: [f64; 3],
 }
 
 /// A translucent overlay box in scene coordinates, drawn by the viewer.
@@ -221,6 +271,284 @@ impl PhotoStore {
 }
 
 // --- videos -----------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Entity tree + visibility.
+//
+// The Projects view shows entities: projects -> models -> scans (later:
+// photos, videos, terrain). Scans were previously in-memory only; they
+// now persist to work/.scans.json. Visibility is a three-state inherit
+// cascade (like nested keymaps/CSS): each entity may hold an explicit
+// "on"/"off" override in work/.visibility.json; unset nodes inherit
+// their parent's effective value, and the root defaults to "on".
+
+fn scans_path() -> std::path::PathBuf {
+    static_path("work").join(".scans.json")
+}
+
+fn load_scans() -> Vec<ScanRecord> {
+    let text = std::fs::read_to_string(scans_path()).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_scans(scans: &[ScanRecord]) {
+    let _ = std::fs::create_dir_all(static_path("work"));
+    if let Ok(json) = serde_json::to_string_pretty(scans) {
+        let _ = std::fs::write(scans_path(), json);
+    }
+}
+
+/// Sparse map of visibility overrides: entity key -> "on" | "off".
+/// Absent = inherit. Keys: model/dir urls ("/work/..."), scans
+/// ("scan:<id>") — same key scheme as tombstones for file entities.
+fn visibility_path() -> std::path::PathBuf {
+    static_path("work").join(".visibility.json")
+}
+
+fn load_visibility() -> std::collections::BTreeMap<String, String> {
+    let text = std::fs::read_to_string(visibility_path()).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_visibility(map: &std::collections::BTreeMap<String, String>) {
+    let _ = std::fs::create_dir_all(static_path("work"));
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = std::fs::write(visibility_path(), json);
+    }
+}
+
+/// A node of the entity tree: projects contain models, models contain
+/// their scans. Two visibility channels per node (both three-state
+/// "inherit"|"on"|"off"):
+/// - `vis`/`eff`: the node's OWN rendering (non-cascading eye).
+/// - `sub_vis`/`sub_eff`: the visibility passed down to descendants
+///   (cascading eye). Own visibility falls back to the subtree
+///   setting, so a cascade-off hides the node too.
+#[derive(Clone, Debug, serde::Serialize)]
+struct EntityNode {
+    name: String,
+    /// "dir" | "model" | "scan".
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scan_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ts_ms: Option<u64>,
+    vis: String,
+    eff: String,
+    sub_vis: String,
+    sub_eff: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<EntityNode>,
+}
+
+impl EntityNode {
+    fn dir(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: "dir".into(),
+            url: None,
+            disabled: None,
+            scan_id: None,
+            mode: None,
+            report: None,
+            ts_ms: None,
+            vis: "inherit".into(),
+            eff: "on".into(),
+            sub_vis: "inherit".into(),
+            sub_eff: "on".into(),
+            children: Vec::new(),
+        }
+    }
+}
+
+/// Build the entity tree: file system models + persisted scans nested
+/// under the model they were run against (scan.path == url w/o slash).
+/// Visibility overrides are looked up per node; `eff` cascades.
+fn build_entity_tree(
+    scans: &[ScanRecord],
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> EntityNode {
+    let tombstones = load_tombstones();
+    let mut root = EntityNode::dir("entities");
+    root.eff = "on".into();
+    // fixtures/ is dev-only content (sample scenes); it stays on disk and
+    // remains loadable by URL, but is not part of the project browser.
+    for root_name in ["work"] {
+        let mut node = EntityNode::dir(root_name);
+        let mut models: Vec<(String, String)> = Vec::new();
+        let mut stack = vec![(static_path(root_name), String::new())];
+        while let Some((dir, rel)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    let rel_child =
+                        if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                    stack.push((path, rel_child));
+                } else if name.to_ascii_lowercase().ends_with(".glb") {
+                    models.push((rel.clone(), name));
+                }
+            }
+        }
+        models.sort();
+        for (dir, name) in models {
+            let url = if dir.is_empty() {
+                format!("/{root_name}/{name}")
+            } else {
+                format!("/{root_name}/{dir}/{name}")
+            };
+            let disabled = tombstones.contains(&url);
+            let mut cur = &mut node;
+            if !dir.is_empty() {
+                for part in dir.split('/') {
+                    let idx = cur.children.iter().position(|c| c.name == part);
+                    let idx = match idx {
+                        Some(i) => i,
+                        None => {
+                            cur.children.push(EntityNode::dir(part));
+                            cur.children.len() - 1
+                        }
+                    };
+                    cur = &mut cur.children[idx];
+                }
+            }
+            let mut model = EntityNode::dir(name.clone());
+            model.kind = "model".into();
+            model.url = Some(url.clone());
+            model.disabled = if disabled { Some(true) } else { None };
+            let path_no_slash = url.trim_start_matches('/').to_string();
+            let mut scans_here: Vec<&ScanRecord> = scans
+                .iter()
+                .filter(|s| s.path == path_no_slash)
+                .collect();
+            scans_here.sort_by_key(|s| s.ts_ms);
+            for s in scans_here {
+                let name = match &s.footprint {
+                    Some(fp) => format!("{} #{} ({fp})", s.mode, s.id),
+                    None => format!("{} #{}", s.mode, s.id),
+                };
+                model.children.push(EntityNode {
+                    name,
+                    kind: "scan".into(),
+                    url: None,
+                    disabled: None,
+                    scan_id: Some(s.id),
+                    mode: Some(s.mode.clone()),
+                    report: Some(s.report.clone()),
+                    ts_ms: Some(s.ts_ms),
+                    vis: "inherit".into(),
+                    eff: "on".into(),
+                    sub_vis: "inherit".into(),
+                    sub_eff: "on".into(),
+                    children: Vec::new(),
+                });
+            }
+            cur.children.push(model);
+        }
+        root.children.push(node);
+    }
+    // Apply the visibility override map top-down: every node's key is
+    // its url (files/dirs) or "scan:<id>"; explicit values win, absent
+    // values inherit the parent's effective visibility.
+    apply_vis(&mut root, "", "on", overrides);
+    root
+}
+
+fn apply_vis(
+    node: &mut EntityNode,
+    key: &str,
+    parent_sub_eff: &str,
+    overrides: &std::collections::BTreeMap<String, String>,
+) {
+    // Subtree (cascade) channel: explicit value or inherit from parent.
+    let sub_vis = overrides
+        .get(&format!("sub:{key}"))
+        .cloned()
+        .unwrap_or_else(|| "inherit".into());
+    node.sub_vis = sub_vis.clone();
+    node.sub_eff = if sub_vis == "inherit" {
+        parent_sub_eff.to_string()
+    } else {
+        sub_vis
+    };
+    // Own (non-cascading) channel: explicit value, else the subtree
+    // setting (a cascade-off hides the node itself as well).
+    let vis = overrides
+        .get(&format!("self:{key}"))
+        .cloned()
+        .unwrap_or_else(|| "inherit".into());
+    node.vis = vis.clone();
+    node.eff = if vis == "inherit" {
+        node.sub_eff.clone()
+    } else {
+        vis
+    };
+    for child in &mut node.children {
+        let child_key = if child.kind == "scan" {
+            format!("scan:{}", child.scan_id.unwrap_or(0))
+        } else {
+            match &child.url {
+                Some(u) => u.clone(),
+                // Intermediate directory: key is the path so far.
+                None => format!("{}/{}", key.trim_end_matches('/'), child.name),
+            }
+        };
+        apply_vis(child, &child_key, &node.sub_eff, overrides);
+    }
+}
+
+/// GET /api/entities — the unified entity tree with visibility state.
+async fn entity_tree(State(state): State<AppState>) -> Response {
+    let overrides = load_visibility();
+    let scans = state.scans.lock().expect("scan list lock").clone();
+    cors_json(build_entity_tree(&scans, &overrides))
+}
+
+#[derive(Deserialize)]
+struct VisibilityReq {
+    /// Entity key: "/work/..." for files/dirs, "scan:<id>" for scans.
+    key: String,
+    /// "self" (non-cascading) or "sub" (cascading); default "self".
+    #[serde(default)]
+    channel: String,
+    /// "on" | "off" set an explicit override; anything else clears it
+    /// (back to inherit).
+    vis: String,
+}
+
+/// POST /api/visibility — set or clear one entity's visibility override
+/// on one channel. Stored sparsely as "<channel>:<key>"; absent =
+/// inherit.
+async fn set_visibility(
+    State(_state): State<AppState>,
+    axum::Json(req): axum::Json<VisibilityReq>,
+) -> Response {
+    let channel = match req.channel.as_str() {
+        "sub" => "sub",
+        _ => "self",
+    };
+    let map_key = format!("{channel}:{}", req.key);
+    let mut map = load_visibility();
+    match req.vis.as_str() {
+        "on" | "off" => {
+            map.insert(map_key, req.vis.clone());
+        }
+        _ => {
+            map.remove(&map_key);
+        }
+    }
+    save_visibility(&map);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
 
 /// Timelapse / walk-around videos uploaded from the viewer ("🎬 Video"
 /// button) — the input for the frame-grabber → SfM pipeline (#22–#24).
@@ -440,6 +768,8 @@ impl Default for AppState {
             videos: Default::default(),
             annotations: Default::default(),
             scan: Default::default(),
+            scans: std::sync::Arc::new(std::sync::Mutex::new(load_scans())),
+            seeds: Default::default(),
         }
     }
 }
@@ -463,6 +793,8 @@ impl AppState {
             videos: Default::default(),
             annotations: Default::default(),
             scan: Default::default(),
+            scans: std::sync::Arc::new(std::sync::Mutex::new(load_scans())),
+            seeds: Default::default(),
         }
     }
 }
@@ -531,7 +863,8 @@ async fn projects() -> impl axum::response::IntoResponse {
     use axum::Json;
     let tombstones = load_tombstones();
     let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None, disabled: None };
-    for root_name in ["fixtures", "work"] {
+    // fixtures/ intentionally excluded from the browser (dev-only samples).
+    for root_name in ["work"] {
         let root = static_path(root_name);
         let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None, disabled: None };
         // Collect (relative dir, name) for every .glb, then build the tree.
@@ -618,12 +951,13 @@ async fn set_tombstone(
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { Redirect::temporary("/viewer/") }))
+        .route("/", get(|| async { Redirect::temporary("/viewer2/") }))
         .route("/health", get(health))
         .route("/favicon.ico", get(favicon))
         .route("/api/tree", get(tree))
         .route("/api/projects", get(projects))
         .route("/api/projects/tombstone", post(set_tombstone))
+        .route("/api/save-glb", post(save_glb))
         .route("/api/bom", get(bom))
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
@@ -640,6 +974,28 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/scan/stop",
             get(scan_stop_status),
+        )
+        .route(
+            "/api/scans",
+            get(list_scans).delete(clear_scans),
+        )
+        .route(
+            "/api/scans/{id}",
+            get(get_scan).delete(delete_scan),
+        )
+        .route(
+            "/api/scans/{id}/show",
+            post(show_scan),
+        )
+        .route("/api/entities", get(entity_tree))
+        .route("/api/visibility", post(set_visibility))
+        .route(
+            "/api/seeds",
+            get(list_seeds).post(post_seed).delete(clear_seeds),
+        )
+        .route(
+            "/api/seeds/{id}",
+            delete(delete_seed).options(cors_ok),
         )
         .route(
             "/api/photos",
@@ -665,7 +1021,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/photos", options(cors_ok))
         .route("/api/videos", options(cors_ok))
         .route("/api/scene", options(cors_ok))
-        .nest_service("/viewer", static_dir("viewer"))
+
+        .nest_service("/viewer2", static_dir("viewer2/dist"))
         .nest_service("/fixtures", static_dir("fixtures"))
         .nest_service("/work", static_dir("work"))
         .layer(middleware::from_fn(cors))
@@ -748,6 +1105,58 @@ async fn put_scene(State(state): State<AppState>, req: Request) -> Response {
     let _ = state.version.send(version);
     tracing::debug!(version, bytes = body.len(), source, "scene replaced");
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Save a GLB body into `work/decimated/`. Used by the viewer's
+/// downrez save button: the decimation happens client-side (saves
+/// server CPU), the API just persists the result. `tris` (query) is
+/// recorded in the response for the client to display; the file name
+/// normally already carries it.
+#[derive(Deserialize)]
+struct SaveGlbQuery {
+    /// File name (sanitized); ".glb" is appended when missing.
+    name: String,
+    /// Triangle count reported by the client after client-side
+    /// decimation, echoed in the response.
+    tris: Option<usize>,
+}
+
+async fn save_glb(
+    axum::extract::Query(q): axum::extract::Query<SaveGlbQuery>,
+    req: Request,
+) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 256 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => return bad_request(e),
+    };
+    let clean: String = q
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .collect();
+    if clean.is_empty() || clean.starts_with('.') || clean.contains("..") {
+        return bad_request(format!("invalid name: {}", q.name));
+    }
+    let name = if clean.to_ascii_lowercase().ends_with(".glb") {
+        clean
+    } else {
+        format!("{clean}.glb")
+    };
+    let dir = static_path("work").join("decimated");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return bad_request("cannot create work/decimated");
+    }
+    let path = dir.join(&name);
+    if std::fs::write(&path, &body).is_err() {
+        return bad_request(format!("write failed: {name}"));
+    }
+    let url = format!("/work/decimated/{name}");
+    tracing::info!(bytes = body.len(), tris = q.tris, "saved {url}");
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({ "path": url, "tris": q.tris, "bytes": body.len() }).to_string(),
+    )
+        .into_response()
 }
 
 /// Accept viewer log entries (batched POSTs from the viewer's console
@@ -841,7 +1250,10 @@ async fn put_annotations(State(state): State<AppState>, req: Request) -> Respons
 }
 
 async fn clear_annotations(State(state): State<AppState>) -> Response {
-    state.annotations.lock().expect("annotation lock").clear();
+    // Seeds stay visible across "clear boxes" — they're user-placed
+    // references, not scan output.
+    let seeds = seed_annotations(&state);
+    *state.annotations.lock().expect("annotation lock") = seeds;
     let rev = *state.annotation_rev.borrow() + 1;
     let _ = state.annotation_rev.send(rev);
     ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
@@ -881,6 +1293,8 @@ struct ScanRequest {
     /// Desired wall-grid voxel edge in metres (fit/sheets mode, default
     /// 0.09; k adapts to the measured wall thickness).
     target_step: Option<f64>,
+    /// Walls mode: visualize every probe first-hit as a cell box.
+    debug: Option<bool>,
 }
 
 async fn scan_status(State(state): State<AppState>) -> Response {
@@ -984,7 +1398,43 @@ async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
             .running
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let msg = match res {
-            Ok(summary) => format!("done: {summary}"),
+            Ok(summary) => {
+                // Keep the result: report + final annotation set, so the
+                // viewer can list past scans and re-show any of them.
+                let record = ScanRecord {
+                    id: task_state
+                        .scans
+                        .lock()
+                        .expect("scan list lock")
+                        .last()
+                        .map(|r| r.id + 1)
+                        .unwrap_or(1),
+                    ts_ms: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0),
+                    mode: task_req.mode.clone(),
+                    path: task_req.path.clone(),
+                    footprint: task_req.footprint.clone(),
+                    report: summary.clone(),
+                    annotations: task_state
+                        .annotations
+                        .lock()
+                        .expect("annotation lock")
+                        .clone(),
+                };
+                let mut scans = task_state.scans.lock().expect("scan list lock");
+                scans.push(record.clone());
+                // Persisted (they are first-class entities now). Ring:
+                // keep the most recent 200.
+                if scans.len() > 200 {
+                    let excess = scans.len() - 200;
+                    scans.drain(0..excess);
+                }
+                drop(scans);
+                save_scans(&task_state.scans.lock().expect("scan list lock"));
+                format!("done: {summary}")
+            }
             Err(e) => format!("failed: {e}"),
         };
         *task_state.scan.progress.lock().expect("scan progress") = msg;
@@ -994,12 +1444,199 @@ async fn scan_start(State(state): State<AppState>, req: Request) -> Response {
 
 /// The background scan body: import the GLB, run the chosen algorithm
 /// with visualization callbacks that publish into the annotation store.
+// --- scan history (completed scan records) ---------------------------------
+
+async fn list_scans(State(state): State<AppState>) -> Response {
+    let metas: Vec<ScanMeta> = state
+        .scans
+        .lock()
+        .expect("scan list lock")
+        .iter()
+        .map(|r| ScanMeta {
+            id: r.id,
+            ts_ms: r.ts_ms,
+            mode: r.mode.clone(),
+            path: r.path.clone(),
+            footprint: r.footprint.clone(),
+            report: r.report.clone(),
+        })
+        .collect();
+    cors_json(metas)
+}
+
+async fn get_scan(State(state): State<AppState>, path: axum::extract::Path<u64>) -> Response {
+    let id = *path;
+    let rec = state
+        .scans
+        .lock()
+        .expect("scan list lock")
+        .iter()
+        .find(|r| r.id == id)
+        .cloned();
+    match rec {
+        Some(r) => cors_json(r),
+        None => not_found("no such scan"),
+    }
+}
+
+/// Re-show a past scan: its annotation list becomes the live overlay.
+async fn show_scan(State(state): State<AppState>, path: axum::extract::Path<u64>) -> Response {
+    let id = *path;
+    let rec = state
+        .scans
+        .lock()
+        .expect("scan list lock")
+        .iter()
+        .find(|r| r.id == id)
+        .cloned();
+    match rec {
+        Some(r) => {
+            let mut list = r.annotations;
+            list.extend(seed_annotations(&state));
+            *state.annotations.lock().expect("annotation lock") = list;
+            bump_annotation_rev(&state);
+            ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+        }
+        None => not_found("no such scan"),
+    }
+}
+
+async fn delete_scan(State(state): State<AppState>, path: axum::extract::Path<u64>) -> Response {
+    let id = *path;
+    {
+        let mut scans = state.scans.lock().expect("scan list lock");
+        scans.retain(|r| r.id != id);
+        save_scans(&scans);
+    }
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+async fn clear_scans(State(state): State<AppState>) -> Response {
+    state.scans.lock().expect("scan list lock").clear();
+    save_scans(&[]);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+// --- wall seeds (click a wall in the viewer → known-good plane point) -------
+
+async fn list_seeds(State(state): State<AppState>) -> Response {
+    cors_json(state.seeds.lock().expect("seed lock").clone())
+}
+
+async fn post_seed(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let input: SeedInput = match serde_json::from_slice(&body) {
+        Ok(i) => i,
+        Err(e) => return bad_request(e),
+    };
+    let mut seeds = state.seeds.lock().expect("seed lock");
+    let id = seeds.last().map(|s| s.id + 1).unwrap_or(1);
+    let seed = Seed { id, point: input.point, normal: input.normal };
+    tracing::info!(seed = id, "wall seed placed at [{:.2}, {:.2}, {:.2}]", seed.point[0], seed.point[1], seed.point[2]);
+    seeds.push(seed);
+    drop(seeds);
+    // Make the new seed visible right away.
+    let mut list = state.annotations.lock().expect("annotation lock").clone();
+    let s = seed_annotations(&state);
+    list.retain(|a| !a.id.starts_with("seed-"));
+    list.extend(s);
+    *state.annotations.lock().expect("annotation lock") = list;
+    bump_annotation_rev(&state);
+    ([(header::CONTENT_TYPE, "application/json")], id.to_string()).into_response()
+}
+
+async fn delete_seed(State(state): State<AppState>, path: axum::extract::Path<u64>) -> Response {
+    let id = *path;
+    state.seeds.lock().expect("seed lock").retain(|s| s.id != id);
+    let mut list = state.annotations.lock().expect("annotation lock").clone();
+    list.retain(|a| a.id != format!("seed-{id}"));
+    *state.annotations.lock().expect("annotation lock") = list;
+    bump_annotation_rev(&state);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+async fn clear_seeds(State(state): State<AppState>) -> Response {
+    state.seeds.lock().expect("seed lock").clear();
+    let mut list = state.annotations.lock().expect("annotation lock").clone();
+    list.retain(|a| !a.id.starts_with("seed-"));
+    *state.annotations.lock().expect("annotation lock") = list;
+    bump_annotation_rev(&state);
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+/// World-space box (center, size; divided by `scale` for the viewer)
+/// for an extracted plane marker. Mirrors scene-core's private
+/// `plane_box`, using the public Plane extent helpers.
+#[allow(clippy::too_many_arguments)]
+fn plane_box_local(
+    sc: &scene_core::scan::SideScan,
+    plane: &scene_core::scan::Plane,
+    face: f64,
+    sign: char,
+    axis: usize,
+    mins_s: [f64; 3],
+    maxs_s: [f64; 3],
+    p: &scene_core::scan::ScanParams,
+    scale: [f64; 3],
+) -> Option<([f32; 3], [f32; 3])> {
+    let (hlo, hhi) = plane.height_extent(p);
+    let (slo_frac, shi_frac) = plane.strip_extent(sc.n_strips);
+    let b = if axis == 0 { 2usize } else { 0usize };
+    let slo = mins_s[b] + slo_frac * (maxs_s[b] - mins_s[b]);
+    let shi = mins_s[b] + shi_frac * (maxs_s[b] - mins_s[b]);
+    if shi - slo < 1e-3 || hhi - hlo < 1e-3 {
+        return None;
+    }
+    let inward = if sign == '-' { 1.0 } else { -1.0 };
+    let pa = face + inward * (plane.distance + p.step / 2.0);
+    let mut center = [0.0f32; 3];
+    let mut size = [0.0f32; 3];
+    center[axis] = (pa / scale[axis]) as f32;
+    size[axis] = 0.06;
+    center[b] = ((slo + shi) / 2.0 / scale[b]) as f32;
+    size[b] = ((shi - slo) / scale[b]) as f32;
+    center[1] = (((mins_s[1] + hlo) + (mins_s[1] + hhi)) / 2.0 / scale[1]) as f32;
+    size[1] = ((hhi - hlo) / scale[1]) as f32;
+    Some((center, size))
+}
+
+/// Markers for the user's wall seeds, appended to every annotation
+/// publish so they stay visible while scans overwrite the overlay.
+fn seed_annotations(state: &AppState) -> Vec<Annotation> {
+    state
+        .seeds
+        .lock()
+        .expect("seed lock")
+        .iter()
+        .map(|s| Annotation {
+            id: format!("seed-{}", s.id),
+            center: [
+                s.point[0] as f32,
+                s.point[1] as f32,
+                s.point[2] as f32,
+            ],
+            size: [0.35, 0.35, 0.35],
+            color: Some("#00e5ff".into()),
+            label: None,
+        })
+        .collect()
+}
+
+fn bump_annotation_rev(state: &AppState) {
+    let rev = *state.annotation_rev.borrow() + 1;
+    let _ = state.annotation_rev.send(rev);
+}
+
 fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
     use std::sync::atomic::Ordering;
     let publish = |list: &[Annotation]| {
-        *state.annotations.lock().expect("annotation lock") = list.to_vec();
-        let rev = *state.annotation_rev.borrow() + 1;
-        let _ = state.annotation_rev.send(rev);
+        let mut all = list.to_vec();
+        all.extend(seed_annotations(state));
+        *state.annotations.lock().expect("annotation lock") = all;
+        bump_annotation_rev(state);
     };
     let cancelled = || state.scan.cancel.load(Ordering::Relaxed);
     let set_progress = |s: &str| *state.scan.progress.lock().expect("scan progress") = s.to_string();
@@ -1016,8 +1653,9 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                 .ok_or_else(|| anyhow::anyhow!("footprint expects WxD, got {fp}"))?;
             let w: f64 = w.trim().parse()?;
             let d: f64 = d.trim().parse()?;
-            let (mins, maxs) = scene_core::sweep::bbox(&tris);
-            let dims = [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]];
+            // Body dims, not the raw AABB: Meshy base skirts extend
+            // the AABB and would stretch the footprint mapping.
+            let dims = scene_core::sweep::body_dims(&tris, 0.5);
             scene_core::sweep::suggested_scale(dims, [w, d])
         }
         None => [1.0; 3],
@@ -1100,7 +1738,7 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
             // planes, one color per side, divided by scale like the MCP
             // tool does (the viewer shows the raw unscaled GLB).
             {
-                let (mins, maxs) = scene_core::sweep::bbox(&tris);
+                let (mins, maxs) = scene_core::sweep::body_bbox(&tris, 0.5);
                 let colors = ["#ff6b6b", "#4d8dff", "#46d17a", "#35d6e0"];
                 let mut list: Vec<Annotation> = Vec::new();
                 for (i, s) in fit.sides.iter().enumerate() {
@@ -1319,71 +1957,226 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
                 margin: 4.0,
             };
             let pause = std::time::Duration::from_millis(req.pause_ms.unwrap_or(200));
-            let (bmin, _) = scene_core::sweep::bbox(&tris);
+            let debug = req.debug.unwrap_or(false);
+            let (bmin, bmax) = scene_core::sweep::bbox(&tris);
             let band_y0 = bmin[1] * scale[1] + params.hlo;
             let band_y1 = bmin[1] * scale[1] + params.hhi;
-            let mut planes: Vec<Annotation> = Vec::new();
+            // Bounding box in scan (scaled) coordinates; plane distances
+            // are relative to these faces.
+            let mins_s = [bmin[0] * scale[0], bmin[1] * scale[1], bmin[2] * scale[2]];
+            let maxs_s = [bmax[0] * scale[0], bmax[1] * scale[1], bmax[2] * scale[2]];
             let mut last_side = String::new();
             let mut last_move = f64::NEG_INFINITY;
+            // Probe animation only; planes are extracted afterwards so
+            // user seeds can override the choice.
             let mut cb = |ev: &scene_core::scan::ScanEvent| {
                 use scene_core::scan::ScanEvent;
                 if cancelled() {
                     return; // the scan loop checks the flag per row
                 }
-                match ev {
-                    ScanEvent::Probe { side, center, size } => {
-                        let axis = if side.starts_with('x') { 2 } else { 0 };
-                        if *side != last_side {
-                            last_side = side.clone();
-                            last_move = f64::NEG_INFINITY;
-                            set_progress(&format!("scanning side {side}"));
+                if let ScanEvent::Probe { side, center, size } = ev {
+                    let axis = if side.starts_with('x') { 2 } else { 0 };
+                    if *side != last_side {
+                        last_side = side.clone();
+                        last_move = f64::NEG_INFINITY;
+                        set_progress(&format!("scanning side {side}"));
+                    }
+                    let cur = center[axis] as f64;
+                    if cur <= last_move + 1e-6 {
+                        return;
+                    }
+                    last_move = cur;
+                    std::thread::sleep(pause);
+                    let mut c = div(center);
+                    let mut s = div(size);
+                    c[1] = ((band_y0 + band_y1) / 2.0 / scale[1]) as f32;
+                    s[1] = ((band_y1 - band_y0) / scale[1]) as f32;
+                    let probe = [Annotation {
+                        id: "probe".into(),
+                        center: c,
+                        size: s,
+                        color: Some("#ffd94f".into()),
+                        label: None,
+                    }];
+                    publish(&probe);
+                }
+            };
+            let scans =
+                scene_core::scan::scan(&scene, scale, &params, Some(&mut cb), Some(&state.scan.cancel))?;
+
+            set_progress("extracting planes");
+            let side_color = |side: &str| match side {
+                "x-" => "#ff6b6b",
+                "x+" => "#4d8dff",
+                "z-" => "#46d17a",
+                _ => "#35d6e0",
+            };
+            // Assign each user seed to a side (from the clicked face
+            // normal; nearest bbox face when no normal) and compute its
+            // plane distance in scan coordinates.
+            let mut seed_d: std::collections::HashMap<String, (u64, f64)> =
+                std::collections::HashMap::new();
+            for s in state.seeds.lock().expect("seed lock").iter() {
+                let sp = [s.point[0] * scale[0], s.point[1] * scale[1], s.point[2] * scale[2]];
+                let (axis, sign) = if s.normal[0].abs() > s.normal[2].abs() {
+                    (0usize, if s.normal[0] < 0.0 { '-' } else { '+' })
+                } else if s.normal[2].abs() > 1e-6 {
+                    (2usize, if s.normal[2] < 0.0 { '-' } else { '+' })
+                } else {
+                    let dxm = sp[0] - mins_s[0];
+                    let dxp = maxs_s[0] - sp[0];
+                    let dzm = sp[2] - mins_s[2];
+                    let dzp = maxs_s[2] - sp[2];
+                    let cands = [(0usize, '-', dxm), (0, '+', dxp), (2, '-', dzm), (2, '+', dzp)];
+                    let best = cands
+                        .iter()
+                        .min_by(|a, b| a.2.partial_cmp(&b.2).unwrap())
+                        .unwrap();
+                    (best.0, best.1)
+                };
+                let side = format!("{}{}", ['x', 'y', 'z'][axis], sign);
+                let face = if sign == '-' { mins_s[axis] } else { maxs_s[axis] };
+                let inward = if sign == '-' { 1.0 } else { -1.0 };
+                let d = (sp[axis] - face) * inward;
+                seed_d.insert(side, (s.id, d));
+            }
+
+            let mut ann: Vec<Annotation> = Vec::new();
+            let mut summary: Vec<String> = Vec::new();
+            for sc in &scans {
+                let side = sc.side.clone();
+                let axis = if side.starts_with('x') { 0usize } else { 2usize };
+                let sign = side.chars().last().unwrap_or('-');
+                let face = if sign == '-' { mins_s[axis] } else { maxs_s[axis] };
+                let inward = if sign == '-' { 1.0f64 } else { -1.0 };
+                let color = side_color(&side);
+                let total = sc.n_h * sc.n_strips;
+                let mut planes = scene_core::scan::extract_planes(sc, &params, 6, 4);
+                planes.retain(|p| p.coverage(total) >= 0.02);
+
+                // Seed override: snap to the nearest extracted plane, or
+                // build one from the cells at the seed distance.
+                let mut chosen: Option<scene_core::scan::Plane> = None;
+                let mut seed_note = String::new();
+                if let Some((sid, d)) = seed_d.get(&side) {
+                    let best = planes
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, b| {
+                            (a.1.distance - d).abs().partial_cmp(&(b.1.distance - d).abs()).unwrap()
+                        });
+                    match best {
+                        Some((_, p)) if (p.distance - d).abs() <= params.step => {
+                            seed_note = format!(
+                                "seed #{sid} d={d:.2} matched plane at {:.2}",
+                                p.distance
+                            );
+                            chosen = Some(p.clone());
                         }
-                        let cur = center[axis] as f64;
-                        if cur <= last_move + 1e-6 {
-                            return;
+                        _ => {
+                            let cells = sc.cells_at(*d, params.step);
+                            if cells.len() >= 4 {
+                                let dist = cells
+                                    .iter()
+                                    .map(|&(h, s)| sc.hits[h * sc.n_strips + s].unwrap())
+                                    .sum::<f64>()
+                                    / cells.len() as f64;
+                                seed_note = format!(
+                                    "seed #{sid} d={d:.2} built plane from {} cells at {dist:.2}",
+                                    cells.len()
+                                );
+                                chosen = Some(scene_core::scan::Plane { distance: dist, cells });
+                            } else {
+                                seed_note = format!(
+                                    "seed #{sid} d={d:.2} unmatched ({}/4+ cells)",
+                                    cells.len()
+                                );
+                            }
                         }
-                        last_move = cur;
-                        std::thread::sleep(pause);
-                        let mut c = div(center);
-                        let mut s = div(size);
-                        c[1] = ((band_y0 + band_y1) / 2.0 / scale[1]) as f32;
-                        s[1] = ((band_y1 - band_y0) / scale[1]) as f32;
-                        let mut list = planes.clone();
-                        list.push(Annotation {
-                            id: "probe".into(),
+                    }
+                }
+
+                // Dominant plane (seeded or densest) in the side color;
+                // remaining planes faint gray for comparison.
+                if let Some(pl) = &chosen {
+                    if let Some((c, s)) = plane_box_local(sc, pl, face, sign, axis, mins_s, maxs_s, &params, scale) {
+                        ann.push(Annotation {
+                            id: format!("plane-{side}-dom"),
                             center: c,
                             size: s,
-                            color: Some("#ffd94f".into()),
-                            label: None,
-                        });
-                        publish(&list);
-                    }
-                    ScanEvent::Plane { side, center, size, .. } => {
-                        let color = match side.as_str() {
-                            "x-" => "#ff6b6b",
-                            "x+" => "#4d8dff",
-                            "z-" => "#46d17a",
-                            _ => "#35d6e0",
-                        };
-                        planes.push(Annotation {
-                            id: format!("plane-{side}-{}", planes.len()),
-                            center: div(center),
-                            size: div(size),
                             color: Some(color.into()),
                             label: None,
                         });
                     }
                 }
-            };
-            let scans =
-                scene_core::scan::scan(&scene, scale, &params, Some(&mut cb), Some(&state.scan.cancel))?;
-            publish(&planes);
-            let summary = scans
-                .iter()
-                .map(|sc| format!("{}: {} cells hit", sc.side, sc.hits.iter().flatten().count()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            Ok(summary)
+                for (i, p) in planes.iter().enumerate() {
+                    if chosen.as_ref().is_some_and(|c| (c.distance - p.distance).abs() < 1e-6) {
+                        continue;
+                    }
+                    if let Some((c, s)) = plane_box_local(sc, p, face, sign, axis, mins_s, maxs_s, &params, scale) {
+                        ann.push(Annotation {
+                            id: format!("plane-{side}-{i}"),
+                            center: c,
+                            size: s,
+                            color: Some("#777777".into()),
+                            label: None,
+                        });
+                    }
+                }
+                // Debug: every probe first-hit as a thin cell box in the
+                // side color — shows what the extractor actually saw.
+                if debug {
+                    let b = if axis == 0 { 2usize } else { 0usize };
+                    for (i, h) in sc.hits.iter().enumerate() {
+                        let Some(d) = h else { continue };
+                        let h_i = i / sc.n_strips;
+                        let s_i = i % sc.n_strips;
+                        let lo_b = mins_s[b] + s_i as f64 * params.step;
+                        let ylo = mins_s[1] + params.hlo + h_i as f64 * params.hstep;
+                        let pa = face + inward * d;
+                        ann.push(Annotation {
+                            id: format!("hit-{side}-{i}"),
+                            center: [
+                                (pa / scale[axis]) as f32,
+                                ((ylo + params.hstep / 2.0) / scale[1]) as f32,
+                                ((lo_b + params.step / 2.0) / scale[b]) as f32,
+                            ],
+                            size: [
+                                (0.04 / scale[axis]) as f32,
+                                (params.hstep / scale[1]) as f32,
+                                (params.step / scale[b]) as f32,
+                            ],
+                            color: Some(color.into()),
+                            label: None,
+                        });
+                    }
+                }
+                let hist = sc
+                    .histogram(params.step)
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .map(|(d, n)| format!("{d:.2}:{n}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let plane_list = planes
+                    .iter()
+                    .map(|p| format!("{:.2}({:.0}%)", p.distance, p.coverage(total) * 100.0))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let dom = chosen
+                    .as_ref()
+                    .map(|p| format!(" dominant {:.2}", p.distance))
+                    .unwrap_or_default();
+                summary.push(format!(
+                    "{}: {} hits, bins [{hist}], planes {plane_list}{dom}{}",
+                    side,
+                    sc.hits.iter().flatten().count(),
+                    if seed_note.is_empty() { String::new() } else { format!(", {seed_note}") }
+                ));
+            }
+            publish(&ann);
+            Ok(summary.join("\n  "))
         }
         _ => anyhow::bail!("unknown mode"),
     }
@@ -1701,6 +2494,14 @@ fn body_is_json(body: &[u8]) -> bool {
 
 fn bad_request(e: impl std::fmt::Display) -> Response {
     (StatusCode::BAD_REQUEST, format!("{e}")).into_response()
+}
+
+fn not_found(e: impl std::fmt::Display) -> Response {
+    (StatusCode::NOT_FOUND, format!("{e}")).into_response()
+}
+
+fn cors_json<T: serde::Serialize>(value: T) -> Response {
+    axum::Json(value).into_response()
 }
 
 fn internal(e: impl std::fmt::Display) -> Response {

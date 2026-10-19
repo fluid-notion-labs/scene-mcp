@@ -117,7 +117,9 @@ rejects scale on parametric primitives, rolling the node back), `rename`,
 `set_transform` (rejects scale on parametric nodes), `set_part_info`,
 `reparent` (cycle-checked — the target may
 not be inside the moved subtree, covering self-reparent), `remove_subtree`,
-`get_tree` (recursive `TreeNode` summaries), and `bill_of_materials`
+`get_tree` (recursive `TreeNode` summaries; each carries a `transform`
+(TRS, metres, Y-up) when non-identity — omitted otherwise so default
+trees stay compact), and `bill_of_materials`
 (aggregates `PartInfo` over a subtree by `part_id`, summing quantities,
 deterministic sort; `BomEntry.material` surfaces the rendered material
 (e.g. "timber MGP10 (H2F)") when the nodes carrying that part_id that have
@@ -128,9 +130,19 @@ aggregation all live in core; the MCP layer is a thin façade.
 
 **Export** (`export_glb`): builds a `gltf-json::Root` plus one binary
 buffer. Each node becomes a glTF node with TRS; meshed nodes reference
-accessors into the binary chunk (POSITION/NORMAL/INDEX, 4-byte-aligned
-buffer views, min/max computed for POSITION). Then hand-rolled GLB chunk
-writing: `glTF` magic, JSON chunk (`0x4E4F534A`), BIN chunk (`0x004E4942`).
+accessors into the binary chunk (POSITION/NORMAL/INDEX/TEXCOORD_0,
+4-byte-aligned buffer views, min/max computed for POSITION). Then
+hand-rolled GLB chunk writing: `glTF` magic, JSON chunk (`0x4E4F534A`),
+BIN chunk (`0x004E4942`).
+
+UVs (`MeshData.tex_coords`, 2 floats per vertex) are written as a
+TEXCOORD_0 accessor only when the full vertex set has them. Imported
+nodes with an attached texture (`TextureData` — encoded image bytes +
+mime, kept on `Primitive::Imported`) get their image embedded as a
+buffer-view image with a shared repeat/linear sampler and a white
+base-color material bound to it; identical texture payloads are
+deduplicated into one image. Nodes without a texture fall back to the
+part-material base color below.
 
 Node `extras` carry:
 
@@ -164,9 +176,14 @@ optional — the glTF default for a material-less primitive is
 **Import** (`import_glb`): parses with the read-oriented `gltf` crate
 (GLB with embedded blob only — external-buffer `.gltf` is rejected in v0).
 Own exports round trip fully: names, hierarchy, part metadata, `scene_id`,
-and parametric dimensions are all restored. Foreign GLBs (e.g. Blender
-exports) import as `Primitive::Imported` opaque meshes hanging off the new
-scene root — visible and BOM-inert, but not editable.
+parametric dimensions, UVs and attached textures are all restored.
+Foreign GLBs (e.g. Blender exports) import as `Primitive::Imported`
+opaque meshes hanging off the new scene root — visible and BOM-inert,
+but not editable. TEXCOORD_0 survives only when every primitive of a
+mesh has it (merged partial UV sets would map arbitrary vertices to
+garbage coordinates); the texture comes from the first primitive's
+base-color image, embedded buffer-view images only (external URI images
+are skipped, same policy as external buffers).
 
 ## MCP surface (`scene-mcp`)
 
@@ -186,6 +203,11 @@ from serde+`schemars` param types), plus the tree as a resource:
   (wall-anchored grid: dominant plane per side, per-side wall thickness
   via inward axis-ray crossings, voxel edge = thickness/k, origin
   shifted so outer planes sit on voxel boundaries; `scene-core::wallgrid`;
+  anchoring uses the body bbox (0.5%-trimmed vertices, `sweep::body_bbox`)
+  rather than the raw AABB — generative meshes carry a base skirt that
+  would skew faces — and a dominant plane farther than 0.5 m from the
+  body face is rejected in favour of the face itself (marked `fallback`,
+  excluded from the thickness median when clean sides exist);
   the fit is stored in session state for `voxel_scan align`),
   `voxel_scan(path, footprint?, voxel?, step?, animate?, align?, debug?)`
   (exhaustive occupancy sweep, exact triangle-voxel clipping, rayon
@@ -214,6 +236,9 @@ from serde+`schemars` param types), plus the tree as a resource:
   material per entry), `set_part_features(id, features)` (full replace,
   validated), `get_part_features(id)` (text table + JSON)
 - **Serialization** — `export_glb(path?)`, `import_glb(path, parent?)`
+- **Geo** — `get_terrain(lat, lon, zoom?, samples?, parent?)` and
+  `get_terrain_area(lat, lon, span_m, zoom?, samples?, parent?)`
+  (multi-tile square, stitched mosaic; see `scene-geo` below)
 
 `scene_new`/`scene_open` accept arbitrary filesystem paths — fine for local
 stdio use, flagged for the M5 Cloudflare/auth milestone.
@@ -273,6 +298,11 @@ over core operations so the surface can move to a Cloudflare Worker
 unchanged.
 
 - `GET /health` — liveness.
+- `POST /api/save-glb?name=X&tris=N` — persist a GLB body to
+  `work/decimated/X.glb` (name sanitized, `.glb` appended, 256 MB cap).
+  Backs the viewer's downrez save button: decimation runs client-side
+  (meshopt WASM in the browser), the API only stores the result and
+  echoes the triangle count.
 - `GET /api/tree` — `get_tree(None, None)` as JSON.
 - `GET /api/bom` — `bill_of_materials(None)` as JSON.
 - `GET /api/scene.glb` — current scene exported in memory
@@ -301,11 +331,57 @@ unchanged.
   fov degrees defaulting to 50). `DELETE` on the same path clears it.
   Photo uploads/deletes/camera changes bump a `photo_rev` watch, which the
   events stream relays as a `photos` SSE event.
-- Static: `/viewer/` and `/fixtures/` served from the repo directories
-  (relative paths with a source-tree fallback, so `cargo run` works from
-  anywhere); `/` redirects to `/viewer/`. The viewer is therefore normally
-  served by scene-api itself (same origin, no CORS needed); any other
-  static server over the repo root also works.
+- `POST /api/scan` — start a background scan over a GLB (`{path,
+  footprint?, voxel?, mode, debug?}`); modes `voxels`, `walls`, `layout`,
+  `fit`, `sheets` (fit/sheets = wall-grid fitting and sheet labeling over
+  `scene-core::wallgrid`). One scan at a time (409 otherwise). Progress is
+  published as annotations live; `GET /api/scan` reports `{mode, progress,
+  running, voxels}` — on completion `progress` is rewritten to
+  `"done: <report>"`. `DELETE /api/scan` cancels.
+- `GET|PUT|DELETE /api/annotations` — the transient overlay channel:
+  scan progress and seed markers are wireframe boxes here (not in the
+  scene), replaced by each new scan; changes bump an `annotation_rev`
+  watch relayed as an `annotations` SSE event.
+- `GET /api/scans` — scan history: the last 200 completed scans with
+  id/timestamp/mode/report, `GET /api/scans/{id}` full record including
+  the annotations snapshot, `POST /api/scans/{id}/show` re-activates a
+  past scan's annotations as the live overlay, `DELETE /api/scans/{id}`
+  and `DELETE /api/scans` remove records. Records persist in
+  `work/.scans.json` across restarts.
+- `GET /api/entities` — the entity tree: `project → model → scan` nodes
+  (dirs/models walked from `fixtures/` and `work/`, scans nested under
+  the model their `path` names). Each node carries two three-state
+  visibility channels (`self` / `sub`), described under /api/visibility
+  below, with server-computed effective values.
+- `POST /api/visibility` — set one visibility override:
+  `{key, channel, vis}` where key is `"/work/..."` for files/dirs or
+  `"scan:<id>"` for scans, channel is `self` (the entity's own
+  rendering, non-cascading) or `sub` (cascading to descendants), and
+  `vis` is `on`/`off` (explicit override) or anything else (reset to
+  inherit). Stored sparsely in `work/.visibility.json` as
+  `"<channel>:<key>"`; absent = inherit = follow the parent's subtree
+  channel (root defaults on; a node's own visibility falls back to its
+  own subtree setting, so a cascade-off hides the node too). This is
+  the nested-keymap/CSS-cascade merge model: explicit leaf values win,
+  everything else inherits.
+- `GET|POST|DELETE /api/seeds` (+ `DELETE /api/seeds/{id}`) — wall seeds:
+  `{point, normal}` in raw GLB coordinates, collected by clicking in the
+  viewer; the walls mode uses them to pick/snap the plane per side
+  instead of trusting the densest cluster. Seeds render as cyan markers
+  through the annotations channel and survive scan replacements.
+- Static: `/viewer2/` serves the Svelte 5 SPA (`viewer2/dist`, built with
+  `npm run build` in `viewer2/`); `/` redirects there. The browser viewer
+  (desktop + phone): live scene, entity tree, SSE sync, 📷 capture (file
+  input `capture=environment` — no secure context needed) → `/api/photos`,
+  photo strip with delete, console/error relay to `/api/log`
+  (`get_viewer_logs` sees viewer2), and a PWA manifest + icons for
+  Add-to-Home-Screen over plain http LAN. The old no-build `viewer/` was
+  retired 2026-10-18 — recoverable in git history if a behavioral
+  reference is needed.
+- Static: `/fixtures/` served from the repo directory (relative paths with
+  a source-tree fallback, so `cargo run` works from anywhere); scene-api
+  normally serves the viewer itself (same origin, no CORS needed), and any
+  other static server over the repo root also works.
 
 CORS headers (`*`) on all responses so a viewer served from a different
 origin/port still works. No auth — same caveat as the MCP filesystem
@@ -350,6 +426,16 @@ scene-api's photo store.
 
 The 🎬 Video button uploads a timelapse/walk-around video — raw bytes in
 the body, filename in the `?name=` query — to the video store below.
+A separate 📷 camera-capture button opens the device camera (mobile) and
+uploads the shot through the same photo store.
+
+The Scan panel runs scans against the loaded model and shows progress;
+the 🧱 Wallgrid button chains fit → sheets (polling `GET /api/scan` until
+`progress` starts with `done:`) in one click. A 🗂 Scans accordion lists
+the scan history (Show re-activates a record's annotations, Delete
+removes it); clicking the model collects a wall seed (point + face
+normal via the normal matrix) shown in the info panel with a 🧩 Wall seed
+submit button; seeds and scan state persist in `localStorage`.
 
 Spatial features (`extras.part.features`) render as translucent
 role-coloured plane overlays with edge outlines, built in the node's local
@@ -431,8 +517,12 @@ The viewer must run on the user's Mac Pro 5,1: pre-GCN AMD (r600
 kernel driver), no Vulkan possible (no r600 Vulkan driver; llvmpipe's
 Vulkan dies at `vkCreateDevice`), GL 4.6 core via Mesa/EGL works.
 The patched sources live in our GitHub forks, one patch branch per
-upstream release, wired through `[patch.crates-io]` in the workspace
-`Cargo.toml` (Cargo.lock pins the revisions):
+upstream release. As of 2026-10-14 the fork wiring is **machine-local**:
+branch `macpro-5-1/r600` carries the `[patch.crates-io]` block (not
+pushed); **main stays on crates.io bevy 0.19** and the r600 runtime
+workarounds in the viewer code are opt-in via `SCENE_VIEWER_R600=1`
+(set machine-locally through an untracked `.cargo/config.toml`).
+Cargo.lock pins the fork revisions on the r600 branch:
 
 - **fluid-notion-labs/bevy-r600** — fork of bevyengine/bevy, branch
   `r600-0.19.1` off the `v0.19.1` tag. The umbrella `bevy` crate (repo
@@ -524,6 +614,51 @@ provider roles in `docs/sfm-providers.md`). One backend shipped so far:
   they slot into `default_providers()`'s escalation order
   (visloc → glomap → colmap → hloc).
 
+## Generative massing (`scene-gen`)
+
+Turns a few photos of a real building into a textured massing GLB
+(feature #29). Hosted generators only; scale comes from a known
+footprint, never from the generator.
+
+- Providers: `GenProvider` trait (`probe`, `massing`);
+  `MeshyProvider` (Meshy REST: inline base64 data URIs,
+  `/openapi/v1/multi-image-to-3d` for 2–4 images,
+  `/openapi/v1/image-to-3d` for one; polls to `SUCCEEDED`, downloads
+  `model_urls.glb`) and `TripoProvider` (V3 REST, upload → poll).
+  Keys from `--api-key`, env, or `env/.env`.
+- CLI: `scene-gen probe|inspect|sweep|walls|massing|single`.
+  `massing <front..4 views>` writes the GLB (`--out`), prints raw dims
+  and the scale factors that match `--footprint WxD`.
+- **Task journal + status** (2026-10-13): every submitted task is
+  recorded to `tmp/gen-tasks.json` before polling (backend, id, kind,
+  images, timestamp), so a killed CLI never loses a billed task id;
+  the poll loop prints status + progress + elapsed on every change.
+  `scene-gen status [TASK_ID]` lists the journal (newest first) and
+  queries the backend for live status/progress/result URL.
+- **Manual stages around it** (not wired in code yet — scratch scripts
+  under `tmp/`, gitignored; queued as #45):
+  1. *Photo prep*: resize to ~1600 px (`magick`), crop to the subject
+     bbox from a moondream detection pass (Workers AI
+     `moondream3.1-9B-A2B`; scripts in `tmp/v3/`), GrabCut background
+     removal (`tmp/segment_house.py` from the manifold checkout, run
+     inside the `scene-iopaint` container; composites on neutral gray).
+     Foreground clutter (bikes, cars) is deliberately *not* removed —
+     the voxel scan discards it downstream.
+  2. *Mesh post*: weld + decimate with the vendored manifold pipeline
+     (`vendor/manifold`, prebuilt `sv_stage_weld_vertices
+     --tolerance 0.0002` then `sv_stage_decimate --target-faces
+     100000`); ~6.4M tris → ~100k, matching building-v2's working
+     size. Decimation drops UVs.
+  3. *Material*: the decimated GLB has no material, and glTF's default
+     (metallic 1.0) renders black under ambient-only light — re-export
+     through `scene-gltf` (import into scene-mcp, `export_glb`), which
+     writes an explicit PBR default (neutral gray [0.72,0.72,0.72],
+     metallic 0) per d640257. This is the `-mat` suffix convention.
+  Working files: `work/building-v3.glb` (raw Meshy, 194 MB),
+  `work/building-v3-welded.glb`, `work/decimated/building-v3-dec.glb`,
+  `work/decimated/building-v3-dec-mat.glb` (the model loaded in the
+  viewer and used by scans).
+
 ## Repository layout
 
 ```
@@ -537,6 +672,17 @@ crates/scene-frames/  video → frames: LRU frame grabber, blur ranking,
                       JPG export (ffmpeg subprocess, CLI-first)
 crates/scene-sfm/     SfM provider trait + COLMAP backend, binary model
                       parser (CLI-first)
+crates/scene-gen/     generative massing providers (Meshy/Tripo), GLB
+                      inspection/sweep/walls CLI, task journal
+crates/scene-geo/     satellite/aerial data: web-mercator tiles, terrarium
+                      DEM decode + Esri World Imagery → heightmap mesh with
+                      draped texture. Single-tile (`get_terrain`) and
+                      multi-tile square (`get_terrain_area`, DEM/imagery
+                      mosaics re-encoded to one JPEG); no-key sources,
+                      blocking fetch — call under spawn_blocking. Terrain
+                      frame (right-handed so renders match a map):
+                      north = +Z, west = +X, east = −X; y = 0 at the
+                      request point
 crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0–B3)
 vendor/               local checkouts of patch forks (untracked):
                       bevy-r600, wgpu-r600, upstream bevy reference

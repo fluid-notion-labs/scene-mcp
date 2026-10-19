@@ -36,7 +36,7 @@ fn collect(node: &TreeNode, parent: glam::Mat4, scene: &Scene, out: &mut Vec<Tri
         None => parent,
     };
     if let Some(n) = n {
-        if let Some(Primitive::Imported { mesh }) = &n.mesh {
+        if let Some(Primitive::Imported { mesh, .. }) = &n.mesh {
             for tri in mesh.indices.chunks(3) {
                 let mut t: Tri = [[0.0; 3]; 3];
                 for (vi, &idx) in tri.iter().enumerate() {
@@ -153,6 +153,43 @@ pub fn steps(slabs: &[Slab], axis: char, threshold: f32) -> Vec<(usize, f32, f32
         }
     }
     out
+}
+
+/// Body bounding box robust to sparse fringe geometry: generative
+/// meshes (Meshy & friends) often carry a sloped base skirt that
+/// extends the raw AABB well past the model, which then skews every
+/// face-anchored computation. Percentile-trims `trim_pct` percent of
+/// vertices off each end per axis (e.g. 0.5); pass 0 for the exact
+/// bbox.
+pub fn body_bbox(tris: &[Tri], trim_pct: f64) -> ([f64; 3], [f64; 3]) {
+    if trim_pct <= 0.0 {
+        return bbox(tris);
+    }
+    let mut vals: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for t in tris {
+        for v in t {
+            for a in 0..3 {
+                vals[a].push(v[a]);
+            }
+        }
+    }
+    let mut mins = [0.0f64; 3];
+    let mut maxs = [0.0f64; 3];
+    for a in 0..3 {
+        vals[a].sort_by(|x, y| x.partial_cmp(y).unwrap());
+        let n = vals[a].len();
+        let lo = (((n as f64 - 1.0) * trim_pct / 100.0).floor() as usize).min(n - 1);
+        let hi = (((n as f64 - 1.0) * (100.0 - trim_pct) / 100.0).ceil() as usize).min(n - 1);
+        mins[a] = vals[a][lo] as f64;
+        maxs[a] = vals[a][hi] as f64;
+    }
+    (mins, maxs)
+}
+
+/// Body dimensions (see [`body_bbox`]): robust per-axis extents.
+pub fn body_dims(tris: &[Tri], trim_pct: f64) -> [f64; 3] {
+    let (mins, maxs) = body_bbox(tris, trim_pct);
+    [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]]
 }
 
 /// Per-axis scale to apply to a mesh so its footprint matches real-world

@@ -48,12 +48,15 @@ fn workspace_root() -> std::path::PathBuf {
 }
 
 fn main() {
-    // No Vulkan here: the r600 (HD 5770) card has no Vulkan driver, and
-    // llvmpipe's Vulkan dies at device creation (cooperativeMatrix). GL 4.6
-    // via EGL works, so default to the GL backend. Note: LIBGL_ALWAYS_SOFTWARE
-    // in ~/.bashrc forces llvmpipe and must be unset (see zed wrapper there).
-    if std::env::var_os("WGPU_BACKEND").is_none() {
-        // Safe: main start, no other threads exist yet.
+    // r600 profile (HD 5770: no Vulkan driver, llvmpipe's Vulkan dies at
+    // device creation; GL 4.6 via EGL works) is OPT-IN so main stays
+    // portable: set SCENE_VIEWER_R600=1 machine-locally, e.g. via
+    // [env] in an untracked .cargo/config.toml. See docs/bevy-viewer.md.
+    let r600 = std::env::var_os("SCENE_VIEWER_R600").is_some();
+    if r600 && std::env::var_os("WGPU_BACKEND").is_none() {
+        // Default to the GL backend. LIBGL_ALWAYS_SOFTWARE in ~/.bashrc
+        // forces llvmpipe and must be unset on this machine (see zed
+        // wrapper there). Safe: main start, no other threads exist yet.
         unsafe { std::env::set_var("WGPU_BACKEND", "gl") };
     }
     // Flags: --headless (no window, offscreen render target), --api <url.
@@ -106,16 +109,16 @@ fn main() {
                 })
                 .set(RenderPlugin {
                     render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-                        // r600 (HD 5770) allows 0 storage buffers in the
-                        // VERTEX shader stage, but wgpu reports the stage-
-                        // independent GL_MAX_SHADER_STORAGE_BLOCKS (compute),
-                        // so bevy picks storage bindings and GL rejects the
-                        // pipeline ("Too many vertex shader storage blocks").
-                        // Force 0 so bevy uses uniform-buffer bindings instead.
-                        // (constrained_limits, not limits: with the default
-                        // Functionality priority bevy overwrites limits with
-                        // the adapter's.)
-                        constrained_limits: Some(WgpuLimits {
+                        // r600 profile only: the HD 5770 allows 0 storage
+                        // buffers in the VERTEX shader stage, but wgpu reports
+                        // the stage-independent GL_MAX_SHADER_STORAGE_BLOCKS
+                        // (compute), so bevy picks storage bindings and GL
+                        // rejects the pipeline ("Too many vertex shader storage
+                        // blocks"). Force 0 so bevy uses uniform-buffer
+                        // bindings instead. (constrained_limits, not limits:
+                        // with the default Functionality priority bevy
+                        // overwrites limits with the adapter's.)
+                        constrained_limits: r600.then(|| WgpuLimits {
                             max_storage_buffers_per_shader_stage: 0,
                             ..Default::default()
                         }),
