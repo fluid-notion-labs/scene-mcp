@@ -653,4 +653,40 @@ Classify wall voxels by air
   above the house base inside the footprint; viewer shows flat pad +
   smooth graded skirt, no z-fighting with the house base; house mesh
   and imagery untouched.
+  *Scale corrected first (2026-10-19): the scan records
+  (`.scans.json` mode "fit") give the real footprint 10×12 m;
+  `suggested_scale` on body dims (skirt-trimmed 1.501×0.345×1.748)
+  → house node scale [6.6628, 6.7628, 6.8642] via /api/transform
+  (footprint now 10×12 m, height 2.33 m, base y ≈ −1.36 — placement
+  and the graded pad come with the grading step).*
+- [ ] 58. **Guides: building dimensions + settable block boundaries.**
+  *Planned 2026-10-19 (user request; "kinda involved").*
+  Building guides (viewer2 first): when a building is selected,
+  show its real-world dimensions as labelled guides — 3D bounding
+  box with W×D×H edge labels (from world AABB, live-updated on
+  transform edits); plus a ground scale reference (metre scale bar
+  or 2 m tick grid on the terrain) as a settings toggle. Bevy gets
+  read-only dimension text later.
+  Block boundaries: settable property/lot lines drawn on the
+  terrain. Data model: `boundaries: [{id, label, points: [[x,z],
+  ...]}]` in scene extras of the GLB; API to read/update them
+  (reuse the /api/transform write path: atomic tmp+rename + SSE);
+  viewer2 draw mode: click terrain to drop corners (raycast),
+  preview polyline while drawing, click first point or Enter to
+  close; edit mode to drag existing corner points; rendered as
+  prominent lines with labels at the midpoint; settings toggle to
+  show/hide. Acceptance: draw a rectangle around the house lot,
+  reload persists it, points editable, labels readable, drawn lines
+  hug the terrain surface.
+- [ ] 59. **Walk mode: WASD + optional gravity.**
+  *Planned 2026-10-19 (user request, "if it's not too hard").*
+  viewer2 settings toggle "Walk mode (WASD)": pointer-lock mouse
+  look, WASD moves relative to view yaw, Shift sprints, Space/E up
+  and Q/C down; separate "Gravity" toggle: when on, the eye stays
+  ~1.6 m above the ground (raycast down against terrain + house
+  meshes) so you can't fly through hills; when off, free fly. Orbit
+  controls are suspended while walk mode is active. Toggle state
+  persisted like other settings. Acceptance: toggle in Settings,
+  smooth ground-following walk over the graded terrain pad, no
+  clipping through the house, easy exit back to orbit (Esc).
   ◀ HERE
