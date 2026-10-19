@@ -30,7 +30,7 @@ explorations repo (which symlinks this directory as `research/scene-mcp/scene-mc
 - `crates/scene-frames/` — frame grabber for timelapse / walk-around videos: ffmpeg decode with LRU + keyframe seek, blur ranking, JPG export of the selected set. CLI `info|blur|export`.
 - `crates/scene-sfm/` — backend-neutral `SfmProvider` trait + types (`FrameSet`, `Camera`, `Intrinsic`, `Point3dRgb`, `SfmResult`), COLMAP model parser, `ColmapProvider` (CLI subprocess). CLI `probe|reconstruct|show`.
 - `scripts/remote-sfm/` — GPU runner script (RunPod instance + R2 data plane; design in `docs/gpu-runner.md`).
-- `vendor/` — third-party sources kept as research references (colmap, glomap, Hierarchical-Localization, visloc-rs, cloudrust-mcp, dev-relay).
+- `vendor/` — third-party sources kept as research references (colmap, glomap, Hierarchical-Localization, visloc-rs, cloudrust-mcp, dev-relay, loadfu, manifold, meshopt*, vtkio, csgrs-src symlink → scene-mcp-materials, blender — shallow clone for keymap/transform research).
 - `workflows/` — workflow packs (M3.5).
 - `fixtures/`, `tests/` — sample GLBs and integration tests.
 - `docs/` — architecture documentation.
