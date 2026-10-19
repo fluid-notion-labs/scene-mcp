@@ -622,6 +622,9 @@ Classify wall voxels by air
   landscape rather than the house — same code path. Fix-up along the
   way: the constructor's `this.start` field shadowed the `start()`
   method (renamed to `origin`). Post-shipping tweaks from review: the
-  move key is **G** (Blender's grab; P kept as an alias), and the
-  ground grid is now a checkbox in Settings (persisted).*
+  move key is **G** (Blender's grab; P kept as an alias), the ground
+  grid is now a checkbox in Settings (persisted), and the camera pose
+  is saved (localStorage, on interaction end + settled-pose polling +
+  beforeunload) and restored on startup/reload; SSE reloads of the
+  same URL no longer re-frame the camera.*
   ◀ HERE

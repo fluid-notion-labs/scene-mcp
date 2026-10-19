@@ -39,6 +39,57 @@
     controls.dampingFactor = 0.08;
     controls.enableDamping = true;
 
+    // Camera pose persistence: last orbit position/target survives page
+    // reloads. Saved on every interaction end, restored at startup.
+    const CAMERA_KEY = 'viewer2.camera';
+    function saveCameraPose() {
+      try {
+        localStorage.setItem(
+          CAMERA_KEY,
+          JSON.stringify({
+            p: camera.position.toArray(),
+            t: controls.target.toArray()
+          })
+        );
+        return (
+          camera.position.toArray().join() + '|' + controls.target.toArray().join()
+        );
+      } catch {
+        return null;
+      }
+    }
+    function restoreCameraPose() {
+      try {
+        const raw = localStorage.getItem(CAMERA_KEY);
+        if (!raw) return false;
+        const { p, t } = JSON.parse(raw);
+        if (!Array.isArray(p) || !Array.isArray(t) || p.length !== 3 || t.length !== 3) return false;
+        camera.position.fromArray(p);
+        controls.target.fromArray(t);
+        const d = camera.position.distanceTo(controls.target);
+        camera.near = Math.max(d / 1000, 0.01);
+        camera.far = Math.max(d * 20, 500);
+        camera.updateProjectionMatrix();
+        controls.update();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    let restoredPose = restoreCameraPose();
+    let userMoved = false;
+    let lastLoadedUrl = null;
+    let lastSavedPose = null;
+    controls.addEventListener('start', () => {
+      userMoved = true;
+    });
+    controls.addEventListener('end', () => {
+      lastSavedPose = saveCameraPose();
+    });
+    // Damping keeps drifting after 'end' — also capture the settled pose:
+    // save on page leave and ~1 Hz from the render loop when it changed.
+    window.addEventListener('beforeunload', saveCameraPose);
+
     // Defaults are hard-coded here; the settings effect synchronises later.
     const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambient);
@@ -322,7 +373,16 @@
           addFeatureOverlays();
           setModelLoading(false);
           controls.enabled = true;
-          frameCamera();
+          // While the user hasn't touched the camera, keep applying the
+          // saved pose (startup fires several loads: sample, last model,
+          // SSE). No pose saved (or the user already interacted): re-frame
+          // only when the model actually changes — same-URL SSE reloads
+          // keep the camera where it is.
+          const havePose = !userMoved && restoreCameraPose();
+          if (!havePose && src !== lastLoadedUrl) {
+            frameCamera();
+          }
+          lastLoadedUrl = src;
           fetchTree();
           // Re-resolve the selection by scene_id — uuids change on reload
           // (transform edits rewrite the file and SSE reloads it).
@@ -416,9 +476,15 @@
     }
     window.addEventListener('resize', resize);
 
+    let rafCount = 0;
     let raf = requestAnimationFrame(function loop() {
       raf = requestAnimationFrame(loop);
       controls.update();
+      if (++rafCount % 60 === 0) {
+        const key =
+          camera.position.toArray().join() + '|' + controls.target.toArray().join();
+        if (key !== lastSavedPose) lastSavedPose = saveCameraPose();
+      }
       if (boxHelper) boxHelper.update();
       renderer.render(scene, camera);
 

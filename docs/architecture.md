@@ -397,7 +397,11 @@ unchanged.
   project-file models too (not just `/api/scene.glb`), and selection
   is re-resolved by `scene_id` after the reload. The ground grid is
   toggled from the Settings panel (persisted like the other
-  checkboxes).
+  checkboxes). The camera pose persists in localStorage
+  (`viewer2.camera`, saved on orbit end + settled-pose polling +
+  `beforeunload`): startup restores it and skips auto-framing until
+  the user interacts; same-URL SSE reloads keep the camera, only a
+  model *change* re-frames.
 - Static: `/fixtures/` served from the repo directory (relative paths with
   a source-tree fallback, so `cargo run` works from anywhere); scene-api
   normally serves the viewer itself (same origin, no CORS needed), and any
