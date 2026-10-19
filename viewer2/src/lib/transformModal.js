@@ -18,7 +18,8 @@ const AXES = {
   z: new THREE.Vector3(0, 0, 1),
 };
 
-export const MODE_NAMES = { p: 'move', r: 'rotate', s: 'scale' };
+// G (Blender's "grab") is the primary move key; P kept as an alias.
+export const MODE_NAMES = { g: 'move', p: 'move', r: 'rotate', s: 'scale' };
 
 export class TransformModal {
   /**

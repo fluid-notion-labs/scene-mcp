@@ -621,5 +621,7 @@ Classify wall voxels by air
   scene_id (selection box + info card intact). The test click hit the
   landscape rather than the house — same code path. Fix-up along the
   way: the constructor's `this.start` field shadowed the `start()`
-  method (renamed to `origin`).*
+  method (renamed to `origin`). Post-shipping tweaks from review: the
+  move key is **G** (Blender's grab; P kept as an alias), and the
+  ground grid is now a checkbox in Settings (persisted).*
   ◀ HERE

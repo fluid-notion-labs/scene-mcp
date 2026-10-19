@@ -387,14 +387,17 @@ unchanged.
   retired 2026-10-18 — recoverable in git history if a behavioral
   reference is needed.
   Modal transform editing (feature #56, `lib/transformModal.js`):
-  with a part selected, `P`/`R`/`S` start a Blender-style modal
+  with a part selected, `G` (Blender's grab; `P` as an alias) /`R`/`S`
+  start a Blender-style modal
   transform, `X`/`Y`/`Z` constrain to a world axis, the mouse drives a
   live preview on the node (HUD line shows mode/axis/delta),
   left-click/Enter confirms (→ `POST /api/transform`), Esc/right-click
   cancels. All math in world space converted to the node's parent
   frame; orbit is suspended during the modal. SSE `changed` reloads
   project-file models too (not just `/api/scene.glb`), and selection
-  is re-resolved by `scene_id` after the reload.
+  is re-resolved by `scene_id` after the reload. The ground grid is
+  toggled from the Settings panel (persisted like the other
+  checkboxes).
 - Static: `/fixtures/` served from the repo directory (relative paths with
   a source-tree fallback, so `cargo run` works from anywhere); scene-api
   normally serves the viewer itself (same origin, no CORS needed), and any

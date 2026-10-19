@@ -112,6 +112,10 @@
           north widget
         </label>
         <label class="row">
+          <input type="checkbox" bind:checked={app.settings.grid} />
+          grid
+        </label>
+        <label class="row">
           <input type="checkbox" bind:checked={app.settings.doubleSided} />
           double-sided
         </label>

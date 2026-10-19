@@ -248,7 +248,7 @@
           controls.enabled = true;
         }
         e.preventDefault();
-      } else if (k === 'p' || k === 'r' || k === 's') {
+      } else if (k === 'g' || k === 'p' || k === 'r' || k === 's') {
         startModal(k);
       }
     }
@@ -450,7 +450,7 @@
       }
     });
 
-    sceneApi = { load, ambient, dir, updateSelection, applyFeatureVisibility, gizmo, modal, startModal };
+    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__THREE = THREE; // test hook
     window.__viewer = { camera, controls, scene, modal }; // automation handle
@@ -486,6 +486,7 @@
     sceneApi.ambient.intensity = app.settings.ambient;
     sceneApi.dir.visible = app.settings.directional;
     sceneApi.dir.intensity = app.settings.directional ? 1.6 : 0;
+    sceneApi.grid.visible = app.settings.grid;
     sceneApi.applyFeatureVisibility(app.settings.showFeatures);
   });
 
