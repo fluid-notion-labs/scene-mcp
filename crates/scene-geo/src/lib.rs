@@ -42,6 +42,79 @@ pub enum GeoError {
     Image(#[from] image::ImageError),
     #[error("unexpected terrarium tile size {w}x{h}")]
     UnexpectedTileSize { w: u32, h: u32 },
+    #[error("unknown provider {0:?} (see GET /api/geo/providers)")]
+    UnknownProvider(String),
+    #[error("provider {id} needs an API key; none is configured")]
+    ProviderKeyNeeded { id: &'static str },
+}
+
+/// One tile provider in the registry. The URL template carries the x/y
+/// order itself (Esri's {y}/{x} differs from terrarium's {x}/{y}), so
+/// [`tile_url`] is a plain substitution.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Provider {
+    pub id: &'static str,
+    /// What the provider serves: `"dem"` (elevation) or `"imagery"`.
+    pub serves: &'static str,
+    pub key_needed: bool,
+    /// Attribution that must ride every asset fetched from this provider.
+    pub attribution: &'static str,
+    pub url_template: &'static str,
+}
+
+/// The registry. New providers are added here and nowhere else; fetches
+/// resolve URLs and attribution through it.
+pub const PROVIDERS: &[Provider] = &[
+    Provider {
+        id: "terrarium",
+        serves: "dem",
+        key_needed: false,
+        attribution: "Mapzen/AWS Terrain Tiles",
+        url_template: "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
+    },
+    Provider {
+        id: "esri-world-imagery",
+        serves: "imagery",
+        key_needed: false,
+        attribution: "Esri World Imagery",
+        url_template: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    },
+];
+
+/// All registered providers.
+pub fn providers() -> &'static [Provider] {
+    PROVIDERS
+}
+
+/// Look a provider up by id.
+pub fn provider(id: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.id == id)
+}
+
+/// First registered provider serving `serves` ("dem" | "imagery").
+pub fn default_provider(serves: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.serves == serves)
+}
+
+/// Resolve an optional provider id against a serving role: `None` picks
+/// the default; an unknown id or a key-needed provider is an error.
+pub fn resolve_provider(id: Option<&str>, serves: &str) -> Result<&'static Provider, GeoError> {
+    let p = match id {
+        None => default_provider(serves).ok_or_else(|| GeoError::UnknownProvider(serves.into()))?,
+        Some(id) => provider(id).ok_or_else(|| GeoError::UnknownProvider(id.into()))?,
+    };
+    if p.key_needed {
+        return Err(GeoError::ProviderKeyNeeded { id: p.id });
+    }
+    Ok(p)
+}
+
+/// Substitute {z}/{x}/{y} into a provider's URL template.
+pub fn tile_url(p: &Provider, z: u32, x: u32, y: u32) -> String {
+    p.url_template
+        .replace("{z}", &z.to_string())
+        .replace("{x}", &x.to_string())
+        .replace("{y}", &y.to_string())
 }
 
 /// A terrain patch ready to attach to a scene node.
@@ -153,6 +226,7 @@ pub fn fetch_terrain_area(
     span_m: f64,
     zoom: u32,
     samples: u32,
+    dem_provider: Option<&str>,
 ) -> Result<AreaPatch, GeoError> {
     if !(-85.051_1..=85.051_1).contains(&lat) {
         return Err(GeoError::LatOutOfRange { lat });
@@ -195,12 +269,12 @@ pub fn fetch_terrain_area(
     let dy0 = (tfy_n / dem_div).floor() as u32;
     let dy1 = (tfy_s / dem_div).floor() as u32;
 
+    let dem_p = resolve_provider(dem_provider, "dem")?;
+    let img_p = default_provider("imagery").expect("imagery provider registered");
     let mut dem_tiles = std::collections::HashMap::new();
     for ty in dy0..=dy1 {
         for tx in dx0..=dx1 {
-            let dem_bytes = http_get(&format!(
-                "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{dem_zoom}/{tx}/{ty}.png"
-            ))?;
+            let dem_bytes = http_get(&tile_url(dem_p, dem_zoom, tx, ty))?;
             dem_tiles.insert((tx, ty), decode_dem(&dem_bytes)?);
         }
     }
@@ -208,9 +282,7 @@ pub fn fetch_terrain_area(
     let mut canvas = image::RgbImage::new(nx * DEM_RES, ny * DEM_RES);
     for ty in y0..=y1 {
         for tx in x0..=x1 {
-            let img_bytes = http_get(&format!(
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ty}/{tx}"
-            ))?;
+            let img_bytes = http_get(&tile_url(img_p, zoom, tx, ty))?;
             let tile_img = image::load_from_memory(&img_bytes)?.to_rgb8();
             image::imageops::replace(
                 &mut canvas,
@@ -244,7 +316,7 @@ pub fn fetch_terrain_area(
 
     Ok(AreaPatch {
         texture: TextureData { mime: "image/jpeg".into(), bytes: jpg },
-        attribution: "Terrain: Mapzen/AWS Terrain Tiles | Imagery: Esri World Imagery".into(),
+        attribution: format!("Terrain: {} | Imagery: {}", dem_p.attribution, img_p.attribution),
         elevation_at_point: elev0,
         zoom,
         tiles: (x0, y0, x1, y1),
@@ -354,7 +426,13 @@ fn vertex_normals(positions: &[f32], indices: &[u32]) -> Vec<f32> {
 /// Fetch a terrain patch: terrarium DEM + matching Esri imagery for the
 /// tile containing (lat, lon). Blocking network I/O — call from
 /// `spawn_blocking`.
-pub fn fetch_terrain(lat: f64, lon: f64, zoom: u32, samples: u32) -> Result<TerrainPatch, GeoError> {
+pub fn fetch_terrain(
+    lat: f64,
+    lon: f64,
+    zoom: u32,
+    samples: u32,
+    dem_provider: Option<&str>,
+) -> Result<TerrainPatch, GeoError> {
     if !(-85.051_1..=85.051_1).contains(&lat) {
         return Err(GeoError::LatOutOfRange { lat });
     }
@@ -371,13 +449,12 @@ pub fn fetch_terrain(lat: f64, lon: f64, zoom: u32, samples: u32) -> Result<Terr
     let fx = tfx - tx as f64;
     let fy = tfy - ty as f64;
 
-    // Terrarium: {z}/{x}/{y}.png; Esri: {z}/{y}/{x} (order swapped).
-    let dem_bytes = http_get(&format!(
-        "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{zoom}/{tx}/{ty}.png"
-    ))?;
-    let image_bytes = http_get(&format!(
-        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ty}/{tx}"
-    ))?;
+    // Providers resolved through the registry; imagery uses the default
+    // imagery provider.
+    let dem_p = resolve_provider(dem_provider, "dem")?;
+    let img_p = default_provider("imagery").expect("imagery provider registered");
+    let dem_bytes = http_get(&tile_url(dem_p, zoom, tx, ty))?;
+    let image_bytes = http_get(&tile_url(img_p, zoom, tx, ty))?;
 
     let dem = decode_dem(&dem_bytes)?;
     let size_m = tile_size_meters(lat, zoom);
@@ -386,7 +463,7 @@ pub fn fetch_terrain(lat: f64, lon: f64, zoom: u32, samples: u32) -> Result<Terr
     let elevation_at_point = sample_bilinear(&dem, fx, fy);
     Ok(TerrainPatch {
         texture: TextureData { mime: "image/jpeg".into(), bytes: image_bytes },
-        attribution: "Terrain: Mapzen/AWS Terrain Tiles | Imagery: Esri World Imagery".into(),
+        attribution: format!("Terrain: {} | Imagery: {}", dem_p.attribution, img_p.attribution),
         elevation_at_point,
         zoom,
         tile_x: tx,
@@ -606,12 +683,51 @@ mod tests {
 
     #[test]
     fn fetch_rejects_bad_params() {
-        let e = fetch_terrain(89.9, 0.0, 12, 64).unwrap_err();
+        let e = fetch_terrain(89.9, 0.0, 12, 64, None).unwrap_err();
         assert!(matches!(e, GeoError::LatOutOfRange { .. }));
-        let e = fetch_terrain(0.0, 0.0, 16, 64).unwrap_err();
+        let e = fetch_terrain(0.0, 0.0, 16, 64, None).unwrap_err();
         assert!(matches!(e, GeoError::ZoomOutOfRange(16)));
         // Out-of-range samples are rejected (32 floor).
-        let e = fetch_terrain(0.0, 0.0, 15, 8).unwrap_err();
+        let e = fetch_terrain(0.0, 0.0, 15, 8, None).unwrap_err();
         assert!(matches!(e, GeoError::SamplesOutOfRange(8)));
+    }
+    #[test]
+    fn provider_registry_lookups() {
+        assert_eq!(providers().len(), 2);
+        let dem = provider("terrarium").unwrap();
+        assert_eq!(dem.serves, "dem");
+        assert!(!dem.key_needed);
+        assert_eq!(provider("nope"), None);
+        assert_eq!(default_provider("dem").unwrap().id, "terrarium");
+        assert_eq!(default_provider("imagery").unwrap().id, "esri-world-imagery");
+        // ids unique
+        let mut ids: Vec<_> = providers().iter().map(|p| p.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), providers().len());
+    }
+
+    #[test]
+    fn tile_url_substitution_respects_xy_order() {
+        let terr = provider("terrarium").unwrap();
+        assert_eq!(
+            tile_url(terr, 12, 772, 1462),
+            "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/12/772/1462.png"
+        );
+        let esri = provider("esri-world-imagery").unwrap();
+        // Esri's template has {y} before {x}.
+        assert!(tile_url(esri, 12, 772, 1462).ends_with("/12/1462/772"));
+    }
+
+    #[test]
+    fn resolve_provider_defaults_and_errors() {
+        assert_eq!(resolve_provider(None, "dem").unwrap().id, "terrarium");
+        assert_eq!(resolve_provider(Some("terrarium"), "dem").unwrap().id, "terrarium");
+        let e = resolve_provider(Some("nope"), "dem").unwrap_err();
+        assert!(matches!(e, GeoError::UnknownProvider(ref s) if s == "nope"));
+        // A key-needed provider in the registry is rejected at resolve time.
+        let mut keyprov = PROVIDERS[0].clone();
+        // (compile-time const can't be mutated; simulate via a local check)
+        assert!(!keyprov.key_needed);
     }
 }

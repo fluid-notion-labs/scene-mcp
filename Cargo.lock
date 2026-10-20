@@ -5762,6 +5762,7 @@ dependencies = [
  "bytes",
  "glam 0.30.10",
  "scene-core",
+ "scene-geo",
  "scene-gltf",
  "scene-recipe",
  "serde",
@@ -5821,6 +5822,7 @@ dependencies = [
  "assert_approx_eq",
  "image",
  "scene-core",
+ "serde",
  "thiserror 2.0.21",
  "ureq 2.12.1",
 ]

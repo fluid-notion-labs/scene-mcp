@@ -864,6 +864,156 @@ fn save_tombstones(set: &std::collections::HashSet<String>) {
     }
 }
 
+/// `POST /api/geo/terrain` — fetch real-world terrain (DEM + imagery) and
+/// attach it as a textured imported node on the live scene. The network
+/// fetch happens BEFORE the scene lock so concurrent API calls don't
+/// serialize behind slow tile downloads.
+#[derive(Deserialize)]
+struct GeoTerrainReq {
+    /// Center latitude/longitude (WGS84).
+    lat: f64,
+    lon: f64,
+    /// Single-tile mode when omitted; area mode otherwise (100..300000 m).
+    span_m: Option<f64>,
+    /// Source zoom (single: 0..15 default 13; area: 0..19 default
+    /// highest keeping ≤4 tiles/side, capped 18).
+    zoom: Option<u32>,
+    /// Grid resolution (single default 128, area default 256).
+    samples: Option<u32>,
+    /// Node name (area mode; default "Terrain <lat>,<lon> <span>").
+    name: Option<String>,
+    /// Parent node id on the live scene; omit for root.
+    parent: Option<u32>,
+    /// DEM provider id from the registry (default "terrarium").
+    provider: Option<String>,
+}
+
+async fn post_geo_terrain(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<GeoTerrainReq>,
+) -> Response {
+    let provider = req.provider.clone();
+    let zoom = req.zoom.unwrap_or(13);
+    let samples = req.samples.unwrap_or(if req.span_m.is_some() { 256 } else { 128 });
+    // Fetch outside the lock: tile downloads take seconds.
+    let fetched = tokio::task::spawn_blocking(move || match req.span_m {
+        Some(span) => scene_geo::fetch_terrain_area(
+            req.lat,
+            req.lon,
+            span,
+            req.zoom.unwrap_or_else(|| scene_geo::default_area_zoom(req.lat, span)),
+            samples,
+            provider.as_deref(),
+        )
+        .map(|p| (p.mesh, p.texture, p.attribution, p.elevation_at_point, p.zoom, Some(p.span_m), p.tiles)),
+        None => scene_geo::fetch_terrain(req.lat, req.lon, zoom, samples, provider.as_deref())
+            .map(|p| {
+                (
+                    p.mesh,
+                    p.texture,
+                    p.attribution,
+                    p.elevation_at_point,
+                    p.zoom,
+                    None,
+                    (p.tile_x, p.tile_y, p.tile_x, p.tile_y),
+                )
+            }),
+    })
+    .await;
+    let (mesh, texture, attribution, elevation, zoom, span, tiles) = match fetched {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => return bad_request(e),
+        Err(e) => return bad_request(format!("terrain fetch panicked: {e}")),
+    };
+
+    let name = req.name.unwrap_or_else(|| match span {
+        Some(s) if s >= 1000.0 => {
+            format!("Terrain {:.4},{:.4} {:.0}km", req.lat, req.lon, s / 1000.0)
+        }
+        Some(s) => format!("Terrain {:.4},{:.4} {:.0}m", req.lat, req.lon, s),
+        None => format!("Terrain {:.4},{:.4} z{}", req.lat, req.lon, zoom),
+    });
+    let size_m = span.unwrap_or_else(|| scene_geo::tile_size_meters(req.lat, zoom));
+    let (verts, tris) = (mesh.vertex_count(), mesh.triangle_count());
+    let (x0, y0, x1, y1) = tiles;
+
+    let result = {
+        let mut scene = state.scene.write().expect("scene lock");
+        let id = scene.add_primitive(
+            &name,
+            scene_core::Primitive::Imported { mesh, texture: Some(texture) },
+            req.parent,
+            Some(scene_core::Transform::at(glam::Vec3::ZERO)),
+        );
+        let part_id = if req.span_m.is_some() {
+            let range = if (x0, y0) == (x1, y1) {
+                format!("x{x0} y{y0}")
+            } else {
+                format!("x{x0}-{x1} y{y0}-{y1}")
+            };
+            format!("terrain-area-z{}-{}", zoom, range.replace(' ', ""))
+        } else {
+            format!("terrain-z{}-x{}-y{}", zoom, x0, y0)
+        };
+        let id = id.and_then(|id| {
+            scene
+                .set_part_info(
+                    id,
+                    Some(scene_core::PartInfo {
+                        part_id,
+                        notes: Some(attribution.clone()),
+                        ..Default::default()
+                    }),
+                )
+                .map(|_| id)
+        });
+        id
+    };
+    match result {
+        Ok(id) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "node_id": id,
+                "name": name,
+                "size_m": (size_m * 10.0).round() / 10.0,
+                "zoom": zoom,
+                "dem_zoom": zoom.min(15),
+                "samples": samples,
+                "elevation_at_point": elevation,
+                "attribution": attribution,
+                "provider": req.provider.as_deref().unwrap_or("terrarium"),
+                "verts": verts,
+                "tris": tris,
+                "version": *state.version.borrow(),
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+/// `GET /api/geo/providers` — the tile provider registry.
+async fn get_geo_providers() -> Response {
+    cors_json(serde_json::json!({ "providers": scene_geo::providers() }))
+}
+
+/// `GET /api/geo/attribution` — attribution strings that must ride any
+/// geo asset, per provider and combined for the defaults a fetch uses.
+async fn get_geo_attribution() -> Response {
+    let mut per = serde_json::Map::new();
+    for p in scene_geo::providers() {
+        per.insert(p.id.into(), serde_json::json!(p.attribution));
+    }
+    let dem = scene_geo::default_provider("dem").map(|p| p.attribution).unwrap_or("?");
+    let img = scene_geo::default_provider("imagery").map(|p| p.attribution).unwrap_or("?");
+    cors_json(serde_json::json!({
+        "providers": per,
+        "combined": format!("Terrain: {dem} | Imagery: {img}"),
+    }))
+}
+
 /// Rebuild a recipe-backed project: parse → validate → render the
 /// `work/<project>/recipe.scene` on disk and atomically rewrite its
 /// sibling `.glb`. Same scene-recipe library the runfile bin uses — one
@@ -1071,6 +1221,12 @@ pub fn router(state: AppState) -> Router {
             get(get_boundaries).put(put_boundaries),
         )
         .route("/api/fence", post(post_fence))
+        .route(
+            "/api/geo/terrain",
+            post(post_geo_terrain),
+        )
+        .route("/api/geo/providers", get(get_geo_providers))
+        .route("/api/geo/attribution", get(get_geo_attribution))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
         .route(

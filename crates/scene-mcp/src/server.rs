@@ -240,6 +240,8 @@ pub struct GetTerrainAreaParams {
     pub samples: Option<u32>,
     /// Parent node id; omit for scene root.
     pub parent: Option<u32>,
+    /// DEM provider id (see the provider registry; default "terrarium").
+    pub provider: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -255,6 +257,8 @@ pub struct GetTerrainParams {
     pub samples: Option<u32>,
     /// Parent node id; omit for scene root.
     pub parent: Option<u32>,
+    /// DEM provider id (see the provider registry; default "terrarium").
+    pub provider: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -989,7 +993,9 @@ impl SceneServer {
         let zoom = p.zoom.unwrap_or(13);
         let samples = p.samples.unwrap_or(128);
         let (lat, lon) = (p.lat, p.lon);
-        let patch = tokio::task::spawn_blocking(move || fetch_terrain(lat, lon, zoom, samples))
+        let patch = tokio::task::spawn_blocking(move || {
+            fetch_terrain(lat, lon, zoom, samples, p.provider.as_deref())
+        })
             .await
             .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch panicked: {e}")))?
             .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch failed: {e}")));
@@ -1040,7 +1046,7 @@ impl SceneServer {
         let samples = p.samples.unwrap_or(256);
         let (lat, lon, span) = (p.lat, p.lon, p.span_m);
         let patch = tokio::task::spawn_blocking(move || {
-            scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples)
+            scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples, p.provider.as_deref())
         })
         .await
         .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, format!("terrain fetch panicked: {e}")))?

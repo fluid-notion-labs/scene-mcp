@@ -13,7 +13,7 @@ fn main() {
     let span = args.get(4).copied().unwrap_or(0.0);
     if span > 0.0 {
         let zoom = if args.len() > 2 && args[2] > 0.0 { zoom } else { scene_geo::default_area_zoom(lat, span) };
-        let patch = scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples).unwrap();
+        let patch = scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples, None).unwrap();
         println!(
             "area z{} tiles {:?}  span {} m  elev@point {:.1} m",
             patch.zoom, patch.tiles, patch.span_m, patch.elevation_at_point
@@ -28,7 +28,7 @@ fn main() {
         );
         return;
     }
-    let patch = fetch_terrain(lat, lon, zoom, samples).unwrap();
+    let patch = fetch_terrain(lat, lon, zoom, samples, None).unwrap();
     println!(
         "tile z{} x{} y{}  size {} m  elev@point {:.1} m",
         patch.zoom,
