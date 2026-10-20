@@ -39,7 +39,7 @@ const screenOf = (x, z) => page.evaluate(([x, z]) => {
   const c = document.querySelector('canvas').getBoundingClientRect();
   return { x: c.left + ((p.x + 1) / 2) * c.width, y: c.top + ((1 - p.y) / 2) * c.height };
 }, [x, z]);
-let s = await screenOf(0, -6);
+let s = await screenOf(6.5, -6);
 await page.mouse.click(s.x, s.y);
 await page.waitForTimeout(400);
 console.log('after selecting one segment:', JSON.stringify(await segColors()));
@@ -52,13 +52,13 @@ const colors2 = await segColors();
 console.log('after selecting two segments:', JSON.stringify(colors2));
 
 // deselect segment 0 again
-s = await screenOf(0, -6);
+s = await screenOf(6.5, -6);
 await page.mouse.click(s.x, s.y);
 await page.waitForTimeout(400);
 console.log('after deselect:', JSON.stringify(await segColors()));
 
 // reselect segment 0 and extrude both via the UI
-s = await screenOf(0, -6);
+s = await screenOf(6.5, -6);
 await page.mouse.click(s.x, s.y);
 await page.waitForTimeout(300);
 const btn = page.getByRole('button', { name: /extrude fence \(2\)/ });
