@@ -21,7 +21,7 @@ pub mod transform;
 pub mod voxels;
 pub mod wallgrid;
 
-pub use arena::{Node, NodeArena, NodeId, ROOT};
+pub use arena::{Join, Node, NodeArena, NodeId, ROOT};
 pub use error::SceneError;
 pub use feature::{FeatureRole, SpatialFeature};
 pub use mesh::MeshData;

@@ -179,9 +179,6 @@ fn validate_params(node: &Node, path: &str, errors: &mut Vec<String>) {
             if p.rise.is_none() {
                 need("rise", errors);
             }
-            if p.length.is_none() {
-                need("length", errors);
-            }
         }
         NodeType::Colorbond => {
             if p.length.is_none() {
@@ -205,15 +202,15 @@ fn validate_params(node: &Node, path: &str, errors: &mut Vec<String>) {
 fn validate_transform(node: &Node, path: &str, errors: &mut Vec<String>) {
     if let Some(t) = &node.transform {
         let TransformSpec { t: tr, r: rot, s: sc } = t;
-        if let Some(v) = tr {
-            if v.iter().any(|x| !x.is_finite()) {
-                errors.push(format!("{path}: transform t has non-finite values"));
-            }
+        if let Some(v) = tr
+            && v.iter().any(|x| !x.is_finite())
+        {
+            errors.push(format!("{path}: transform t has non-finite values"));
         }
-        if let Some(v) = rot {
-            if v.iter().any(|x| !x.is_finite()) {
-                errors.push(format!("{path}: transform r has non-finite values"));
-            }
+        if let Some(v) = rot
+            && v.iter().any(|x| !x.is_finite())
+        {
+            errors.push(format!("{path}: transform r has non-finite values"));
         }
         if let Some(s) = sc {
             if s.iter().any(|x| !x.is_finite()) {
@@ -258,6 +255,11 @@ fn validate_feature(
     }
     if feature.size.iter().any(|&x| !(x.is_finite() && x >= 0.0)) {
         errors.push(format!("{path}: feature {:?} size must be finite and ≥ 0", feature.id));
+    }
+    if let Some(sp) = feature.spacing_mm
+        && !(sp.is_finite() && sp > 0.0)
+    {
+        errors.push(format!("{path}: feature {:?} spacing_mm must be positive and finite", feature.id));
     }
 }
 
@@ -389,6 +391,7 @@ mod tests {
             u: [1.0, 0.0, 0.0],
             size: [0.5, 0.5],
             note: None,
+            spacing_mm: None,
         });
         let errors = validate(&recipe_with(vec![post]));
         assert!(errors.iter().any(|e| e.contains("unknown role")));

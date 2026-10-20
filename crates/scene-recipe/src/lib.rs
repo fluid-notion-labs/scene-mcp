@@ -9,11 +9,15 @@
 
 pub mod check;
 pub mod error;
+pub mod expand;
 pub mod model;
 pub mod parse;
+pub mod render;
+pub mod structures;
 
 pub use error::RecipeError;
 pub use model::Recipe;
+pub use render::{RenderError, RenderReport};
 
 /// Current recipe schema version this crate reads and writes.
 pub const SCHEMA_VERSION: u32 = model::RECIPE_VERSION;

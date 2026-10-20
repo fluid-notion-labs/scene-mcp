@@ -138,6 +138,13 @@ impl Scene {
         Ok(())
     }
 
+    /// Replace a node's join pairings. Joins are node-level data (they
+    /// reference the node's own features and other nodes' addresses).
+    pub fn set_joins(&mut self, id: NodeId, joins: Vec<crate::arena::Join>) -> Result<(), SceneError> {
+        self.arena.get_mut(id).ok_or(SceneError::NotFound(id))?.joins = joins;
+        Ok(())
+    }
+
     /// Replace the spatial features on a node's part. A node without part
     /// info gets a default one (empty part_id — BOM skips those), so
     /// features can be attached before a part is fully specified.

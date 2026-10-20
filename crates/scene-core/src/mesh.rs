@@ -29,6 +29,23 @@ impl MeshData {
         self.indices.len() / 3
     }
 
+    /// Mirror the geometry across the local YZ plane (x → −x): negate the
+    /// x component of positions and normals, and reverse each triangle's
+    /// winding so the mesh stays outward-facing. This is how recipe
+    /// `mirror: true` is baked — never as negative scale, which would
+    /// invert winding and is rejected for parametric nodes.
+    pub fn mirror_x(&mut self) {
+        for v in self.positions.chunks_exact_mut(3) {
+            v[0] = -v[0];
+        }
+        for n in self.normals.chunks_exact_mut(3) {
+            n[0] = -n[0];
+        }
+        for tri in self.indices.chunks_exact_mut(3) {
+            tri.swap(1, 2);
+        }
+    }
+
     /// Axis-aligned box of the given full extents, centred on origin.
     pub fn box_mesh(size: &[f32; 3]) -> MeshData {
         let [sx, sy, sz] = *size;

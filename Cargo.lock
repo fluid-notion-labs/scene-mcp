@@ -5857,6 +5857,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "scene-recipe"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "scene-core",
+ "scene-geo",
+ "scene-gltf",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "scene-sfm"
 version = "0.1.0"
 dependencies = [

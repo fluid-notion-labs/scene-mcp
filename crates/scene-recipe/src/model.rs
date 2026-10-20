@@ -359,6 +359,9 @@ pub struct FeatureSpec {
     pub size: [f32; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Fastener/fix spacing in millimetres, for validation checks (#7).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing_mm: Option<f64>,
 }
 
 /// A join pairing: which feature of this part mates with which feature of

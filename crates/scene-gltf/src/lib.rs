@@ -375,6 +375,11 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
         if let Some(part) = &node.part {
             extras["part"] = serde_json::to_value(part)?;
         }
+        // Join pairings (empty vec stays absent, so simple scenes keep a
+        // clean extras map).
+        if !node.joins.is_empty() {
+            extras["joins"] = serde_json::to_value(&node.joins)?;
+        }
         // Parametric dimensions so our own exports round trip as
         // parametric nodes, not opaque meshes.
         match &node.mesh {
@@ -517,6 +522,9 @@ fn import_node(
         }
         if let Some(part_value) = parsed.get("part") {
             new_node.part = Some(serde_json::from_value::<PartInfo>(part_value.clone())?);
+        }
+        if let Some(joins_value) = parsed.get("joins") {
+            new_node.joins = serde_json::from_value::<Vec<scene_core::Join>>(joins_value.clone())?;
         }
         extras = Some(parsed);
     }
