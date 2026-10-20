@@ -8,8 +8,12 @@ in the scene-mcp context scope; this README mirrors the plan.
 ## Current implementation state
 
 - `crates/scene-geo` (Rust, shipped, feature #47): terrarium DEM (AWS Terrain
-  Tiles, z0–15) + Esri World Imagery (z0–19), no keys.
-- Nothing below is built yet — this directory is the plan (features.md #61).
+  Tiles, z0–15) + Esri World Imagery (z0–19), no keys. Since gen-v1 task 3 the
+  providers live in a registry (`scene_geo::PROVIDERS`: id, serves, key_needed,
+  attribution, url template) served at `GET /api/geo/providers`.
+- Live-scene fetches go over HTTP — `POST /api/geo/terrain` (see
+  `terrain.sh` here); the old stdio bridge (`tools/mcp-terrain.py`) is deleted.
+- Nothing below is built yet — the per-provider layout is the plan (features.md #61).
 
 ## Layout convention
 
@@ -32,6 +36,8 @@ tools/geo/
    source URLs, outputs, fetched_at, decode notes.
 4. Attribution string always present and ready to travel into any scene.
 5. Pure CLI; no network at import; ≤64 tiles per patch (same guard as scene-geo).
+6. Batch/offline only: these scripts push results over HTTP
+   (`POST /api/geo/terrain` or scene file writes) — never bridge MCP stdio.
 
 ## Providers
 

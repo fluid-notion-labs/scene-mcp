@@ -258,7 +258,10 @@ pub fn fetch_terrain_area(
     let nx = x1 - x0 + 1;
     let ny = y1 - y0 + 1;
     if nx * ny > 64 {
-        return Err(GeoError::TooManyTiles { zoom, count: nx * ny });
+        return Err(GeoError::TooManyTiles {
+            zoom,
+            count: nx * ny,
+        });
     }
 
     // DEM tiles at their own (clamped) zoom; imagery tiles at full zoom.
@@ -294,10 +297,15 @@ pub fn fetch_terrain_area(
     }
 
     let mut jpg = Vec::new();
-    image::DynamicImage::ImageRgb8(canvas)
-        .write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)?;
+    image::DynamicImage::ImageRgb8(canvas).write_to(
+        &mut std::io::Cursor::new(&mut jpg),
+        image::ImageFormat::Jpeg,
+    )?;
 
-    let mosaic = DemMosaic { tiles: dem_tiles, div: dem_div };
+    let mosaic = DemMosaic {
+        tiles: dem_tiles,
+        div: dem_div,
+    };
     let (ptx, pty) = deg2tile_f(lat, lon, zoom);
     let elev0 = mosaic.sample(ptx, pty);
     let geom = AreaGeom {
@@ -315,8 +323,14 @@ pub fn fetch_terrain_area(
     let mesh = build_area_mesh(&mosaic, &geom, samples);
 
     Ok(AreaPatch {
-        texture: TextureData { mime: "image/jpeg".into(), bytes: jpg },
-        attribution: format!("Terrain: {} | Imagery: {}", dem_p.attribution, img_p.attribution),
+        texture: TextureData {
+            mime: "image/jpeg".into(),
+            bytes: jpg,
+        },
+        attribution: format!(
+            "Terrain: {} | Imagery: {}",
+            dem_p.attribution, img_p.attribution
+        ),
         elevation_at_point: elev0,
         zoom,
         tiles: (x0, y0, x1, y1),
@@ -352,8 +366,10 @@ fn build_area_mesh(mosaic: &DemMosaic, geom: &AreaGeom, samples: u32) -> MeshDat
                 ((0.5 - v) * geom.span_m) as f32,
             ]);
             // UVs map into the mosaic image (mosaic spans nx × ny tiles).
-            mesh.tex_coords
-                .extend_from_slice(&[((g_x - f64::from(geom.x0)) / nx) as f32, ((g_y - f64::from(geom.y0)) / ny) as f32]);
+            mesh.tex_coords.extend_from_slice(&[
+                ((g_x - f64::from(geom.x0)) / nx) as f32,
+                ((g_y - f64::from(geom.y0)) / ny) as f32,
+            ]);
         }
     }
     mesh.indices = grid_indices(n);
@@ -462,8 +478,14 @@ pub fn fetch_terrain(
 
     let elevation_at_point = sample_bilinear(&dem, fx, fy);
     Ok(TerrainPatch {
-        texture: TextureData { mime: "image/jpeg".into(), bytes: image_bytes },
-        attribution: format!("Terrain: {} | Imagery: {}", dem_p.attribution, img_p.attribution),
+        texture: TextureData {
+            mime: "image/jpeg".into(),
+            bytes: image_bytes,
+        },
+        attribution: format!(
+            "Terrain: {} | Imagery: {}",
+            dem_p.attribution, img_p.attribution
+        ),
         elevation_at_point,
         zoom,
         tile_x: tx,
@@ -492,7 +514,10 @@ fn decode_dem(bytes: &[u8]) -> Result<Vec<f32>, GeoError> {
     let raw = img.into_raw();
     Ok((0..raw.len())
         .step_by(3)
-        .map(|i| (f32::from(raw[i]) * 256.0 + f32::from(raw[i + 1]) + f32::from(raw[i + 2]) / 256.0) - 32768.0)
+        .map(|i| {
+            (f32::from(raw[i]) * 256.0 + f32::from(raw[i + 1]) + f32::from(raw[i + 2]) / 256.0)
+                - 32768.0
+        })
         .collect())
 }
 
@@ -533,8 +558,11 @@ fn build_heightmap_mesh(dem: &[f32], fx: f64, fy: f64, size_m: f64, samples: u32
         for j in 0..n {
             let u = j as f64 / (n - 1) as f64;
             let elev = sample_bilinear(dem, u, v) as f32;
-            mesh.positions
-                .extend_from_slice(&[((fx - u) * size_m) as f32, elev - elev_point, ((fy - v) * size_m) as f32]);
+            mesh.positions.extend_from_slice(&[
+                ((fx - u) * size_m) as f32,
+                elev - elev_point,
+                ((fy - v) * size_m) as f32,
+            ]);
             mesh.tex_coords.extend_from_slice(&[u as f32, v as f32]);
         }
     }
@@ -582,7 +610,11 @@ mod tests {
         // All heights at 100 - 100 = 0.
         assert!(mesh.positions.chunks_exact(3).all(|p| p[1] == 0.0));
         // All normals straight up.
-        assert!(mesh.normals.chunks_exact(3).all(|n| (n[1] - 1.0).abs() < 1e-5));
+        assert!(
+            mesh.normals
+                .chunks_exact(3)
+                .all(|n| (n[1] - 1.0).abs() < 1e-5)
+        );
         // UVs span 0..1 in both axes.
         let us: Vec<f32> = mesh.tex_coords.chunks_exact(2).map(|c| c[0]).collect();
         let vs: Vec<f32> = mesh.tex_coords.chunks_exact(2).map(|c| c[1]).collect();
@@ -623,7 +655,10 @@ mod tests {
 
     #[test]
     fn dem_mosaic_reads_across_tiles() {
-        let mut mosaic = DemMosaic { tiles: Default::default(), div: 1.0 };
+        let mut mosaic = DemMosaic {
+            tiles: Default::default(),
+            div: 1.0,
+        };
         mosaic.tiles.insert((0, 0), vec![100.0; 256 * 256]);
         mosaic.tiles.insert((1, 0), vec![200.0; 256 * 256]);
         assert_eq!(mosaic.sample(0.5, 0.5), 100.0);
@@ -638,7 +673,10 @@ mod tests {
     #[test]
     fn area_mesh_origin_size_and_uvs() {
         // Two-tile mosaic, flat 100 m everywhere.
-        let mut mosaic = DemMosaic { tiles: Default::default(), div: 1.0 };
+        let mut mosaic = DemMosaic {
+            tiles: Default::default(),
+            div: 1.0,
+        };
         mosaic.tiles.insert((10, 20), vec![100.0; 256 * 256]);
         mosaic.tiles.insert((11, 20), vec![100.0; 256 * 256]);
         let geom = AreaGeom {
@@ -699,7 +737,10 @@ mod tests {
         assert!(!dem.key_needed);
         assert_eq!(provider("nope"), None);
         assert_eq!(default_provider("dem").unwrap().id, "terrarium");
-        assert_eq!(default_provider("imagery").unwrap().id, "esri-world-imagery");
+        assert_eq!(
+            default_provider("imagery").unwrap().id,
+            "esri-world-imagery"
+        );
         // ids unique
         let mut ids: Vec<_> = providers().iter().map(|p| p.id).collect();
         ids.sort_unstable();
@@ -722,7 +763,10 @@ mod tests {
     #[test]
     fn resolve_provider_defaults_and_errors() {
         assert_eq!(resolve_provider(None, "dem").unwrap().id, "terrarium");
-        assert_eq!(resolve_provider(Some("terrarium"), "dem").unwrap().id, "terrarium");
+        assert_eq!(
+            resolve_provider(Some("terrarium"), "dem").unwrap().id,
+            "terrarium"
+        );
         let e = resolve_provider(Some("nope"), "dem").unwrap_err();
         assert!(matches!(e, GeoError::UnknownProvider(ref s) if s == "nope"));
         // A key-needed provider in the registry is rejected at resolve time.

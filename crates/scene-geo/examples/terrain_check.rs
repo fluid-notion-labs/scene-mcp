@@ -5,14 +5,21 @@
 use scene_geo::fetch_terrain;
 
 fn main() {
-    let args: Vec<f64> = std::env::args().skip(1).map(|a| a.parse().unwrap()).collect();
+    let args: Vec<f64> = std::env::args()
+        .skip(1)
+        .map(|a| a.parse().unwrap())
+        .collect();
     let lat = args[0];
     let lon = args[1];
     let zoom = args.get(2).map(|f| *f as u32).unwrap_or(12);
     let samples = args.get(3).map(|f| *f as u32).unwrap_or(128);
     let span = args.get(4).copied().unwrap_or(0.0);
     if span > 0.0 {
-        let zoom = if args.len() > 2 && args[2] > 0.0 { zoom } else { scene_geo::default_area_zoom(lat, span) };
+        let zoom = if args.len() > 2 && args[2] > 0.0 {
+            zoom
+        } else {
+            scene_geo::default_area_zoom(lat, span)
+        };
         let patch = scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples, None).unwrap();
         println!(
             "area z{} tiles {:?}  span {} m  elev@point {:.1} m",

@@ -734,6 +734,63 @@ footprint, never from the generator.
   `work/decimated/building-v3-dec-mat.glb` (the model loaded in the
   viewer and used by scans).
 
+## Recipe pipeline (`scene-recipe`, gen v1)
+
+`work/<project>/recipe.scene` is the state; the GLB is a build artifact;
+`render(recipe) → scene` is a pure function over scene-core's checked ops.
+Design rationale in the cx doc `docs.architecture-gen-v1`; feature queue
+entries #62–#63.
+
+- **Runfile format**: shebang line (`#!/usr/bin/env -S cargo run -q -p
+  scene-recipe --`) makes the recipe its own build command; `//` comments
+  are stripped string-aware, then the JSON body parses through serde
+  (`model.rs`, schema v1: `Recipe{version, surfaces}` → `Surface{id, kind,
+  params, attribution, structures}` → `Node{type, id, name, transform,
+  children, part, features, joins, inst, mirror, params}`). The one parser
+  in `parse.rs` is shared by the bin, scene-api project rendering and any
+  future loader.
+- **Structure vocabulary**: node types are semantic building structures —
+  `wall` (bottom/top plates + studs at `stud_spacing`, default 450 mm,
+  with the docs/materials.md §2 feature set), `post`, `roof` (mono-pitch
+  slab; group origin at the low eave, rising toward +Z over `span`),
+  `roof-beam`, `roof-arch` (parabola profile extrude), `colorbond`
+  (corrugated sheet runs, profiles custom-orb/trimdek/klip-lok). Each
+  expands deterministically into primitives + parts with default
+  materials/features; authored part/features merge over the defaults.
+  Raw primitives (`box`, `cylinder`, `plane`, `corrugated`, `wedge`,
+  `extrude`) stay available underneath.
+- **`inst` expansion**: linear (`along`/`step`) and polar (`axis`/`angle`/
+  `around`) copies get ids `id@0…id@n`; nested insts expand recursively.
+- **Mirror** is a flag, never negative scale: an ancestor mirror negates a
+  node's transform x and conjugates its rotation; a node's own `mirror`
+  applies to its content only. Asymmetric geometry (wedge/extrude) bakes
+  through `MeshData::mirror_x` into an imported mesh.
+- **Joins** are data: `Join{mine, to[]}` on the node, resolved against the
+  whole recipe (dot-aware `node.feature` addressing), persisted in GLB
+  node extras with round-trip. `validate_joins` (scene-core `validate.rs`)
+  checks each claimed pairing geometrically — parallel planes, coplanar
+  within 2 mm, rectangle overlap — reported by `--check`.
+- **Drift**: `drift.rs` diffs a fresh render against the on-disk artifact
+  keyed by stable `scene_id`; `--check` reports added/removed/changed
+  without writing.
+- **Bin**: `scene-recipe <recipe.scene> [--out F] [--print] [--check]
+  [--schema]`; default renders a fresh scene and writes
+  `<recipe-dir>/<stem>.glb` via atomic rename. Repeat runs are
+  byte-identical.
+- **Project wiring**: `POST /api/projects/render {url}` rebuilds a
+  `work/<project>/recipe.scene` through the same library and atomically
+  rewrites the sibling `.glb`; `GET /api/projects` flags recipe-backed
+  projects with `recipe: true`.
+- **Geo endpoints** (task 3): provider registry in `scene-geo`
+  (`PROVIDERS`: id, serves, key_needed, attribution, url template)
+  served at `GET /api/geo/providers` / `GET /api/geo/attribution`;
+  `POST /api/geo/terrain` fetches tiles BEFORE taking the scene lock and
+  attaches a textured imported node (single-tile and area modes,
+  optional DEM provider id). The MCP `get_terrain`/`get_terrain_area`
+  tools call the same scene-geo entry points and gained the optional
+  `provider` argument; the old stdio bridge `tools/mcp-terrain.py` is
+  replaced by `tools/geo/terrain.sh` (bare curl).
+
 ## Repository layout
 
 ```
@@ -759,6 +816,9 @@ crates/scene-geo/     satellite/aerial data: web-mercator tiles, terrarium
                       north = +Z, west = +X, east = −X; y = 0 at the
                       request point
 crates/bevy-viewer/   Bevy desktop viewer (GLB-only client, M-B0–B3)
+crates/scene-recipe/  gen v1: recipe.scene source of truth — parser,
+                      checker, renderer (structure vocabulary), drift,
+                      runfile bin (see "Recipe pipeline" above)
 vendor/               local checkouts of patch forks (untracked):
                       bevy-r600, wgpu-r600, upstream bevy reference
 viewer/               minimal three.js browser viewer (no build step)
