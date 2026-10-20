@@ -994,6 +994,204 @@ async fn post_geo_terrain(
     }
 }
 
+/// `POST /api/projects/geo/terrain` — import a demo AOI into a
+/// recipe-backed project (acceptance 7.1). The AOI is fetched first
+/// (validating params and yielding the real attribution), then written
+/// into the project's `recipe.scene` as a terrain surface — the recipe
+/// is the state, so importing an AOI edits the recipe — and the sibling
+/// `.glb` is re-rendered through the same library. Running the recipe
+/// standalone afterwards reproduces the identical artifact.
+#[derive(Deserialize)]
+struct ProjectGeoTerrainReq {
+    /// Recipe url path, e.g. "/work/shed/recipe.scene".
+    url: String,
+    lat: f64,
+    lon: f64,
+    /// "tile" (single) or "area" (square span; default).
+    mode: Option<String>,
+    span_m: Option<f64>,
+    zoom: Option<u32>,
+    samples: Option<u32>,
+    provider: Option<String>,
+    /// Surface id in the recipe (default "terrain"); an existing surface
+    /// with this id is replaced.
+    surface_id: Option<String>,
+}
+
+async fn post_project_geo_terrain(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<ProjectGeoTerrainReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") || !req.url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {}", req.url));
+    }
+    let mode = req.mode.clone().unwrap_or_else(|| "area".into());
+    if mode != "tile" && mode != "area" {
+        return bad_request(format!("unknown mode {mode:?} (tile | area)"));
+    }
+    let provider = req.provider.clone();
+    // Fetch BEFORE any lock: validates the AOI and yields the real
+    // attribution string to bake into the recipe.
+    let fetched = {
+        let provider = provider.clone();
+        let mode = mode.clone();
+        tokio::task::spawn_blocking(move || {
+            let zoom = req.zoom;
+            let samples = req.samples;
+            match mode.as_str() {
+                "tile" => {
+                    let zoom = zoom.unwrap_or(13);
+                    let samples = samples.unwrap_or(128);
+                    scene_geo::fetch_terrain(req.lat, req.lon, zoom, samples, provider.as_deref())
+                        .map(|p| (p.attribution, p.zoom))
+                }
+                _ => {
+                    let span = req.span_m.unwrap_or(200.0);
+                    let zoom = zoom
+                        .unwrap_or_else(|| scene_geo::default_area_zoom(req.lat, span));
+                    let samples = samples.unwrap_or(256);
+                    scene_geo::fetch_terrain_area(
+                        req.lat,
+                        req.lon,
+                        span,
+                        zoom,
+                        samples,
+                        provider.as_deref(),
+                    )
+                    .map(|p| (p.attribution, p.zoom))
+                }
+            }
+        })
+        .await
+    };
+    let (attribution, fetched_zoom) = match fetched {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => return bad_request(e),
+        Err(e) => return bad_request(format!("terrain fetch panicked: {e}")),
+    };
+
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| {
+            import_aoi_into_recipe(
+                &path,
+                &req,
+                &mode,
+                &attribution,
+                fetched_zoom,
+            )
+        })
+    };
+    match result {
+        Ok(report) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "surface_id": report.surface_id,
+                "attribution": attribution,
+                "out": report.out.display().to_string(),
+                "nodes": report.nodes,
+                "bytes": report.bytes,
+                "warnings": report.warnings,
+                "version": version,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+struct AoiOutcome {
+    surface_id: String,
+    out: std::path::PathBuf,
+    nodes: usize,
+    bytes: usize,
+    warnings: Vec<String>,
+}
+
+fn import_aoi_into_recipe(
+    recipe_path: &std::path::Path,
+    req: &ProjectGeoTerrainReq,
+    mode: &str,
+    attribution: &str,
+    _fetched_zoom: u32,
+) -> anyhow::Result<AoiOutcome> {
+    // Parse the existing recipe (or start from a v1 skeleton).
+    let src = std::fs::read_to_string(recipe_path).unwrap_or_default();
+    let mut recipe = if src.trim().is_empty() {
+        scene_recipe::model::Recipe::new(vec![])
+    } else {
+        scene_recipe::parse::parse_str(&src)?
+    };
+
+    let surface_id = req.surface_id.clone().unwrap_or_else(|| "terrain".into());
+    let mut params = serde_json::Map::new();
+    params.insert("mode".into(), serde_json::json!(mode));
+    params.insert("lat".into(), serde_json::json!(req.lat));
+    params.insert("lon".into(), serde_json::json!(req.lon));
+    if let Some(span) = req.span_m {
+        params.insert("span_m".into(), serde_json::json!(span));
+    }
+    if let Some(zoom) = req.zoom {
+        params.insert("zoom".into(), serde_json::json!(zoom));
+    }
+    if let Some(samples) = req.samples {
+        params.insert("samples".into(), serde_json::json!(samples));
+    }
+    if let Some(provider) = &req.provider {
+        params.insert("provider".into(), serde_json::json!(provider));
+    }
+    let surface = scene_recipe::model::Surface {
+        id: surface_id.clone(),
+        kind: scene_recipe::model::SurfaceKind::Terrain,
+        params,
+        attribution: Some(attribution.into()),
+        structures: vec![],
+        surface_refs: vec![],
+    };
+    // Replace an existing surface with the same id, else append.
+    match recipe.surfaces.iter_mut().find(|s| s.id == surface_id) {
+        Some(existing) => *existing = surface,
+        None => recipe.surfaces.push(surface),
+    }
+
+    // Validate, then write the recipe back in canonical pretty JSON under
+    // the shebang (comments don't survive — the canonical form is the
+    // diff-friendly form).
+    let errors = scene_recipe::check::validate(&recipe);
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "recipe validation failed:\n{}",
+            errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    let text = format!(
+        "#!/usr/bin/env -S cargo run -q -p scene-recipe --\n{}",
+        serde_json::to_string_pretty(&recipe)?
+    );
+    let tmp_recipe = recipe_path.with_extension("scene.tmp");
+    std::fs::write(&tmp_recipe, &text)?;
+    std::fs::rename(&tmp_recipe, recipe_path)?;
+
+    // Re-render through the same library and rewrite the sibling glb.
+    let mut scene = scene_core::Scene::new();
+    let report = scene_recipe::render::render(&recipe, &mut scene)?;
+    let bytes = scene_gltf::export_glb_bytes(&scene)?;
+    let out = recipe_path.with_extension("glb");
+    let tmp = out.with_extension("glb.tmp");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &out)?;
+    Ok(AoiOutcome {
+        surface_id,
+        out,
+        nodes: report.nodes,
+        bytes: bytes.len(),
+        warnings: report.warnings,
+    })
+}
+
 /// `GET /api/geo/providers` — the tile provider registry.
 async fn get_geo_providers() -> Response {
     cors_json(serde_json::json!({ "providers": scene_geo::providers() }))
@@ -1224,6 +1422,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/geo/terrain",
             post(post_geo_terrain),
+        )
+        .route(
+            "/api/projects/geo/terrain",
+            post(post_project_geo_terrain),
         )
         .route("/api/geo/providers", get(get_geo_providers))
         .route("/api/geo/attribution", get(get_geo_attribution))

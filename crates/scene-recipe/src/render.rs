@@ -183,11 +183,12 @@ fn render_terrain(
         .map(str::to_string)
         .unwrap_or_else(|| format!("terrain-{}", surface.id));
 
+    let provider = p.get("provider").and_then(|v| v.as_str());
     let (mesh, texture, attribution, part_id) = match mode {
         "tile" => {
             let zoom = p.get("zoom").and_then(|v| v.as_u64()).unwrap_or(13) as u32;
             let samples = p.get("samples").and_then(|v| v.as_u64()).unwrap_or(128) as u32;
-            let patch = scene_geo::fetch_terrain(lat, lon, zoom, samples, None)
+            let patch = scene_geo::fetch_terrain(lat, lon, zoom, samples, provider)
                 .map_err(|e| RenderError::Geo(e.to_string()))?;
             let part_id = format!("terrain-z{}-x{}-y{}", patch.zoom, patch.tile_x, patch.tile_y);
             (patch.mesh, patch.texture, patch.attribution, part_id)
@@ -196,7 +197,7 @@ fn render_terrain(
             let span = p.get("span_m").and_then(|v| v.as_f64()).unwrap_or(200.0);
             let zoom = p.get("zoom").and_then(|v| v.as_u64()).unwrap_or_else(|| scene_geo::default_area_zoom(lat, span) as u64) as u32;
             let samples = p.get("samples").and_then(|v| v.as_u64()).unwrap_or(256) as u32;
-            let patch = scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples, None)
+            let patch = scene_geo::fetch_terrain_area(lat, lon, span, zoom, samples, provider)
                 .map_err(|e| RenderError::Geo(e.to_string()))?;
             let part_id = format!("terrain-area-z{}", patch.zoom);
             (patch.mesh, patch.texture, patch.attribution, part_id)
