@@ -16,12 +16,12 @@ Scratch work (generated test data, experiments, downloads) goes in
 Two checkouts of this codebase exist, working different features; servers
 don't clash (full story: `docs/dev-setup.md`):
 
-- **This repo (`scene-mcp-geo`)** — HTTP/viewer on **8789** (8787 is held
-  by the original scene-mcp checkout's release server; geo moved here):
-  `SCENE_API_ADDR=127.0.0.1:8789 cargo run -p scene-api`; viewer at
-  http://127.0.0.1:8789/viewer/. MCP sessions here use `.pi/mcp.json`,
+- **This repo (`scene-mcp-geo`)** — HTTP/viewer on **8790** (8789 ended up
+  held by a live nursery/scene-mcp scene-api, so geo took the next port):
+  `SCENE_API_ADDR=127.0.0.1:8790 cargo run -p scene-api`; viewer at
+  http://127.0.0.1:8790/viewer/. MCP sessions here use `.pi/mcp.json`,
   which overrides the user-level server with this checkout's release
-  `scene-mcp` and `SCENE_API_URL=http://127.0.0.1:8789/api/scene`.
+  `scene-mcp` and `SCENE_API_URL=http://127.0.0.1:8790/api/scene`.
 - **`nursery/scene-mcp-materials` (sibling checkout)** — owns **8788**
   (`SCENE_API_ADDR=127.0.0.1:8788`). Never push scenes to 8788 from here.
 
@@ -34,8 +34,8 @@ they are killed when the shell exits.
 
 ```
 cargo test --workspace
-cargo run -p scene-mcp        # stdio MCP server (pushes to SCENE_API_URL, default 8789 here)
-SCENE_API_ADDR=127.0.0.1:8789 cargo run -p scene-api  # HTTP API + viewer/ on 8789 (8787 = sibling repo)
+cargo run -p scene-mcp        # stdio MCP server (pushes to SCENE_API_URL, default 8790 here)
+SCENE_API_ADDR=127.0.0.1:8790 cargo run -p scene-api  # HTTP API + viewer/ on 8790 (8787 = sibling repo)
 serve-directory -l -p 8000 .  # fallback static server (scene-api down)
 ```
 
