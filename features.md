@@ -727,7 +727,8 @@ Classify wall voxels by air
   committed.
 - [ ] 62. **Geo HTTP endpoints + recipe files (`surfaces → structures`).**
   *Planned 2026-10-22 (planning session with user; supersedes the
-  Python-driver part of #61's tooling plan for terrain import).*
+  Python-driver part of #61's tooling plan for terrain import; full
+  design promoted to cx doc **docs.architecture-gen-v1**).*
   Two moves, decided together:
   (a) **`/api/geo/*` on scene-api**, following the `/api/fence` pattern
   (server owns the scene; no more Python→stdio→HTTP detour):
