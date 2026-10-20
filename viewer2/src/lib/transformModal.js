@@ -76,6 +76,13 @@ export class TransformModal {
     const world = new THREE.Matrix4();
     node.getWorldPosition(_v1);
     node.getWorldQuaternion(_q1);
+    // Pivot: rotate/scale act around the object's visual centroid
+    // (world-space bounding-box centre), not the transform origin —
+    // GLB nodes often have an offset origin, which would otherwise
+    // swing/drift the object across the scene.
+    node.updateWorldMatrix(false, true);
+    const box = new THREE.Box3().setFromObject(node);
+    const centroid = box.isEmpty() ? _v1.clone() : box.getCenter(new THREE.Vector3());
     this.origin = {
       pos: node.position.clone(),
       quat: node.quaternion.clone(),
@@ -85,9 +92,13 @@ export class TransformModal {
       mouse: this._mouse(),
       angle: 0, // radians accumulated (r mode)
       scaleFactor: 1, // s mode
+      centroid,
       parentInvQuat: node.parent
         ? node.parent.getWorldQuaternion(_q2).invert().clone()
         : new THREE.Quaternion(),
+      parentInv: node.parent
+        ? new THREE.Matrix4().copy(node.parent.matrixWorld).invert()
+        : new THREE.Matrix4(),
     };
     this._status();
   }
@@ -153,9 +164,9 @@ export class TransformModal {
       move.applyQuaternion(parentInvQuat); // world -> parent frame
       this.node.position.copy(s.pos).add(move);
     } else if (this.mode === 'r') {
-      // angle of the mouse around the node's screen centre, CCW in
-      // screen space (screen y is down, so negate atan2's y-down angle)
-      const center = this._project(s.worldPos, _p2);
+      // angle of the mouse around the object centroid's screen position,
+      // CCW in screen space (screen y is down, so negate atan2's y-down angle)
+      const center = this._project(s.centroid, _p2);
       const a0 = Math.atan2(-(s.mouse.y - center.y), s.mouse.x - center.x);
       const a1 = Math.atan2(-(m.y - center.y), m.x - center.x);
       let delta = a1 - a0;
@@ -172,8 +183,13 @@ export class TransformModal {
       // world: rot * startWorldQuat, then back to the parent frame
       const world = _q3.copy(rot).multiply(s.worldQuat);
       this.node.quaternion.copy(parentInvQuat).multiply(world);
+      // keep the centroid fixed: worldPos' = C - rot·(C - worldPos₀)
+      _v3.copy(s.centroid).sub(s.worldPos);
+      _v3.applyQuaternion(rot).negate().add(s.centroid);
+      this.node.position.copy(_v3.applyMatrix4(s.parentInv)); // world -> parent
     } else if (this.mode === 's') {
-      const center = this._project(s.worldPos, _p2);
+      const center = this._project(s.centroid, _p2);
+      let fx = 1, fy = 1, fz = 1; // per-axis scale ratios for pivot compensation
       if (this.axis) {
         const dir = this._axisScreen(this.node, AXES[this.axis]);
         if (dir) {
@@ -192,6 +208,9 @@ export class TransformModal {
             comp.y ? s.scale.y * s.scaleFactor : s.scale.y,
             comp.z ? s.scale.z * s.scaleFactor : s.scale.z
           );
+          fx = comp.x ? s.scaleFactor : 1;
+          fy = comp.y ? s.scaleFactor : 1;
+          fz = comp.z ? s.scaleFactor : 1;
         }
       } else {
         const d0 = Math.hypot(s.mouse.x - center.x, s.mouse.y - center.y);
@@ -199,7 +218,17 @@ export class TransformModal {
         const factor = d0 > 1e-3 ? d1 / d0 : 1;
         s.scaleFactor = factor;
         this.node.scale.copy(s.scale).multiplyScalar(factor);
+        fx = fy = fz = factor;
       }
+      // keep the centroid fixed under the scale change:
+      // worldPos' = C - R·D·R⁻¹·(C - worldPos₀), D = diag(fx,fy,fz) in the
+      // node's local (rotated) axes
+      _qi.copy(s.worldQuat).invert();
+      _v3.copy(s.centroid).sub(s.worldPos);
+      _v3.applyQuaternion(_qi);
+      _v3.set(_v3.x * fx, _v3.y * fy, _v3.z * fz);
+      _v3.applyQuaternion(s.worldQuat).negate().add(s.centroid);
+      this.node.position.copy(_v3.applyMatrix4(s.parentInv)); // world -> parent
     }
     this.node.updateMatrixWorld(true);
     this._status(true);
@@ -237,6 +266,7 @@ export class TransformModal {
 
 // scratch objects (module-level, single-threaded)
 const _v1 = new THREE.Vector3();
+const _qi = new THREE.Quaternion();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _v4 = new THREE.Vector3();
