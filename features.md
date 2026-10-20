@@ -789,7 +789,29 @@ Classify wall voxels by air
   default = clear + regenerate; `--check` validate + drift report, no
   writes; `--refresh` force geo refetch; `--print` canonical
   normalized recipe to stdout (defines the canonical form for clean
-  git diffs).
+  git diffs).  **Recursion, transforms, CAD groupings:** recipe nodes
+  are recursive exactly like the scene tree — `type` = group | box |
+  cylinder | plane | corrugated | wedge | extrude | inst | imported,
+  arbitrary `children` nesting, part/features/joins only on
+  part-carrying nodes. Transforms are TRS in parent-local space,
+  composed down the tree (world = product); features are local-space
+  planes, so the materials.md local conventions (stud length along Y,
+  90 mm face normal to Z, …) ride per part type and joins stay valid
+  when an assembly moves. Constraints carry over: `scale` legal only
+  on group/imported nodes — parametric variation is parameter change
+  (CAD-family style), never scale; **mirror is not scale −1** — a
+  `mirror: true` flag baked at generation (flip geometry/handedness +
+  flip feature normal/u), since negative scale is rejected by the core
+  guard and would invert winding. `inst` = deterministic CAD pattern
+  expansion of one definition by stable id: linear (`along`/`step`) or
+  polar (`axis`/`angle`/`around`), ids `id@0…id@n` in index order so
+  joins can address individual instances (`"to": ["stud-bay@3",
+  "fix.head"]`); glTF shared-geometry instancing deferred — expanded
+  copies are fine at our sizes. Deliberately not taken from CAD:
+  sketch-constraint solvers, parametric dependency graphs,
+  history-based modeling — recipe stays declarative; `validate_scene`
+  (#7) is the closest thing to a solver, and a real constraint engine
+  would plug in above the recipe, not inside it.
   Acceptance: `/api/geo/terrain` imports a demo AOI into a project
   with recipe round-trip (recipe → GLB → recipe identical); a
   two-structure scene with a `joins` pairing exports to GLB and
