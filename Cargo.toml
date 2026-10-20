@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp", "crates/scene-api", "crates/scene-frames", "crates/scene-sfm", "crates/scene-gen", "crates/scene-geo", "crates/bevy-viewer"]
+members = ["crates/scene-core", "crates/scene-gltf", "crates/scene-mcp", "crates/scene-api", "crates/scene-frames", "crates/scene-sfm", "crates/scene-gen", "crates/scene-recipe", "crates/scene-geo", "crates/bevy-viewer"]
 exclude = ["vendor"]
 
 [workspace.package]

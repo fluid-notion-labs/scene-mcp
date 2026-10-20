@@ -628,6 +628,24 @@ Classify wall voxels by air
   beforeunload) and restored on startup/reload; SSE reloads of the
   same URL no longer re-frame the camera.*
   ◀ HERE
+- [x] 62. **Gen v1, step 1 — recipe format: scene-recipe crate.**
+  *Done 2026-10-22. Design: cx doc.architecture-gen-v1 (recipe as source
+  of truth, GLB as artifact); task checklist cx
+  doc.architecture-gen-v1.tasks. New crate `crates/scene-recipe`: model.rs
+  (schema v1: surfaces → structures, semantic structure vocabulary —
+  wall, post, roof, roof-beam, roof-arch, colorbond — plus raw
+  primitives, TransformSpec t/r/s, PartSpec/MaterialSpec/FeatureSpec/
+  JoinSpec/InstSpec, mirror flag, schemars-derived JSON Schema),
+  parse.rs (shebang + `//` comments → serde_json, stdin mode, canonical
+  fixed-point printing for clean diffs), check.rs (per-type required
+  params, unique ids with `@` reserved for instances, scale guard on
+  parametric nodes, feature role parsing, inst linear/polar mode
+  checks), bin `scene-recipe` (`--print`, `--check`, `--schema`, path
+  or stdin; render-to-GLB lands with tasks 2/4). Acceptance: parse →
+  print → parse identical; 11 unit tests green; bad recipes list all
+  problems with tree paths. Remaining gen-v1 increments tracked in the
+  cx task checklist (renderer, geo endpoints, runfile bin, joins in
+  GLB, tooling fallout, acceptance).*
 - [x] 61. **Extrude selected boundary segments into fences.**
   *Done 2026-10-20. `scene_core::fence::sweep_mesh` (rings, side
   quads, fan caps, flat normals, metre UVs for later texturing;

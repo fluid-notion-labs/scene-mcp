@@ -1,0 +1,184 @@
+//! Recipe parser: `recipe.scene` is a tiny wrapper around JSON — an
+//! optional shebang line and `//` comments, then the JSON body. One
+//! implementation shared by all loaders (this bin, project load, /api/geo).
+
+use crate::error::RecipeError;
+use crate::model::{Recipe, RECIPE_VERSION};
+
+/// The canonical shebang: the recipe is its own build command. `env -S`
+/// splits the arguments; cargo finds the workspace from the recipe's dir.
+pub const SHEBANG: &str = "#!/usr/bin/env -S cargo run -q -p scene-recipe --";
+
+/// Parse a recipe from raw file text (shebang and `//` comments allowed).
+pub fn parse_str(src: &str) -> Result<Recipe, RecipeError> {
+    let json = strip(src);
+    let recipe: Recipe = serde_json::from_str(&json)?;
+    if recipe.version != RECIPE_VERSION {
+        return Err(RecipeError::UnsupportedVersion {
+            found: recipe.version,
+            supported: RECIPE_VERSION,
+        });
+    }
+    Ok(recipe)
+}
+
+/// Parse a recipe from bytes (file or stdin).
+pub fn parse_bytes(bytes: &[u8]) -> Result<Recipe, RecipeError> {
+    let src = std::str::from_utf8(bytes)
+        .map_err(|e| RecipeError::Parse(format!("recipe is not valid UTF-8: {e}")))?;
+    parse_str(src)
+}
+
+/// Strip the shebang line (if present) and `//` line comments (string
+/// literals are respected), leaving parseable JSON.
+fn strip(src: &str) -> String {
+    // Shebang: only when the very first line starts with `#!`; drop it but
+    // keep the newline so serde_json error line numbers stay accurate.
+    let src = if src.starts_with("#!") {
+        match src.find('\n') {
+            Some(i) => &src[i..], // keep the '\n' itself
+            None => "\n",
+        }
+    } else {
+        src
+    };
+
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                // Skip to end of line (keep the newline itself).
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Canonical form: shebang line + normalized JSON (sorted keys via
+/// serde_json's BTreeMap-backed `Value`, stable field order), suitable for
+/// clean git diffs. Round-trips through `parse_str` unchanged.
+pub fn canonical(recipe: &Recipe) -> Result<String, RecipeError> {
+    let value = serde_json::to_value(recipe)?;
+    let body = serde_json::to_string_pretty(&value)?;
+    Ok(format!("{SHEBANG}\n{body}\n"))
+}
+
+/// Convenience: parse then canonicalize (parse → print → parse identical).
+pub fn canonicalize(src: &str) -> Result<String, RecipeError> {
+    let recipe = parse_str(src)?;
+    canonical(&recipe)
+}
+
+/// Generate the JSON Schema for recipe v1 (for editors and `--check`
+/// tooling; keeps validation from being hand-rolled field by field).
+pub fn schema_json() -> Result<String, RecipeError> {
+    let schema = schemars::schema_for!(Recipe);
+    Ok(serde_json::to_string_pretty(&schema)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::RECIPE_VERSION;
+
+    const SAMPLE: &str = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  // a comment with "quotes" and url-ish // text
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "points": [[0,0],[10,0],[10,8]] } ] },
+      "structures": [
+        { "type": "group", "id": "shed", "children": [
+            { "type": "post", "id": "post-corner", "height": 2.4,
+              "transform": { "t": [1, 0, 2] } },
+            { "type": "colorbond", "id": "sheet-north", "length": 3.0 }
+        ] }
+      ]
+    }
+  ]
+}
+"#;
+
+    #[test]
+    fn parses_shebang_and_comments() {
+        let recipe = parse_str(SAMPLE).expect("sample parses");
+        assert_eq!(recipe.version, RECIPE_VERSION);
+        assert_eq!(recipe.surfaces.len(), 1);
+        let surface = &recipe.surfaces[0];
+        assert_eq!(surface.id, "lot-lines");
+        assert_eq!(surface.structures[0].children.len(), 2);
+        assert_eq!(
+            surface.structures[0].children[1].params.length,
+            Some(3.0)
+        );
+    }
+
+    #[test]
+    fn canonical_round_trip() {
+        let recipe = parse_str(SAMPLE).unwrap();
+        let canon = canonical(&recipe).unwrap();
+        let again = parse_str(&canon).unwrap();
+        assert_eq!(recipe, again);
+        // Canonical form is a fixed point.
+        let canon2 = canonical(&again).unwrap();
+        assert_eq!(canon, canon2);
+        assert!(canon.starts_with("#!/usr/bin/env -S cargo run -q -p scene-recipe --\n"));
+    }
+
+    #[test]
+    fn rejects_wrong_version() {
+        let src = r#"{"version": 2, "surfaces": []}"#;
+        match parse_str(src) {
+            Err(RecipeError::UnsupportedVersion { found, supported }) => {
+                assert_eq!(found, 2);
+                assert_eq!(supported, RECIPE_VERSION);
+            }
+            other => panic!("expected UnsupportedVersion, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_type_and_kind() {
+        // Unknown node type inside a structure tree.
+        let bad_node = r#"{"version":1,"surfaces":[{"id":"x","kind":"boundary",
+            "structures":[{"type":"cantilever"}]}]}"#;
+        assert!(parse_str(bad_node).is_err());
+        // Unknown surface kind.
+        let bad_kind = r#"{"version":1,"surfaces":[{"id":"x","kind":"swamp","structures":[]}]}"#;
+        assert!(parse_str(bad_kind).is_err());
+    }
+
+    #[test]
+    fn schema_generates() {
+        let schema = schema_json().unwrap();
+        assert!(schema.contains("\"surfaces\""));
+    }
+}
