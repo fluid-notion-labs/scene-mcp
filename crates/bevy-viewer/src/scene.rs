@@ -49,18 +49,33 @@ pub fn handle_load_model(
 ) {
     for LoadModel { bytes, .. } in events.read().cloned() {
         root.counter += 1;
-        let path = format!("work/cache/model-{:03}.glb", root.counter);
-        if let Err(e) = std::fs::write(&path, &bytes) {
-            app.toasts.push((format!("model cache failed: {e}"), 4.0));
-            continue;
-        }
+        // Native: cache to work/ (gitignored) and load from the file
+        // asset source. Web: insert into the in-memory asset source
+        // (registered in main.rs as "memory") — a GLB is self-contained,
+        // so no sidecar files are needed. Both produce an asset path
+        // the server can load with `#Scene0`.
+        #[cfg(not(target_arch = "wasm32"))]
+        let asset_path: String = {
+            let path = format!("work/cache/model-{:03}.glb", root.counter);
+            if let Err(e) = std::fs::write(&path, &bytes) {
+                app.toasts.push((format!("model cache failed: {e}"), 4.0));
+                continue;
+            }
+            path
+        };
+        #[cfg(target_arch = "wasm32")]
+        let asset_path: String = {
+            let rel = format!("cache/model-{:03}.glb", root.counter);
+            memory_dir().insert_asset(std::path::Path::new(&rel), bytes);
+            format!("memory://{rel}")
+        };
         // Drop the previous scene (despawn is recursive).
         if let Some(old) = root.entity {
             commands.entity(old).despawn();
         }
         let entity = commands
             .spawn((
-                WorldAssetRoot(server.load(format!("{path}#Scene0"))),
+                WorldAssetRoot(server.load(format!("{asset_path}#Scene0"))),
                 Name::new("scene".to_string()),
             ))
             .id();
@@ -69,6 +84,16 @@ pub fn handle_load_model(
         app.outliner.clear();
         app.selected = None;
     }
+}
+
+/// The shared in-memory "filesystem" backing the `memory` asset source
+/// on web builds. Registered in main.rs before the AssetPlugin.
+#[cfg(target_arch = "wasm32")]
+pub fn memory_dir() -> bevy::asset::io::memory::Dir {
+    use bevy::asset::io::memory::Dir;
+    use std::sync::OnceLock;
+    static DIR: OnceLock<Dir> = OnceLock::new();
+    DIR.get_or_init(Dir::default).clone()
 }
 
 /// Once the freshly spawned root gains children, build the outliner and

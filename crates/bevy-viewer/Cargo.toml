@@ -16,11 +16,35 @@ bevy_egui = "0.40"
 # inspector and our UI share one bevy_egui/egui (two copies = two render
 # passes, inspector windows would never draw).
 bevy-inspector-egui = "0.37"
-rfd = "0.15"								# native file dialogs (open model, sfm uploads)
+rfd = { version = "0.15", optional = true }	# native file dialogs (open model, sfm uploads)
 # HTTP + SSE client to scene-api. Plain http:// to localhost; no TLS needed.
-ureq = { version = "3", default-features = false, features = ["json"] }
+ureq = { version = "3", default-features = false, features = ["json"], optional = true }
 base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 crossbeam-channel = "0.5.17"
 scene-core = { path = "../scene-core" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# webgl2 renderer for browsers (webgpu is bevy's default wasm renderer;
+# we want broadest support first — see docs/architecture-bevy-renderer).
+bevy = { version = "0.19", features = ["webgl2"] }
+# rand 0.9/0.10 → getrandom 0.3: needs the wasm_js feature here plus the
+# rustflag --cfg getrandom_backend="wasm_js" (bevy_cli injects the flag).
+getrandom = { version = "0.3", features = ["wasm_js"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "Window", "Location", "Request", "RequestInit", "RequestMode", "Response",
+  "Headers", "EventSource",
+] }
+console_error_panic_hook = "0.1"
+
+[features]
+# native: desktop — ureq HTTP client + rfd file dialogs.
+# web: wasm32 — browser fetch + EventSource, in-memory asset source for
+# GLBs (see docs/architecture-bevy-renderer).
+default = ["native"]
+native = ["dep:ureq", "dep:rfd"]
+web = []

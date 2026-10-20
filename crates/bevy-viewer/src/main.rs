@@ -16,7 +16,20 @@ use bevy::app::AppExit;
 use bevy_egui::EguiPlugin;
 
 pub mod api;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod api_native;
+#[cfg(target_arch = "wasm32")]
+pub mod api_web;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod headless;
+#[cfg(target_arch = "wasm32")]
+pub mod headless {
+    // Web stub: no headless/offscreen mode in the browser, but setup and
+    // pick_entity read `Headless` — keep their code identical across targets.
+    use bevy::prelude::*;
+    #[derive(Resource)]
+    pub struct Headless(pub bool);
+}
 pub mod scene;
 pub mod state;
 pub mod ui;
@@ -26,13 +39,15 @@ use bevy::camera::primitives::Aabb;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::settings::{RenderCreation, WgpuSettings, WgpuFeatures, WgpuLimits};
 use bevy::render::RenderPlugin;
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::core_pipeline::tonemapping::Tonemapping;
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::{
     asset::AssetPlugin,
-    core_pipeline::tonemapping::Tonemapping,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
     render::renderer::RenderDevice,
-    render::view::screenshot::{save_to_disk, Screenshot},
     window::WindowPlugin,
     world_serialization::WorldAssetRoot,
 };
@@ -63,21 +78,38 @@ fn main() {
     // Everything else that isn't a flag is the scene path (a GLB file or
     // an http(s) URL served by scene-api).
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(target_arch = "wasm32"))]
     let headless = args.iter().any(|a| a == "--headless");
+    #[cfg(target_arch = "wasm32")]
+    let headless = false;
     let api_base = args
         .iter()
         .position(|a| a == "--api")
         .and_then(|i| args.get(i + 1))
         .map(String::clone)
-        .or_else(|| std::env::var("SCENE_API_URL").ok())
-        .unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
+        .or_else(|| std::env::var("SCENE_API_URL").ok());
+    // Web: same-origin by default — the viewer is served by scene-api
+    // itself, so /api/... needs no host override. (A ?api= query param
+    // could override later.)
+    #[cfg(not(target_arch = "wasm32"))]
+    let api_base = api_base.unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
+    #[cfg(target_arch = "wasm32")]
+    let api_base = api_base.unwrap_or_else(|| {
+        web_sys::window()
+            .and_then(|w| w.location().origin().ok())
+            .unwrap_or_else(|| "http://127.0.0.1:8790".to_string())
+    });
     let path = args
         .iter()
         .find(|a| !a.starts_with("--"))
         .cloned()
         .unwrap_or_else(|| "fixtures/sample.glb".to_string());
-    // Screenshot destination; work/ is gitignored scratch.
+    // Screenshot destination; work/ is gitignored scratch. Web: no local
+    // filesystem — screenshots are disabled (no disk to save to).
+    #[cfg(not(target_arch = "wasm32"))]
     std::fs::create_dir_all("work/screenshots").expect("create work/screenshots");
+    #[cfg(target_arch = "wasm32")]
+    console_error_panic_hook::set_once();
 
     let default_plugins = DefaultPlugins
         .set(WindowPlugin {
@@ -140,6 +172,22 @@ fn main() {
     };
 
     let mut app = App::new();
+    // Web: register the in-memory asset source BEFORE the AssetPlugin —
+    // downloaded GLBs are inserted here instead of the work/ cache.
+    // (register_asset_source is a no-op after AssetPlugin has built its
+    // sources.) See docs/architecture-bevy-renderer.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use bevy::asset::io::memory::MemoryAssetReader;
+        use bevy::asset::io::AssetSourceBuilder;
+        let root = scene::memory_dir();
+        app.register_asset_source(
+            "memory",
+            AssetSourceBuilder::new(move || {
+                Box::new(MemoryAssetReader { root: root.clone() })
+            }),
+        );
+    }
     app.add_plugins(default_plugins)
         .insert_resource(RenderErrorHandler(
             // r600 (HD 5770) GLSL rejects textureGatherOffset on shadow
@@ -174,8 +222,12 @@ fn main() {
             Update,
             (
                 orbit_camera,
+                #[cfg(not(target_arch = "wasm32"))]
                 screenshot_on_f12,
+                #[cfg(not(target_arch = "wasm32"))]
                 auto_screenshot,
+                #[cfg(target_arch = "wasm32")]
+                api::dispatch_requests,
                 pick_entity,
                 api::poll_api,
                 state::process_api_events,
@@ -201,6 +253,7 @@ fn main() {
         )
         .add_systems(Update, ui::apply_light_settings);
 
+    #[cfg(not(target_arch = "wasm32"))]
     if headless {
         // No winit: ScheduleRunnerPlugin provides the app runner.
         app.add_plugins((
@@ -253,14 +306,17 @@ fn setup(
     // Camera orbiting the origin.
     if headless.0 {
         // Render into the offscreen target instead of a window.
-        let (target, copier) = headless::make_render_target(&mut images, &render_device);
-        commands.spawn((
-            Camera3d::default(),
-            OrbitCamera { target: Vec3::ZERO, distance: 4.0, yaw: 0.8, pitch: 0.5 },
-            target,
-            Tonemapping::None, // bypass (this fork has no Linear variant)
-        ));
-        commands.spawn(copier);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (target, copier) = headless::make_render_target(&mut images, &render_device);
+            commands.spawn((
+                Camera3d::default(),
+                OrbitCamera { target: Vec3::ZERO, distance: 4.0, yaw: 0.8, pitch: 0.5 },
+                target,
+                Tonemapping::None, // bypass (this fork has no Linear variant)
+            ));
+            commands.spawn(copier);
+        }
     } else {
         commands.spawn((
             Camera3d::default(),
@@ -303,6 +359,9 @@ fn orbit_camera(
 
 /// Take one screenshot ~1s after startup, once the scene has loaded.
 /// Verification for the screenshot pipeline (later: relay to the agent).
+/// Web: disabled — no local disk to save to; a fetch-based upload path is
+/// future work (docs/architecture-bevy-renderer).
+#[cfg(not(target_arch = "wasm32"))]
 fn auto_screenshot(
     mut commands: Commands,
     time: Res<Time>,
@@ -344,6 +403,8 @@ fn auto_screenshot(
     }
 }
 
+/// Web: disabled — no local disk; see auto_screenshot note.
+#[cfg(not(target_arch = "wasm32"))]
 fn screenshot_on_f12(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
