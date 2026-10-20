@@ -134,6 +134,9 @@ pub enum ApiRequest {
     Tombstone { url: String },
     /// POST /api/scan with the raw JSON body the caller assembled.
     ScanRun(serde_json::Value),
+    /// POST /api/transform: persist one transform edit to the project
+    /// GLB (body already carries url, scene_id and the TRS).
+    SetTransform { body: serde_json::Value },
     ScanStop,
     /// DELETE /api/annotations (clear boxes).
     ClearAnnotations,
@@ -184,7 +187,10 @@ pub fn spawn(base_url: &str) -> Api {
     let (tx_ev, rx_ev) = mpsc::channel::<ApiEvent>();
     let base = base_url.trim_end_matches('/').to_string();
 
-    let sse_agent = agent.clone();
+    // Separate agent for SSE: no global timeout. The 30s global timeout
+    // would kill idle streams, and every reconnect replays the initial
+    // `changed` event — an endless reload loop.
+    let sse_agent = ureq::Agent::config_builder().build().new_agent();
     let sse_tx = tx_ev.clone();
     let sse_base = base.clone();
     std::thread::Builder::new()
@@ -290,7 +296,18 @@ fn handle(agent: &ureq::Agent, base: &str, req: ApiRequest) -> Vec<ApiEvent> {
             }
         }
         ApiRequest::FetchAnnotations => {
-            match get_json_field(agent, base, "/api/annotations", "annotations") {
+            // The endpoint returns a bare array; accept the wrapped form
+            // too in case the server grows one.
+            let result = get_json(agent, base, "/api/annotations").and_then(|v| {
+                match v {
+                    serde_json::Value::Array(arr) => Ok(arr),
+                    ref other => other
+                        .get("annotations")
+                        .and_then(|f| f.as_array().cloned())
+                        .ok_or_else(|| "missing 'annotations' array".to_string()),
+                }
+            });
+            match result {
                 Ok(v) => vec![ApiEvent::Annotations(parse_list(v))],
                 Err(e) => err(e),
             }
@@ -307,7 +324,9 @@ fn handle(agent: &ureq::Agent, base: &str, req: ApiRequest) -> Vec<ApiEvent> {
         ApiRequest::FetchModel { url } => {
             let full = format!("{base}{}", normalize(url.clone()));
             match agent.get(&full).call() {
-                Ok(mut res) => match res.body_mut().read_to_vec() {
+                Ok(mut res) => match res.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec() {
+                    // Project GLBs easily exceed ureq's default 10 MB
+                    // body limit, so raise it explicitly here.
                     Ok(bytes) => vec![ApiEvent::Model { url, bytes }],
                     Err(e) => err(format!("model download failed: {e}")),
                 },
@@ -362,6 +381,12 @@ fn handle(agent: &ureq::Agent, base: &str, req: ApiRequest) -> Vec<ApiEvent> {
             match agent.post(format!("{base}/api/projects/tombstone")).send_json(&body) {
                 Ok(_) => vec![ApiEvent::Toast("tombstoned".into())],
                 Err(e) => err(format!("tombstone failed: {e}")),
+            }
+        }
+        ApiRequest::SetTransform { body } => {
+            match agent.post(format!("{base}/api/transform")).send_json(&body) {
+                Ok(_) => vec![], // SSE `changed` will reload the model
+                Err(e) => err(format!("transform save failed: {e}")),
             }
         }
         ApiRequest::ScanRun(body) => {

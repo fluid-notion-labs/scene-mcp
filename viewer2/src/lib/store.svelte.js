@@ -59,11 +59,16 @@ function initApp() {
       directional: true,
       overviewOpen: true,
       showFeatures: true,
+      grid: true, // ground grid helper
       axesWidget: true, // corner XYZ tripod
       northWidget: true, // corner north arrow
       doubleSided: false, // render model materials two-sided
+      showBoundaries: true, // block/lot boundary lines over the terrain
       lastModel: null, // { url, label }
     }),
+    boundaries: [], // [{id, label, points:[[x,z],...]}] for the loaded model
+    boundaryDrawing: false, // click-terrain draw mode
+    segmentSelection: {}, // { boundaryId: [segmentIndex,...] } transient
   });
   return app;
 }
@@ -104,6 +109,124 @@ export async function fetchTree() {
 
 export function clearSelection() {
   app.selection = null;
+}
+
+// --- block boundaries -------------------------------------------------------
+// Property/lot lines drawn over the terrain, persisted in the project
+// GLB's scene extras via /api/boundaries. Points are [x, z]; the y is
+// re-resolved from the terrain surface at render time.
+
+/** Project-relative path of the current model url (strips origin). */
+export function modelPath() {
+  const url = app.model.url;
+  return url.startsWith('http') ? url.slice(new URL(url).origin.length) : url;
+}
+
+export async function fetchBoundaries() {
+  const url = modelPath();
+  if (!url.startsWith('/work/') && !url.startsWith('/fixtures/')) {
+    app.boundaries = [];
+    return;
+  }
+  try {
+    const res = await fetch(apiUrl(`/boundaries?url=${encodeURIComponent(url)}`));
+    if (!res.ok) throw new Error(`boundaries ${res.status}`);
+    const j = await res.json();
+    if (url === modelPath()) app.boundaries = j.boundaries ?? [];
+  } catch (err) {
+    console.error('fetchBoundaries failed', err);
+  }
+}
+
+export async function saveBoundaries(boundaries) {
+  const url = modelPath();
+  try {
+    const res = await fetch(
+      apiUrl(`/boundaries?url=${encodeURIComponent(url)}`),
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ boundaries }),
+      }
+    );
+    if (!res.ok) throw new Error(`save boundaries ${res.status}`);
+    app.boundaries = boundaries;
+  } catch (err) {
+    console.error('saveBoundaries failed', err);
+    fetchBoundaries(); // resync with what's actually on disk
+  }
+}
+
+export function addBoundary(label, points) {
+  const next = [
+    ...app.boundaries,
+    { id: `bound-${Date.now()}`, label: label || null, points },
+  ];
+  return saveBoundaries(next);
+}
+
+export function updateBoundary(id, changes) {
+  return saveBoundaries(
+    app.boundaries.map((b) => (b.id === id ? { ...b, ...changes } : b))
+  );
+}
+
+export function deleteBoundary(id) {
+  return saveBoundaries(app.boundaries.filter((b) => b.id !== id));
+}
+
+// --- segment selection & fence extrusion -----------------------------------
+// Transient viewer state: which boundary segments are selected for
+// extrusion. Keyed by boundary id; survives reloads but not sessions.
+
+export function selectedSegments(id) {
+  return app.segmentSelection[id] || [];
+}
+
+export function totalSelectedSegments() {
+  return Object.values(app.segmentSelection).reduce((s, a) => s + a.length, 0);
+}
+
+export function toggleSegment(id, index) {
+  const cur = selectedSegments(id);
+  const next = cur.includes(index)
+    ? cur.filter((i) => i !== index)
+    : [...cur, index].sort((a, b) => a - b);
+  if (next.length) {
+    app.segmentSelection = { ...app.segmentSelection, [id]: next };
+  } else {
+    const copy = { ...app.segmentSelection };
+    delete copy[id];
+    app.segmentSelection = copy;
+  }
+}
+
+export function selectAllSegments(id, count) {
+  app.segmentSelection = { ...app.segmentSelection, [id]: [...Array(count).keys()] };
+}
+
+export function clearSegmentSelection() {
+  app.segmentSelection = {};
+}
+
+/** POST the selected segments of one boundary to /api/fence. */
+export async function extrudeFence(id, segments, profile, material) {
+  const res = await fetch(apiUrl('/fence'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: modelPath(),
+      boundary_id: id,
+      segments,
+      profile,
+      ...(material ? { material: material.kind, spec: material.spec } : {}),
+    }),
+  });
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({}));
+    throw new Error(j.error || `HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
 // --- reference photos ------------------------------------------------------
@@ -274,7 +397,14 @@ export function connectEvents() {
   function onMessage(ev) {
     app.lastEvent = { type: ev.type || 'message', data: ev.data, ts: Date.now() };
     if (ev.type === 'changed') {
-      if (app.model.url === '/api/scene.glb') {
+      // Live scene plus project files: transform edits rewrite a /work/
+      // or /fixtures/ file, so the viewer must reload those too.
+      const u = app.model.url;
+      if (
+        u === '/api/scene.glb' ||
+        u.startsWith('/work/') ||
+        u.startsWith('/fixtures/')
+      ) {
         reloadModel();
       }
     } else if (ev.type === 'photos') {

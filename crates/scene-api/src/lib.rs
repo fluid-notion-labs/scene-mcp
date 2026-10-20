@@ -961,6 +961,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/bom", get(bom))
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
+        .route("/api/transform", post(post_transform))
+        .route(
+            "/api/boundaries",
+            get(get_boundaries).put(put_boundaries),
+        )
+        .route("/api/fence", post(post_fence))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
         .route(
@@ -1105,6 +1111,386 @@ async fn put_scene(State(state): State<AppState>, req: Request) -> Response {
     let _ = state.version.send(version);
     tracing::debug!(version, bytes = body.len(), source, "scene replaced");
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// Request body for `POST /api/transform`: a transform edit from a
+/// viewer, addressed by the project file (url) and the target node's
+/// stable `extras.scene_id`.
+#[derive(Deserialize)]
+struct TransformReq {
+    /// Project url as listed by /api/projects (e.g. "/work/x.glb").
+    url: String,
+    /// Node identity from the GLB node `extras.scene_id`.
+    scene_id: u32,
+    /// New TRS for the node (metres, Y-up).
+    transform: scene_core::Transform,
+}
+
+/// Error from `apply_transform_to_file`. `not_found: true` means the
+/// scene_id doesn't exist in that file (HTTP 404); anything else is a
+/// file, parse or scale-guard failure (HTTP 400).
+#[derive(Debug)]
+struct TransformError {
+    not_found: bool,
+    source: anyhow::Error,
+}
+
+impl std::fmt::Display for TransformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.source)
+    }
+}
+
+/// Serialize one project-file transform edit: load/import → apply →
+/// export back to the same path. Sync and file-local so tests can call
+/// it directly; the handler serializes accesses via `PROJECT_WRITE`
+/// and bumps the version (SSE `changed`) on success.
+fn apply_transform_to_file(
+    path: &std::path::Path,
+    scene_id: u32,
+    transform: &scene_core::Transform,
+) -> Result<String, TransformError> {
+    let fail = |source: anyhow::Error| TransformError { not_found: false, source };
+    let io = |e: std::io::Error| fail(e.into());
+    let sc = |e: scene_core::SceneError| fail(e.into());
+    let bytes = std::fs::read(path).map_err(io)?;
+    let mut scene = scene_gltf::import_glb_bytes(&bytes).map_err(fail)?;
+    let id = scene
+        .find_by_scene_id(scene_id)
+        .ok_or_else(|| TransformError {
+            not_found: true,
+            source: anyhow::anyhow!(
+                "no node with scene_id {scene_id} in {}",
+                path.display()
+            ),
+        })?;
+    let name = scene
+        .get_node(id)
+        .map_err(sc)?
+        .name
+        .clone();
+    scene
+        .set_transform(id, transform.clone())
+        .map_err(sc)?;
+    let out = scene_gltf::export_glb_bytes(&scene).map_err(fail)?;
+    // Write to a temp file next to the target, then rename, so a crash
+    // mid-write can never leave a truncated GLB behind.
+    let tmp = path.with_extension("glb.tmp");
+    std::fs::write(&tmp, &out).map_err(io)?;
+    std::fs::rename(&tmp, path).map_err(io)?;
+    Ok(name)
+}
+
+/// Serialize all project-file writes (currently transform edits) so two
+/// rapid requests can't read-modify-write over each other.
+static PROJECT_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `POST /api/transform {url, scene_id, transform}` — apply a viewer
+/// edit to the on-disk project GLB, then bump the version so SSE
+/// `changed` makes every client (re)load the file.
+async fn post_transform(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<TransformReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") && !req.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", req.url));
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| {
+            apply_transform_to_file(&path, req.scene_id, &req.transform)
+        })
+    };
+    match result {
+        Ok(name) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            tracing::debug!(version, scene_id = req.scene_id, url = %req.url, "transform applied");
+            axum::Json(serde_json::json!({"ok": true, "node": name, "version": version})).into_response()
+        }
+        Err(e) if e.not_found => not_found(e),
+        Err(e) => bad_request(e),
+    }
+}
+
+/// Boundaries for a project file: read the on-disk GLB's scene-level
+/// `extras.boundaries` (GET) or replace the whole list (PUT), written
+/// back through the same serialized path as transform edits.
+#[derive(Deserialize)]
+struct BoundariesQuery {
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct BoundariesBody {
+    boundaries: Vec<scene_core::Boundary>,
+}
+
+fn load_boundaries_from_file(path: &std::path::Path) -> anyhow::Result<Vec<scene_core::Boundary>> {
+    let bytes = std::fs::read(path)?;
+    let scene = scene_gltf::import_glb_bytes(&bytes)?;
+    Ok(scene.boundaries)
+}
+
+/// Replace the boundaries list in a project file. Same guarantees as
+/// `apply_transform_to_file`: load → modify → export → atomic rename.
+fn apply_boundaries_to_file(
+    path: &std::path::Path,
+    boundaries: Vec<scene_core::Boundary>,
+) -> anyhow::Result<()> {
+    let bytes = std::fs::read(path)?;
+    let mut scene = scene_gltf::import_glb_bytes(&bytes)?;
+    scene.set_boundaries(boundaries);
+    let out = scene_gltf::export_glb_bytes(&scene)?;
+    let tmp = path.with_extension("glb.tmp");
+    std::fs::write(&tmp, &out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+async fn get_boundaries(
+    State(_state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<BoundariesQuery>,
+) -> Response {
+    if !q.url.starts_with("/work/") && !q.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", q.url));
+    }
+    let path = static_path(q.url.trim_start_matches('/'));
+    let result = tokio::task::block_in_place(|| load_boundaries_from_file(&path));
+    match result {
+        Ok(boundaries) => axum::Json(serde_json::json!({ "boundaries": boundaries })).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn put_boundaries(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<BoundariesQuery>,
+    axum::Json(body): axum::Json<BoundariesBody>,
+) -> Response {
+    if !q.url.starts_with("/work/") && !q.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", q.url));
+    }
+    let path = static_path(q.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| apply_boundaries_to_file(&path, body.boundaries))
+    };
+    match result {
+        Ok(()) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            tracing::debug!(version, url = %q.url, "boundaries updated");
+            axum::Json(serde_json::json!({ "ok": true, "version": version })).into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+/// `POST /api/fence {url, boundary_id, segments, profile, ...}` — extrude
+/// selected boundary segments into fence geometry. For each segment the
+/// path is sampled along its length, with each sample's height taken from
+/// the terrain mesh (vertical raycast), so the fence follows the
+/// landscape. The polygon profile is swept along the path; one mesh node
+/// per segment under a group per extrude, each carrying fence part info
+/// (unit lm, quantity = segment length, material kind drives color + BOM).
+#[derive(Deserialize)]
+struct FenceRequest {
+    url: String,
+    boundary_id: String,
+    /// Segment indices into the boundary (closed polygon: n segments for
+    /// n points; open polyline: n-1).
+    segments: Vec<usize>,
+    /// Closed 2D polygon cross-section: [u, v]; u is horizontal, right of
+    /// travel (metres), v is up from the ground (metres).
+    profile: Vec<[f64; 2]>,
+    /// Sampling step along each segment (default 0.5 m).
+    step: Option<f64>,
+    /// Material kind name, e.g. "timber", "steel" (default timber).
+    material: Option<String>,
+    /// As-sold designation (default "treated pine").
+    spec: Option<String>,
+}
+
+/// Find the terrain node: `part_id` starting with "terrain", else the
+/// node with the most imported triangles.
+fn find_terrain_node(scene: &scene_core::Scene) -> Option<u32> {
+    let mut best_largest: Option<(u32, usize)> = None;
+    for id in scene.arena.subtree_ids(scene_core::ROOT) {
+        let Ok(n) = scene.get_node(id) else { continue };
+        if let Some(part) = &n.part {
+            if part.part_id.starts_with("terrain") {
+                return Some(id);
+            }
+        }
+        if let Some(scene_core::Primitive::Imported { mesh, .. }) = &n.mesh {
+            let tris = mesh.triangle_count();
+            if best_largest.map_or(true, |(_, t)| tris > t) {
+                best_largest = Some((id, tris));
+            }
+        }
+    }
+    best_largest.map(|(id, _)| id)
+}
+
+async fn post_fence(State(state): State<AppState>, axum::Json(req): axum::Json<FenceRequest>) -> Response {
+    if !req.url.starts_with("/work/") && !req.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", req.url));
+    }
+    if req.profile.len() < 3 {
+        return bad_request("profile needs at least 3 points");
+    }
+    if req.segments.is_empty() {
+        return bad_request("no segments selected");
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| build_fences(&path, &req))
+    };
+    match result {
+        Ok((group, count)) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            tracing::debug!(version, url = %req.url, group = %group, sections = count, "fence extruded");
+            axum::Json(
+                serde_json::json!({ "ok": true, "group": group, "sections": count, "version": version }),
+            )
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+fn build_fences(
+    path: &std::path::Path,
+    req: &FenceRequest,
+) -> anyhow::Result<(String, usize)> {
+    let bytes = std::fs::read(path)?;
+    let mut scene = scene_gltf::import_glb_bytes(&bytes)?;
+    let boundary = scene
+        .boundaries
+        .iter()
+        .find(|b| b.id == req.boundary_id)
+        .ok_or_else(|| anyhow::anyhow!("no boundary {}", req.boundary_id))?
+        .clone();
+    let closed = boundary.points.len() >= 3;
+    let seg_count = if closed { boundary.points.len() } else { boundary.points.len() - 1 };
+    for &s in &req.segments {
+        if s >= seg_count {
+            return Err(anyhow::anyhow!(
+                "segment {s} out of range (boundary has {seg_count} segments)"
+            ));
+        }
+    }
+    let terrain_id = find_terrain_node(&scene)
+        .ok_or_else(|| anyhow::anyhow!("no terrain mesh in scene"))?;
+    let tris = scene_core::sweep::triangles_subtree(&scene, terrain_id)?;
+    if tris.is_empty() {
+        return Err(anyhow::anyhow!("terrain mesh has no triangles"));
+    }
+
+    let step = req.step.unwrap_or(0.5).max(0.05) as f32;
+    let profile: Vec<[f32; 2]> = req
+        .profile
+        .iter()
+        .map(|[u, v]| [*u as f32, *v as f32])
+        .collect();
+    let kind = scene_core::MaterialKind::parse(
+        req.material.as_deref().unwrap_or("timber"),
+    )
+    .unwrap_or(scene_core::MaterialKind::Timber);
+    let material = scene_core::Material::new(kind, req.spec.as_deref().unwrap_or("treated pine"));
+
+    // Segment i: points[i] -> points[(i+1) % n] when closed, else [i+1].
+    let seg_endpoints = |i: usize| -> ([f32; 3], [f32; 3]) {
+        let p = |pt: [f64; 2]| [pt[0] as f32, 0.0, pt[1] as f32];
+        let a = p(boundary.points[i]);
+        let b = p(if closed { boundary.points[(i + 1) % boundary.points.len()] } else { boundary.points[i + 1] });
+        (a, b)
+    };
+
+    let group_name = format!(
+        "fence {}",
+        boundary.label.clone().unwrap_or_else(|| boundary.id.clone())
+    );
+    let group = scene.add_group(&group_name, None)?;
+
+    let mut created = 0usize;
+    for &seg in &req.segments {
+        let (a, b) = seg_endpoints(seg);
+        let len = (glam::Vec3::from_slice(&b) - glam::Vec3::from_slice(&a)).length();
+        if len < 1e-4 {
+            continue;
+        }
+        let steps = ((len / step).ceil() as usize).max(1);
+        // Sample the path; each sample sits on the terrain (found by
+        // vertical raycast) lifted slightly to avoid z-fighting.
+        let mut path = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let x = a[0] + (b[0] - a[0]) * t;
+            let z = a[2] + (b[2] - a[2]) * t;
+            let y = scene_core::sweep::ground_y_at(&tris, x, z)
+                .ok_or_else(|| anyhow::anyhow!("terrain does not cover ({x:.2}, {z:.2})"))?;
+            path.push([x, y + 0.02, z]);
+        }
+        let mesh = scene_core::fence::sweep_mesh(&path, &profile)
+            .map_err(anyhow::Error::msg)?;
+        // Local origin at the segment midpoint; geometry relative to it.
+        let mid = [
+            (path[0][0] + path[path.len() - 1][0]) / 2.0,
+            (path[0][1] + path[path.len() - 1][1]) / 2.0,
+            (path[0][2] + path[path.len() - 1][2]) / 2.0,
+        ];
+        let mesh = shift_mesh(mesh, mid);
+        let name = format!("section {seg}");
+        let node = scene.add_primitive(
+            &name,
+            scene_core::Primitive::Imported { mesh, texture: None },
+            Some(group),
+            Some(scene_core::Transform {
+                translation: mid.into(),
+                ..Default::default()
+            }),
+        )?;
+        scene.set_part_info(
+            node,
+            Some(scene_core::PartInfo {
+                part_id: "fence-section".into(),
+                category: Some("fencing".into()),
+                unit: Some("lm".into()),
+                quantity: len as f64,
+                material: Some(material.clone()),
+                notes: Some(format!(
+                    "extruded from boundary {} segment {seg}",
+                    boundary.id
+                )),
+                ..Default::default()
+            }),
+        )?;
+        created += 1;
+    }
+    if created == 0 {
+        return Err(anyhow::anyhow!("all selected segments were degenerate"));
+    }
+
+    let out = scene_gltf::export_glb_bytes(&scene)?;
+    let tmp = path.with_extension("glb.tmp");
+    std::fs::write(&tmp, &out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok((group_name, created))
+}
+
+/// Translate mesh vertices so the node origin is at `origin`.
+fn shift_mesh(mut mesh: scene_core::MeshData, origin: [f32; 3]) -> scene_core::MeshData {
+    for v in mesh.positions.chunks_mut(3) {
+        v[0] -= origin[0];
+        v[1] -= origin[1];
+        v[2] -= origin[2];
+    }
+    mesh
 }
 
 /// Save a GLB body into `work/decimated/`. Used by the viewer's
@@ -2537,3 +2923,76 @@ async fn cors_ok() -> StatusCode {
     StatusCode::OK
 }
 
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+    use scene_core::Transform;
+
+    fn temp_glb() -> (tempfile::NamedTempFile, scene_core::Scene, u32) {
+        let mut scene = scene_core::Scene::new();
+        let house = scene
+            .add_group("house", None)
+            .expect("add group");
+        let out = scene_gltf::export_glb_bytes(&scene).expect("export");
+        let file = tempfile::NamedTempFile::with_suffix(".glb").expect("temp file");
+        std::fs::write(file.path(), &out).expect("write");
+        (file, scene, house)
+    }
+
+    #[test]
+    fn apply_transform_round_trips_through_file() {
+        let (file, _scene, _house) = temp_glb();
+        let t = Transform {
+            translation: glam::Vec3::new(1.0, 2.0, 3.0),
+            rotation: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            scale: glam::Vec3::ONE,
+        };
+        // scene_id 1 is the first exported node (house).
+        let name = apply_transform_to_file(file.path(), 1, &t).expect("apply");
+        assert_eq!(name, "house");
+        // Re-import and check the transform stuck (and extras survive).
+        let bytes = std::fs::read(file.path()).expect("read back");
+        let scene = scene_gltf::import_glb_bytes(&bytes).expect("re-import");
+        let id = scene.find_by_scene_id(1).expect("node found");
+        let node = scene.get_node(id).expect("get node");
+        assert_eq!(node.name, "house");
+        // Matrix decompose round trip loses a few ULPs; compare loosely.
+        let a = node.transform.matrix();
+        let b = t.matrix();
+        for i in 0..16 {
+            assert!((a.to_cols_array()[i] - b.to_cols_array()[i]).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn missing_scene_id_is_not_found() {
+        let (file, _scene, _house) = temp_glb();
+        let err = apply_transform_to_file(file.path(), 99, &Transform::IDENTITY)
+            .expect_err("should fail");
+        assert!(err.not_found, "expected not_found, got: {err}");
+    }
+
+    #[test]
+    fn scale_guard_rejects_parametric_scale() {
+        // A box is parametric: non-unit scale must be rejected (400-class).
+        let mut scene = scene_core::Scene::new();
+        scene
+            .add_primitive(
+                "box",
+                scene_core::Primitive::Box { size: [1.0, 1.0, 1.0] },
+                None,
+                None,
+            )
+            .expect("add box");
+        let out = scene_gltf::export_glb_bytes(&scene).expect("export");
+        let file = tempfile::NamedTempFile::with_suffix(".glb").expect("temp file");
+        std::fs::write(file.path(), &out).expect("write");
+        let t = Transform {
+            scale: glam::Vec3::new(2.0, 1.0, 1.0),
+            ..Transform::IDENTITY
+        };
+        let err = apply_transform_to_file(file.path(), 1, &t).expect_err("should fail");
+        assert!(!err.not_found, "guard failure is a bad request, not 404");
+    }
+}

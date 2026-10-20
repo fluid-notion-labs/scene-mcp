@@ -576,4 +576,139 @@ Classify wall voxels by air
   panel with R100 dipped ends (130 mm chord, ~24 mm deep), felt mirrored, verified in the GLB.
   Bulge direction: DXF CCW = positive bulges right of travel; reversing
   a bulge chain shifts each bulge to the preceding vertex.
+- [x] 55. **Transform editing in bevy-viewer — Euler XYZ editor + GLB
+  persistence.** *Slotted 2026-10-19; shipped 2026-10-19. Resumes the paused G/R/S thread
+  (house rotation was done via MCP; this makes the viewer an editing
+  surface).* Transform panel for the selected outliner node: translation
+  XYZ (metres), rotation Euler XYZ (degrees, XYZ order — Blender's
+  rotation_mode display, project coords Y-up/north=+Z/west=+X), scale
+  XYZ. Edits apply to the local entity instantly and write back through
+  a new `POST /api/transform {url, scene_id, transform}` scene-api
+  endpoint: load the GLB from disk, `set_transform` the node whose
+  extras `scene_id` matches, re-export to the same file, bump the
+  version counter so SSE `changed` fans out. Viewer debounces writes
+  (~300 ms after the last edit) and restores the selection by scene_id
+  across the resulting reload. Models opened as local files (no server
+  url) get a read-only panel. Parametric-scale guard applies server-side
+  (scale edits on parametric primitives are rejected). Acceptance:
+  rotate/move a node of `work/395b-south-st.glb` in the panel → the
+  .glb on disk is updated (verify via MCP `import_glb` + `get_tree`),
+  the viewer reloads with the selection intact, and viewer2 reflects
+  the change via SSE. *Done: endpoint live-verified with curl (12 MB
+  house round-trips ~1.2 s, materials/textures preserved, SSE fires,
+  404/400 paths checked) and via the viewer2 modal loop; the bevy
+  panel was exercised in the running app, though headless X11
+  click-automation could not drive the pick — interactive pick→edit
+  remains to be felt by hand.*
+- [x] 56. **Modal transform editing in viewer2 — P/R/S + XYZ constraint
+  keys.** *Slotted 2026-10-19 (user request).* Blender-style modal
+  editing on the 3D canvas: with a part selected, `P` (position), `R`
+  (rotate), `S` (scale) start a modal transform; `X`/`Y`/`Z` constrain
+  to a world axis (project coords Y-up, north=+Z); mouse movement
+  drives the value with a live preview on the node; left-click or
+  Enter confirms, Esc or right-click cancels; a HUD line shows
+  mode/axis/live values. Confirm POSTs the node's full TRS to
+  `POST /api/transform` (only for `/work/` + `/fixtures/` models —
+  otherwise read-only). SSE `changed` must reload project-file models
+  (not just `/api/scene.glb`), and selection is re-resolved by scene_id
+  after the reload. Acceptance: in viewer2, select the house of
+  `work/395b-south-st-meshy-deb.glb`, press R, Y, drag, click → the
+  .glb on disk rotates (verify by importing the file via MCP), the
+  canvas reloads with the house rotated and still selected. *Done and
+  verified end-to-end by `viewer2/test-modal.mjs` (playwright):
+  click-select, R → Y → drag (HUD shows Δ), confirm → POST rewrites
+  the GLB (rotation parsed from the file), SSE reload re-selects by
+  scene_id (selection box + info card intact). The test click hit the
+  landscape rather than the house — same code path. Fix-up along the
+  way: the constructor's `this.start` field shadowed the `start()`
+  method (renamed to `origin`). Post-shipping tweaks from review: the
+  move key is **G** (Blender's grab; P kept as an alias), the ground
+  grid is now a checkbox in Settings (persisted), and the camera pose
+  is saved (localStorage, on interaction end + settled-pose polling +
+  beforeunload) and restored on startup/reload; SSE reloads of the
+  same URL no longer re-frame the camera.*
   ◀ HERE
+- [x] 61. **Extrude selected boundary segments into fences.**
+  *Done 2026-10-20. `scene_core::fence::sweep_mesh` (rings, side
+  quads, fan caps, flat normals, metre UVs for later texturing;
+  unit-tested) + `sweep::triangles_subtree` / `ground_y_at` for
+  terrain-only vertical raycast. `POST /api/fence` samples each
+  selected segment (0.5 m default), follows terrain, creates a
+  group + one imported-mesh node per section (origin at segment
+  midpoint), part `fence-section` (fencing, lm, quantity = length,
+  MaterialKind timber/treated-pine default → render color + BOM);
+  project write path + SSE. viewer2: vertex-colored LineSegments per
+  boundary (grey idle / yellow selected), click toggles selection,
+  per-boundary select-all, H/T inputs, ⬆ extrude button posts every
+  boundary's selection and clears it. Playwright-verified: colors
+  toggle on click, UI extrude wrote a fence group with 2 sections
+  that follow the terrain (y spans ~±0.8 m along a 16 m run),
+  selection cleared after reload. Materials plan recorded in
+  context: `doc.fence-materials`.*
+- [ ] 57. **Grade terrain flat under a building's footprint.**
+  *Planned 2026-10-19 (user request): the terrain pokes through the
+  house — flatten a pad under it, grade out to natural relief.*
+  Survey of `work/transform-test.glb`: terrain is a 256×256 grid over
+  200×200 m (0.78 m cells, relief −7.65..+5.41 m); the house
+  (scene_id 1) is 1.9×1.9 m in XZ with base at y=−0.20; terrain
+  vertices inside the footprint sit at −0.08..+0.08, i.e. up to
+  ~0.28 m of terrain pierces a house that is only 0.4 m tall.
+  Key constraint: at 0.78 m spacing only ~2×2 grid verts fall inside
+  the footprint, and triangles interpolate between verts — so the
+  flat pad must extend ≥1 cell beyond the footprint or the surface
+  under the house still slopes.
+  Plan: scene-core op `grade_terrain_under(part, terrain, clearance,
+  pad_expand, band)` — plateau rect = house world AABB (node
+  transform applied) expanded by max(1 cell, 0.5 m); plateau height =
+  house base − clearance (default 0.05 m); for each terrain vertex,
+  rect-distance d outside the plateau, smoothstep blend
+  y = lerp(plateau, y_orig, smoothstep(d/band)), band default 3 m;
+  handles fill (terrain below pad) and cut (terrain above) symmetric;
+  UVs untouched (imagery stretches slightly on the skirt — fine);
+  write back through the standard /work/ GLB path (atomic + SSE),
+  idempotent and re-runnable after terrain re-import. Expose as an
+  MCP tool once proven. Acceptance: survey shows zero terrain verts
+  above the house base inside the footprint; viewer shows flat pad +
+  smooth graded skirt, no z-fighting with the house base; house mesh
+  and imagery untouched.
+  *Scale corrected first (2026-10-19): the scan records
+  (`.scans.json` mode "fit") give the real footprint 10×12 m;
+  `suggested_scale` on body dims (skirt-trimmed 1.501×0.345×1.748)
+  → house node scale [6.6628, 6.7628, 6.8642] via /api/transform
+  (footprint now 10×12 m, height 2.33 m, base y ≈ −1.36 — placement
+  and the graded pad come with the grading step).*
+- [x] 58. **Block boundaries: settable property/lot lines.**
+  *Done 2026-10-20. Data model: `boundaries: [{id, label, points:
+  [[x,z], …]}]` in glTF scene-level extras; `Scene.boundaries`
+  (typed, `pub use`d); scene-gltf reads/writes scenes[0].extras
+  (absent when empty) with a round-trip test. `GET|PUT
+  /api/boundaries?url=…` reuses the transform write path
+  (PROJECT_WRITE, tmp+rename, SSE bump). viewer2: draw mode (click
+  terrain raycast, Enter/click-first closes, Esc cancels), corners
+  draggable in place (screen-space hit test, live line update, PUT
+  on release), lines re-project onto the surface on every load,
+  label sprite at the centroid, show/hide toggle, Boundaries panel
+  with rename/delete. Verified end-to-end via playwright
+  (`viewer2/test-boundaries.mjs`, committed): render + label, hide
+  /show, 3-corner draw persisted to the file, corner drag moved
+  [8,6]→[14,12] and re-saved.*
+- [ ] 59. **Guides: building dimensions.**
+  *Planned 2026-10-19 (user request; second half of the original
+  guides entry).*
+  viewer2 first: when a building is selected, show its real-world
+  dimensions as labelled guides — 3D bounding box with W×D×H edge
+  labels (from world AABB, live-updated on transform edits); plus a
+  ground scale reference (metre scale bar or 2 m tick grid on the
+  terrain) as a settings toggle. Bevy gets read-only dimension text
+  later.
+- [ ] 60. **Walk mode: WASD + optional gravity.**
+  *Planned 2026-10-19 (user request, "if it's not too hard").*
+  viewer2 settings toggle "Walk mode (WASD)": pointer-lock mouse
+  look, WASD moves relative to view yaw, Shift sprints, Space/E up
+  and Q/C down; separate "Gravity" toggle: when on, the eye stays
+  ~1.6 m above the ground (raycast down against terrain + house
+  meshes) so you can't fly through hills; when off, free fly. Orbit
+  controls are suspended while walk mode is active. Toggle state
+  persisted like other settings. Acceptance: toggle in Settings,
+  smooth ground-following walk over the graded terrain pad, no
+  clipping through the house, easy exit back to orbit (Esc).

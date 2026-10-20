@@ -179,6 +179,7 @@ fn main() {
                 pick_entity,
                 api::poll_api,
                 state::process_api_events,
+                state::transform_debounce,
                 state::save_persist,
                 state::tick_toasts,
                 state::poll_uploads,
@@ -368,6 +369,8 @@ fn pick_entity(
     q_window: Query<&Window>,
     camera_q: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     targets: Query<(Entity, &Aabb, &GlobalTransform)>,
+    nodes: Query<(Entity, &scene::SceneNodeId)>,
+    parents: Query<&ChildOf>,
     headless: Res<headless::Headless>,
     mut app: ResMut<state::App>,
 ) {
@@ -394,7 +397,10 @@ fn pick_entity(
         }
     }
     if let Some((entity, _)) = best {
-        app.selected = Some(entity);
+        // Select the owning scene node (picked mesh children are just
+        // primitives under it); fall back to the hit entity itself.
+        let owner = state::resolve_node_target(entity, &nodes, &parents).unwrap_or(entity);
+        app.selected = Some(owner);
     }
 }
 

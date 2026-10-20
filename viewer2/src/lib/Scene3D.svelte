@@ -2,7 +2,16 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff } from './store.svelte.js';
+  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary, toggleSegment } from './store.svelte.js';
+  import { TransformModal, transformOf, isTypingTarget, lastMouse } from './transformModal.js';
+
+  let hud = $state(null); // modal status line (null = hidden)
+  let hudTimer = null;
+  function showHud(text, transient = false) {
+    hud = text;
+    if (hudTimer) clearTimeout(hudTimer);
+    if (transient) hudTimer = setTimeout(() => (hud = null), 4000);
+  }
 
   const apiBase = typeof location !== 'undefined' ? `${location.origin}` : '';
 
@@ -29,6 +38,57 @@
     const controls = new OrbitControls(camera, canvas);
     controls.dampingFactor = 0.08;
     controls.enableDamping = true;
+
+    // Camera pose persistence: last orbit position/target survives page
+    // reloads. Saved on every interaction end, restored at startup.
+    const CAMERA_KEY = 'viewer2.camera';
+    function saveCameraPose() {
+      try {
+        localStorage.setItem(
+          CAMERA_KEY,
+          JSON.stringify({
+            p: camera.position.toArray(),
+            t: controls.target.toArray()
+          })
+        );
+        return (
+          camera.position.toArray().join() + '|' + controls.target.toArray().join()
+        );
+      } catch {
+        return null;
+      }
+    }
+    function restoreCameraPose() {
+      try {
+        const raw = localStorage.getItem(CAMERA_KEY);
+        if (!raw) return false;
+        const { p, t } = JSON.parse(raw);
+        if (!Array.isArray(p) || !Array.isArray(t) || p.length !== 3 || t.length !== 3) return false;
+        camera.position.fromArray(p);
+        controls.target.fromArray(t);
+        const d = camera.position.distanceTo(controls.target);
+        camera.near = Math.max(d / 1000, 0.01);
+        camera.far = Math.max(d * 20, 500);
+        camera.updateProjectionMatrix();
+        controls.update();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    let restoredPose = restoreCameraPose();
+    let userMoved = false;
+    let lastLoadedUrl = null;
+    let lastSavedPose = null;
+    controls.addEventListener('start', () => {
+      userMoved = true;
+    });
+    controls.addEventListener('end', () => {
+      lastSavedPose = saveCameraPose();
+    });
+    // Damping keeps drifting after 'end' — also capture the settled pose:
+    // save on page leave and ~1 Hz from the render loop when it changed.
+    window.addEventListener('beforeunload', saveCameraPose);
 
     // Defaults are hard-coded here; the settings effect synchronises later.
     const ambient = new THREE.AmbientLight(0xffffff, 0.6);
@@ -171,6 +231,348 @@
     const ray = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
 
+    // --- modal transform editing (P/R/S, see transformModal.js) ----------
+    const modal = new TransformModal({
+      camera,
+      canvas,
+      onStatus: (text) => (text ? showHud(text) : (hud = null)),
+      onCommit: (node) => commitTransform(node),
+    });
+
+    function writableModel() {
+      return app.model.url.startsWith('/work/') || app.model.url.startsWith('/fixtures/');
+    }
+
+    function modalTarget() {
+      if (!app.selection) return null;
+      const node = findByUuid(app.selection.uuid);
+      if (!node || node.userData.scene_id === undefined) return null;
+      return node;
+    }
+
+    async function commitTransform(node) {
+      controls.enabled = true;
+      const body = {
+        url: app.model.url,
+        scene_id: node.userData.scene_id,
+        transform: transformOf(node),
+      };
+      try {
+        const res = await fetch(apiUrl('/transform'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) {
+          const j = await res.json().catch(() => ({}));
+          throw new Error(j.error || `HTTP ${res.status}`);
+        }
+        // SSE 'changed' reloads the model; selection is restored by scene_id.
+      } catch (err) {
+        showHud(`write failed: ${err.message}`, true);
+      }
+    }
+
+    function startModal(mode) {
+      if (modal.active) return;
+      const node = modalTarget();
+      if (!node) {
+        showHud(app.selection ? 'selected node has no scene_id — not editable' : 'nothing selected', true);
+        return;
+      }
+      if (!writableModel()) {
+        showHud('read-only model (only /work/ and /fixtures/ files are editable)', true);
+        return;
+      }
+      controls.enabled = false;
+      modal.start(node, mode);
+    }
+
+    function onKeyDown(e) {
+      if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e)) return;
+      const k = e.key.toLowerCase();
+      if (drawing) {
+        if (k === 'escape') cancelDraw();
+        else if (k === 'enter') closeDraft();
+        e.preventDefault();
+        return;
+      }
+      if (modal.active) {
+        if (k === 'x' || k === 'y' || k === 'z') modal.setAxis(k);
+        else if (k === 'enter' || k === ' ') modal.confirm();
+        else if (k === 'escape') {
+          modal.cancel();
+          controls.enabled = true;
+        }
+        e.preventDefault();
+      } else if (k === 'g' || k === 'p' || k === 'r' || k === 's') {
+        startModal(k);
+      }
+    }
+
+    // --- block boundaries (property/lot lines over the terrain) ----------
+    // Segments render with vertex colors: unselected grey, selected
+    // highlighted (yellow) — the selection feeds fence extrusion (#61).
+    const boundaryGroup = new THREE.Group();
+    scene.add(boundaryGroup);
+    const BOUNDARY_COLOR = 0xff8a3d;
+    const SEGMENT_IDLE = new THREE.Color(0x9aa3ad);
+    const SEGMENT_SELECTED = new THREE.Color(0xffd94f);
+    const boundaryLineMat = new THREE.LineBasicMaterial({ vertexColors: true });
+    const boundaryMarkerMat = new THREE.MeshBasicMaterial({ color: BOUNDARY_COLOR, depthTest: false });
+    const boundaryCloseMat = new THREE.MeshBasicMaterial({ color: 0xffd94f, depthTest: false });
+    const boundRay = new THREE.Raycaster();
+    let boundaryObjs = new Map(); // id -> { pts: Vector3[], segs: [Vector3[]], line }
+    let boundaryPts = []; // [{ id, index, pos }] flattened for screen-space picking
+    let drawing = false;
+    let draftPts = [];
+    let draftLine = null;
+    let draftFirstMarker = null;
+    let dragPoint = null; // { id, index } while dragging an existing corner
+    let dragMoved = false;
+
+    function terrainYAt(x, z) {
+      if (!model) return 0;
+      boundRay.ray.origin.set(x, 500, z);
+      boundRay.ray.direction.set(0, -1, 0);
+      let hit = boundRay.intersectObject(model, true)[0];
+      if (!hit) {
+        boundRay.ray.origin.set(x, -500, z);
+        boundRay.ray.direction.set(0, 1, 0);
+        hit = boundRay.intersectObject(model, true)[0];
+      }
+      return hit ? hit.point.y : 0;
+    }
+
+    function disposeBoundaryGroup() {
+      for (const o of [...boundaryGroup.children]) {
+        boundaryGroup.remove(o);
+        if (o.geometry) o.geometry.dispose();
+        if (
+          o.material &&
+          o.material !== boundaryLineMat &&
+          o.material !== boundaryMarkerMat &&
+          o.material !== boundaryCloseMat
+        ) {
+          if (o.material.map) o.material.map.dispose();
+          o.material.dispose();
+        }
+      }
+      boundaryObjs = new Map();
+      boundaryPts = [];
+    }
+
+    function boundaryLabelSprite(text) {
+      const pad = 10;
+      let c = document.createElement('canvas');
+      let ctx = c.getContext('2d');
+      ctx.font = '600 26px system-ui, sans-serif';
+      c.width = Math.ceil(ctx.measureText(text).width) + pad * 2;
+      c.height = 40;
+      ctx = c.getContext('2d');
+      ctx.font = '600 26px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(20,23,27,0.88)';
+      ctx.fillRect(0, 0, c.width, 40);
+      ctx.fillStyle = '#ffb37d';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, pad, 21);
+      const spr = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false })
+      );
+      spr.scale.set(c.width / 50, 0.8, 1);
+      return spr;
+    }
+
+    /** Segment list of a boundary: closed polygon wraps, open polyline doesn't. */
+    function segmentsOf(pointsCount) {
+      return pointsCount >= 3 ? pointsCount : pointsCount - 1;
+    }
+
+    /** Rebuild one boundary's line geometry from its pts + selection state. */
+    function updateLineGeometry(entry, id) {
+      const positions = [];
+      const colors = [];
+      const selected = app.segmentSelection[id] || [];
+      const nseg = segmentsOf(entry.pts.length);
+      for (let s = 0; s < nseg; s++) {
+        const a = entry.pts[s];
+        const b = entry.pts[(s + 1) % entry.pts.length];
+        positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        const c = selected.includes(s) ? SEGMENT_SELECTED : SEGMENT_IDLE;
+        colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      }
+      entry.line.geometry.dispose();
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      entry.line.geometry = geom;
+    }
+
+    function renderBoundaries() {
+      disposeBoundaryGroup();
+      if (!model || !app.settings.showBoundaries) return;
+      model.updateMatrixWorld(true);
+      for (const b of app.boundaries) {
+        if (b.points.length < 2) continue;
+        const pts = b.points.map(([x, z]) => new THREE.Vector3(x, terrainYAt(x, z) + 0.05, z));
+        const line = new THREE.LineSegments(new THREE.BufferGeometry(), boundaryLineMat);
+        line.renderOrder = 8;
+        boundaryGroup.add(line);
+        const entry = { pts, segs: [], line };
+        updateLineGeometry(entry, b.id);
+        boundaryObjs.set(b.id, entry);
+        pts.forEach((pos, index) => boundaryPts.push({ id: b.id, index, pos }));
+        if (b.label) {
+          const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+          const cz = pts.reduce((s, p) => s + p.z, 0) / pts.length;
+          const spr = boundaryLabelSprite(b.label);
+          spr.position.set(cx, terrainYAt(cx, cz) + 0.9, cz);
+          spr.renderOrder = 10;
+          boundaryGroup.add(spr);
+        }
+      }
+    }
+
+    function clearDraftObjects() {
+      if (draftLine) {
+        boundaryGroup.remove(draftLine);
+        draftLine.geometry.dispose();
+        draftLine = null;
+      }
+      if (draftFirstMarker) {
+        boundaryGroup.remove(draftFirstMarker);
+        draftFirstMarker.geometry.dispose();
+        draftFirstMarker = null;
+      }
+    }
+
+    function refreshDraft() {
+      clearDraftObjects();
+      if (!draftPts.length) return;
+      const geom = new THREE.BufferGeometry().setFromPoints(draftPts);
+      draftLine = new THREE.Line(geom, boundaryLineMat);
+      draftLine.renderOrder = 9;
+      boundaryGroup.add(draftLine);
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.18, 12, 8),
+        draftPts.length >= 3 ? boundaryCloseMat : boundaryMarkerMat
+      );
+      marker.position.copy(draftPts[0]);
+      marker.renderOrder = 9;
+      draftFirstMarker = marker;
+      boundaryGroup.add(marker);
+    }
+
+    function setBoundaryDrawing(on) {
+      if (drawing === on) return;
+      drawing = on;
+      if (on) {
+        draftPts = [];
+        showHud('boundary draw: click terrain to add corners · click first point / Enter to close · Esc cancels');
+      } else {
+        clearDraftObjects();
+        draftPts = [];
+        hud = null;
+      }
+    }
+
+    function closeDraft() {
+      if (draftPts.length < 3) {
+        showHud('need at least 3 corners to close a boundary', true);
+        return;
+      }
+      const points = draftPts.map((p) => [p.x, p.z]);
+      draftPts = [];
+      clearDraftObjects();
+      setBoundaryDrawing(false);
+      addBoundary(null, points).then(() => showHud('boundary saved', true));
+    }
+
+    function cancelDraw() {
+      setBoundaryDrawing(false);
+      showHud('boundary draw cancelled', true);
+    }
+
+    function addDraftPoint(p) {
+      const closeDist = Math.max(0.4, camera.position.distanceTo(p) * 0.02);
+      if (draftPts.length >= 3 && p.distanceTo(draftPts[0]) < closeDist) {
+        closeDraft();
+        return;
+      }
+      draftPts.push(new THREE.Vector3(p.x, terrainYAt(p.x, p.z) + 0.05, p.z));
+      refreshDraft();
+    }
+
+    function nearestBoundaryPoint(clientX, clientY, maxPx) {
+      const rect = canvas.getBoundingClientRect();
+      let best = null;
+      let bestD = maxPx;
+      for (const bp of boundaryPts) {
+        const v = bp.pos.clone().project(camera);
+        if (v.z > 1) continue; // behind camera
+        const sx = rect.left + ((v.x + 1) / 2) * rect.width;
+        const sy = rect.top + ((1 - v.y) / 2) * rect.height;
+        const d = Math.hypot(sx - clientX, sy - clientY);
+        if (d < bestD) {
+          bestD = d;
+          best = bp;
+        }
+      }
+      return best;
+    }
+
+    function moveBoundaryPoint(id, index, v) {
+      const entry = boundaryObjs.get(id);
+      if (!entry) return;
+      entry.pts[index].copy(v);
+      updateLineGeometry(entry, id);
+    }
+
+    /** Nearest boundary segment to a screen point, for click selection. */
+    function nearestSegment(clientX, clientY, maxPx) {
+      const rect = canvas.getBoundingClientRect();
+      let best = null;
+      let bestD = maxPx;
+      for (const [id, entry] of boundaryObjs) {
+        const nseg = segmentsOf(entry.pts.length);
+        for (let s = 0; s < nseg; s++) {
+          const a = entry.pts[s].clone().project(camera);
+          const b = entry.pts[(s + 1) % entry.pts.length].clone().project(camera);
+          if (a.z > 1 && b.z > 1) continue;
+          const ax = rect.left + ((a.x + 1) / 2) * rect.width;
+          const ay = rect.top + ((1 - a.y) / 2) * rect.height;
+          const bx = rect.left + ((b.x + 1) / 2) * rect.width;
+          const by = rect.top + ((1 - b.y) / 2) * rect.height;
+          // point-to-segment distance in screen space
+          const vx = bx - ax, vy = by - ay;
+          const len2 = vx * vx + vy * vy;
+          let t = len2 > 1e-9 ? ((clientX - ax) * vx + (clientY - ay) * vy) / len2 : 0;
+          t = Math.max(0, Math.min(1, t));
+          const d = Math.hypot(clientX - (ax + t * vx), clientY - (ay + t * vy));
+          if (d < bestD) {
+            bestD = d;
+            best = { id, index: s };
+          }
+        }
+      }
+      return best;
+    }
+
+    function finishDrag() {
+      if (!dragPoint) return;
+      if (dragMoved) {
+        const entry = boundaryObjs.get(dragPoint.id);
+        if (entry) {
+          updateBoundary(dragPoint.id, {
+            points: entry.pts.map((p) => [p.x, p.z]),
+          }).then(() => showHud('boundary updated', true));
+        }
+      }
+      dragPoint = null;
+      dragMoved = false;
+      controls.enabled = true;
+    }
+
     function frameCamera() {
       const box = new THREE.Box3();
       if (model) box.expandByObject(model, true);
@@ -240,8 +642,28 @@
           addFeatureOverlays();
           setModelLoading(false);
           controls.enabled = true;
-          frameCamera();
+          // While the user hasn't touched the camera, keep applying the
+          // saved pose (startup fires several loads: sample, last model,
+          // SSE). No pose saved (or the user already interacted): re-frame
+          // only when the model actually changes — same-URL SSE reloads
+          // keep the camera where it is.
+          const havePose = !userMoved && restoreCameraPose();
+          if (!havePose && src !== lastLoadedUrl) {
+            frameCamera();
+          }
+          lastLoadedUrl = src;
           fetchTree();
+          fetchBoundaries();
+          // Re-resolve the selection by scene_id — uuids change on reload
+          // (transform edits rewrite the file and SSE reloads it).
+          const wantedId = app.selection?.sceneId;
+          if (wantedId !== undefined && wantedId !== null) {
+            let found = null;
+            model.traverse((o) => {
+              if (!found && o.userData?.scene_id === wantedId) found = o;
+            });
+            if (found) selectObject(found);
+          }
         },
         undefined,
         (err) => {
@@ -274,10 +696,30 @@
 
     let pointerDown = null;
     function onPointerDown(e) {
+      if (modal.active) {
+        if (e.button === 0) modal.confirm();
+        else if (e.button === 2) modal.cancel();
+        controls.enabled = true;
+        return; // never fall through to select-drag tracking
+      }
       if (e.button !== 0) return;
+      // Grab an existing boundary corner near the cursor for dragging
+      // (screen-space hit test, so the grab works without huge markers).
+      const bp = drawing ? null : nearestBoundaryPoint(e.clientX, e.clientY, 12);
+      if (bp) {
+        dragPoint = { id: bp.id, index: bp.index };
+        dragMoved = false;
+        controls.enabled = false; // suppress orbit while dragging the point
+        pointerDown = null;
+        return;
+      }
       pointerDown = { x: e.clientX, y: e.clientY };
     }
     function onPointerUp(e) {
+      if (dragPoint) {
+        finishDrag();
+        return;
+      }
       if (!pointerDown || !model) return;
       const dx = e.clientX - pointerDown.x;
       const dy = e.clientY - pointerDown.y;
@@ -289,14 +731,46 @@
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       ray.setFromCamera(pointer, camera);
       const hit = ray.intersectObjects([model], true)[0];
+      if (drawing) {
+        if (hit) addDraftPoint(hit.point);
+        return;
+      }
+      // Segment selection (for fence extrusion): a click near a boundary
+      // segment toggles it instead of selecting objects.
+      const seg = nearestSegment(e.clientX, e.clientY, 14);
+      if (seg) {
+        toggleSegment(seg.id, seg.index);
+        return;
+      }
       if (!hit) {
         clearSelection();
         return;
       }
       selectObject(hit.object);
     }
+    function onPointerMove(e) {
+      lastMouse.x = e.clientX;
+      lastMouse.y = e.clientY;
+      if (dragPoint) {
+        dragMoved = true;
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        ray.setFromCamera(pointer, camera);
+        const hit = ray.intersectObjects([model], true)[0];
+        if (hit) moveBoundaryPoint(dragPoint.id, dragPoint.index, hit.point);
+        return;
+      }
+      if (modal.active) modal.preview();
+    }
+    function onContextMenu(e) {
+      if (modal.active) e.preventDefault();
+    }
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('keydown', onKeyDown);
 
     function resize() {
       const w = canvas.clientWidth;
@@ -307,9 +781,15 @@
     }
     window.addEventListener('resize', resize);
 
+    let rafCount = 0;
     let raf = requestAnimationFrame(function loop() {
       raf = requestAnimationFrame(loop);
       controls.update();
+      if (++rafCount % 60 === 0) {
+        const key =
+          camera.position.toArray().join() + '|' + controls.target.toArray().join();
+        if (key !== lastSavedPose) lastSavedPose = saveCameraPose();
+      }
       if (boxHelper) boxHelper.update();
       renderer.render(scene, camera);
 
@@ -341,17 +821,20 @@
       }
     });
 
-    sceneApi = { load, ambient, dir, updateSelection, applyFeatureVisibility, gizmo };
+    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__THREE = THREE; // test hook
-    window.__viewer = { camera, controls, scene };
+    window.__viewer = { camera, controls, scene, modal }; // automation handle
 
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
+      window.removeEventListener('keydown', onKeyDown);
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('contextmenu', onContextMenu);
       clearSelectionBox();
       clearModel();
       renderer.dispose();
@@ -374,12 +857,29 @@
     sceneApi.ambient.intensity = app.settings.ambient;
     sceneApi.dir.visible = app.settings.directional;
     sceneApi.dir.intensity = app.settings.directional ? 1.6 : 0;
+    sceneApi.grid.visible = app.settings.grid;
     sceneApi.applyFeatureVisibility(app.settings.showFeatures);
   });
 
   $effect(() => {
     if (!sceneApi) return;
     sceneApi.updateSelection(app.selection);
+  });
+
+  // Block boundaries: draw-mode switch, and re-render whenever the
+  // boundary list, visibility toggle or the model changes (points are
+  // re-projected onto the terrain surface after every load).
+  $effect(() => {
+    if (!sceneApi) return;
+    sceneApi.setBoundaryDrawing(app.boundaryDrawing);
+  });
+  $effect(() => {
+    if (!sceneApi) return;
+    app.boundaries;
+    app.settings.showBoundaries;
+    app.model.rev;
+    app.segmentSelection;
+    sceneApi.renderBoundaries();
   });
 
   // Two-sided rendering: re-applies when the toggle changes or a new model
@@ -412,7 +912,26 @@
 
 <canvas bind:this={canvas}></canvas>
 
+{#if hud}
+  <div class="hud">{hud}</div>
+{/if}
+
 <style>
+  .hud {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    background: rgba(20, 23, 27, 0.92);
+    color: #ffd94f;
+    font: 13px/1.4 ui-monospace, monospace;
+    padding: 6px 12px;
+    border: 1px solid #3a4048;
+    border-radius: 6px;
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 5;
+  }
   canvas {
     width: 100%;
     height: 100%;

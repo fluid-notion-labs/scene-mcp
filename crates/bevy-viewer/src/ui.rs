@@ -7,8 +7,8 @@ use bevy_egui::egui;
 use bevy_egui::EguiContexts;
 
 use crate::api::{Api, ApiRequest, ProjectNode};
-use crate::scene::LoadModel;
-use crate::state::{find_outliner, App, OutlinerNode, Persist};
+use crate::scene::{LoadModel, SceneNodeId};
+use crate::state::{find_outliner, resolve_node_target, App, OutlinerNode, Persist, PendingWrite, XfEdit};
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xff, 0xd9, 0x4f); // amber
 const MUTED: egui::Color32 = egui::Color32::from_rgb(0x88, 0x88, 0x88);
@@ -586,9 +586,20 @@ pub fn toasts_ui(mut contexts: EguiContexts, app: Res<App>) {
         });
 }
 
-/// Info card for the selected outliner node (extras from the GLB).
-pub fn info_card(mut contexts: EguiContexts, mut app: ResMut<App>) {
-    let Some(sel) = app.selected else { return };
+/// Info card for the selected outliner node (extras from the GLB),
+/// plus the transform editor: translation (m), Euler XYZ rotation
+/// (degrees) and scale. Edits apply to the entity immediately and are
+/// queued for write-back to the project GLB (debounced POST
+/// /api/transform) when the model came from a server url.
+pub fn info_card(
+    mut contexts: EguiContexts,
+    mut app: ResMut<App>,
+    node_ids: Query<(Entity, &SceneNodeId)>,
+    mut trs: Query<&mut Transform>,
+    parents: Query<&ChildOf>,
+    time: Res<Time>,
+) {
+    let Some(sel) = app.selected else { app.xf_edit = None; return };
     let Some(node) = find_outliner(&app.outliner, sel) else {
         app.selected = None; // node vanished with the last model swap
         return;
@@ -615,6 +626,37 @@ pub fn info_card(mut contexts: EguiContexts, mut app: ResMut<App>) {
             })
             .unwrap_or_default(),
     };
+    // Addressable node for edits: the picked entity may be a mesh child
+    // of the node that carries scene_id + Transform.
+    let target = resolve_node_target(sel, &node_ids, &parents);
+    let scene_id = target
+        .and_then(|t| node_ids.get(t).ok())
+        .map(|(_, s)| s.0.clone());
+    let writable = scene_id.as_deref().is_some_and(|s| s.parse::<u32>().is_ok())
+        && app
+            .model_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("/work/") || u.starts_with("/fixtures/"));
+
+    // Rebuild the edit buffer when the selection (or its entity) changed.
+    if app.xf_edit.as_ref().map(|e| e.entity) != Some(sel) {
+        app.xf_edit = match (target, scene_id.clone()) {
+            (Some(target), Some(scene_id)) => trs.get(target).ok().map(|tr| {
+                let (x, y, z) = tr.rotation.to_euler(EulerRot::XYZ);
+                XfEdit {
+                    entity: sel,
+                    target,
+                    translation: tr.translation.to_array(),
+                    euler_deg: [x.to_degrees(), y.to_degrees(), z.to_degrees()],
+                    scale: tr.scale.to_array(),
+                    scene_id: Some(scene_id),
+                    writable,
+                }
+            }),
+            _ => None,
+        };
+    }
+
     let Ok(ctx) = contexts.ctx_mut() else { return };
     egui::Window::new("info")
         .anchor(egui::Align2::RIGHT_TOP, [-8.0, 28.0])
@@ -646,7 +688,101 @@ pub fn info_card(mut contexts: EguiContexts, mut app: ResMut<App>) {
                     }
                 }
             }
+            transform_editor(ui, app, &mut trs, time.elapsed_secs());
         });
+}
+
+/// Drag fields for T/R/S. Rotation shows Euler XYZ degrees (Blender's
+/// XYZ rotation mode); edits rewrite the entity's `Transform` at once
+/// and queue the server write-back.
+fn transform_editor(
+    ui: &mut egui::Ui,
+    mut app: ResMut<App>,
+    trs: &mut Query<&mut Transform>,
+    now: f32,
+) {
+    let Some(mut xf) = app.xf_edit.take() else { return };
+    ui.separator();
+    ui.label(egui::RichText::new("transform").color(MUTED));
+    if !xf.writable {
+        ui.label(
+            egui::RichText::new(
+                "read-only — open the model from projects to edit",
+            )
+            .color(MUTED)
+            .small(),
+        );
+    }
+    let mut trans = xf.translation;
+    let mut euler = xf.euler_deg;
+    let mut scale = xf.scale;
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("P").color(MUTED));
+        for v in &mut trans {
+            changed |= ui
+                .add_enabled(xf.writable, egui::DragValue::new(v).speed(0.02).max_decimals(3))
+                .changed();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("R").color(MUTED));
+        for v in &mut euler {
+            changed |= ui
+                .add_enabled(xf.writable, egui::DragValue::new(v).speed(1.0).max_decimals(2).suffix("°"))
+                .changed();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("S").color(MUTED));
+        for v in &mut scale {
+            changed |= ui
+                .add_enabled(xf.writable, egui::DragValue::new(v).speed(0.01).max_decimals(3))
+                .changed();
+        }
+    });
+    if changed {
+        let mut rot = [0.0f32; 4];
+        if let Ok(mut tr) = trs.get_mut(xf.target) {
+            tr.translation = Vec3::from(trans);
+            tr.rotation = Quat::from_euler(
+                EulerRot::XYZ,
+                euler[0].to_radians(),
+                euler[1].to_radians(),
+                euler[2].to_radians(),
+            );
+            tr.scale = Vec3::from(scale);
+            rot = tr.rotation.to_array();
+        }
+        if xf.writable {
+            let url = app.model_url.clone();
+            if let (Some(url), Some(sid)) = (
+                url,
+                xf.scene_id.as_deref().and_then(|s| s.parse::<u32>().ok()),
+            ) {
+                app.pending_write = Some(PendingWrite {
+                    body: serde_json::json!({
+                        "url": url,
+                        "scene_id": sid,
+                        "transform": {
+                            "translation": trans,
+                            "rotation": rot,
+                            "scale": scale,
+                        }
+                    }),
+                    due: now + 0.35,
+                });
+            }
+        }
+    }
+    xf.translation = trans;
+    xf.euler_deg = euler;
+    xf.scale = scale;
+    // Put the buffer back (take() cleared it; a selection change would
+    // rebuild it anyway).
+    if app.xf_edit.is_none() && app.selected == Some(xf.entity) {
+        app.xf_edit = Some(xf);
+    }
 }
 
 struct InfoCard {

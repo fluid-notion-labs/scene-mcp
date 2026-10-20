@@ -310,6 +310,43 @@ unchanged.
 - `PUT|POST /api/scene` — replace the scene. Body sniffed, not trusted:
   `{` ⇒ serialised `Scene` JSON, anything else ⇒ GLB via
   `import_glb_bytes`. Returns 204; bumps a version counter.
+- `POST /api/transform` — apply a transform edit to a **project file**
+  on disk (`{url, scene_id, transform}`; `url` limited to `/work/` and
+  `/fixtures/`). Loads the GLB, `set_transform`s the node whose extras
+  `scene_id` matches (404 if absent, 400 on parse/scale-guard errors),
+  re-exports atomically (tmp + rename), bumps the version counter so
+  SSE `changed` fans out. Serialized by the global `PROJECT_WRITE`
+  mutex. Used by the bevy-viewer transform panel and viewer2's modal
+  P/R/S editing.
+- `GET|PUT /api/boundaries?url=…` — block/property boundaries stored
+  in the **project file's glTF scene-level extras** (`scenes[0].extras
+  .boundaries = [{id, label, points: [[x,z], …]}]`; points are ground-
+  plane coordinates — the y is terrain-dependent and resolved at render
+  time). `Scene` carries a typed `boundaries: Vec<Boundary>`;
+  `scene-gltf` writes it on export (absent when empty) and reads it on
+  import, so boundaries survive file copies and round trips. GET
+  returns the list; PUT replaces it through the same serialized path
+  as transform edits (`PROJECT_WRITE` mutex, tmp + rename, SSE version
+  bump). viewer2 draws/edit them: ✏️ draw mode drops corners via
+  terrain raycast (Enter/click-first-point closes, Esc cancels),
+  corners are draggable in place, lines re-project onto the surface
+  after every load; per-file list surfaced in the Boundaries panel
+  with rename/delete.
+- `POST /api/fence` — extrude selected boundary segments into fence
+  geometry (`{url, boundary_id, segments, profile, step?, material?,
+  spec?}`; `profile` is a closed 2D polygon, u = right of travel, v =
+  up). For each segment the path is sampled (default 0.5 m) with each
+  sample's height from a vertical raycast against the **terrain mesh
+  only** (terrain node found by `part_id` starting "terrain", else
+  largest imported mesh), so the fence follows the landscape;
+  `scene_core::fence::sweep_mesh` sweeps the polygon along the path
+  (rings, side quads, fan caps, flat normals, metre UVs). Creates a
+  group per extrude with one imported-mesh node per segment (origin at
+  the segment midpoint), part `fence-section` (category fencing, unit
+  lm, quantity = segment length, `MaterialKind` drives render color
+  and BOM). Standard project write path + SSE bump. viewer2: click a
+  segment to select (yellow; unselected grey), ✏️ panel offers H/T
+  inputs and extrudes every boundary's selection.
 - `GET /api/events` — server-sent events; one `changed` message per scene
   replacement (`data: <version>`, initial value on connect). Clients
   re-fetch `/api/scene.glb` on each event.
@@ -378,6 +415,22 @@ unchanged.
   Add-to-Home-Screen over plain http LAN. The old no-build `viewer/` was
   retired 2026-10-18 — recoverable in git history if a behavioral
   reference is needed.
+  Modal transform editing (feature #56, `lib/transformModal.js`):
+  with a part selected, `G` (Blender's grab; `P` as an alias) /`R`/`S`
+  start a Blender-style modal
+  transform, `X`/`Y`/`Z` constrain to a world axis, the mouse drives a
+  live preview on the node (HUD line shows mode/axis/delta),
+  left-click/Enter confirms (→ `POST /api/transform`), Esc/right-click
+  cancels. All math in world space converted to the node's parent
+  frame; orbit is suspended during the modal. SSE `changed` reloads
+  project-file models too (not just `/api/scene.glb`), and selection
+  is re-resolved by `scene_id` after the reload. The ground grid is
+  toggled from the Settings panel (persisted like the other
+  checkboxes). The camera pose persists in localStorage
+  (`viewer2.camera`, saved on orbit end + settled-pose polling +
+  `beforeunload`): startup restores it and skips auto-framing until
+  the user interacts; same-URL SSE reloads keep the camera, only a
+  model *change* re-frames.
 - Static: `/fixtures/` served from the repo directory (relative paths with
   a source-tree fallback, so `cargo run` works from anywhere); scene-api
   normally serves the viewer itself (same origin, no CORS needed), and any
@@ -502,8 +555,30 @@ recursively walks the spawned entity hierarchy and parses `GltfExtras`
 JSON into typed ECS components (`SceneNodeId`, `NodePart`) so the
 outliner inspects the scene-core tree.
 
-**M-B2 interaction / live sync:** raycast pick (slab-method AABB test);
-SSE listener in `api.rs` already refreshes the scene on `Changed` events.
+**M-B2 interaction / live sync:** raycast pick (slab-method AABB test;
+the pick selects the **owning scene node** by walking `ChildOf` up to
+the entity carrying `SceneNodeId`); SSE listener in `api.rs` already
+refreshes the scene on `Changed` events. On SSE reload the selected
+`scene_id` is saved and re-applied, so selection survives round-trips.
+
+**Transform editor (feature #55):** the info card shows P/R/S rows for
+the selected node — translation XYZ (m), rotation as Euler XYZ degrees
+(`to_euler(EulerRot::XYZ)`, Blender-style display in the glTF/local
+frame), scale XYZ — via egui DragValues. Edits apply instantly and
+queue a debounced write (0.35 s) through `POST /api/transform`; only
+models loaded from `/work/` or `/fixtures/` URLs are writable (a local
+file path gives a read-only panel). A write error surfaces as a toast.
+
+Viewer-hardening bugs fixed along the way (all pre-existing):
+`attach_extras_components` now parses numeric `scene_id` (GLB exports
+it as a JSON number); the ureq fetch agent raises the 10 MB default
+body limit to 256 MB (models >10 MB silently failed to load);
+`/api/annotations` is a bare array (was expected wrapped); the SSE
+connection uses a dedicated agent without ureq's 30 s global timeout
+(idle streams died and every reconnect replayed the initial `changed`,
+causing an endless reload loop); `bevy_image` gets the `jpeg` feature
+(GLB textures are usually JPEG — without it the whole asset load
+failed and the viewport stayed grey).
 
 **M-B3 screenshot → agent:** `pending.0.push(path)` in the screenshot
 systems + `state::poll_uploads` (reads the file once it appears on disk

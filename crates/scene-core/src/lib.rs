@@ -5,6 +5,7 @@
 //! Belongs to the research doc `research/scene-mcp/README.md`.
 
 pub mod arena;
+pub mod fence;
 pub mod error;
 pub mod scan;
 pub mod feature;
@@ -30,3 +31,4 @@ pub use primitive::Primitive;
 pub use texture::TextureData;
 pub use scene::{BomEntry, Scene, TreeNode};
 pub use transform::Transform;
+pub use scene::Boundary;

@@ -20,6 +20,9 @@ tokio.workspace = true
 tokio-stream = { version = "0.1", features = ["sync"] }
 bytes = "1"
 
+[dev-dependencies]
+tempfile = "3"
+
 [[example]]
 name = "write_fixture"
 path = "examples/write_fixture.rs"

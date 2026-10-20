@@ -12,6 +12,22 @@ use crate::{SceneError, mesh};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Scene {
     pub arena: NodeArena,
+    /// Property/lot boundaries drawn over the terrain. Empty for foreign
+    /// files and fresh scenes.
+    #[serde(default)]
+    pub boundaries: Vec<Boundary>,
+}
+
+/// One settable boundary line: a closed polygon on the ground plane
+/// (points are [x, z]; the y is terrain-dependent and resolved at render
+/// time). Persisted in glTF scene-level `extras.boundaries` so it
+/// survives file copies and round trips.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Boundary {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub points: Vec<[f64; 2]>,
 }
 
 /// Summary of a node for `get_tree`.
@@ -45,7 +61,14 @@ pub struct BomEntry {
 
 impl Scene {
     pub fn new() -> Self {
-        Scene { arena: NodeArena::new() }
+        Scene { arena: NodeArena::new(), boundaries: Vec::new() }
+    }
+
+    /// Replace all boundaries; returns the previous count.
+    pub fn set_boundaries(&mut self, boundaries: Vec<Boundary>) -> usize {
+        let prev = self.boundaries.len();
+        self.boundaries = boundaries;
+        prev
     }
 
     pub fn add_group(&mut self, name: &str, parent: Option<NodeId>) -> Result<NodeId, SceneError> {
@@ -79,6 +102,13 @@ impl Scene {
             return Err(SceneError::ScaleOnParametric(id));
         }
         Ok(id)
+    }
+
+    /// Find a node by its stable exported id (`extras.scene_id` in the
+    /// GLB). This is the identity external clients (viewers) address
+    /// nodes by across export/import round trips.
+    pub fn find_by_scene_id(&self, scene_id: NodeId) -> Option<NodeId> {
+        self.arena.find_by_scene_id(scene_id)
     }
 
     pub fn get_node(&self, id: NodeId) -> Result<&Node, SceneError> {
@@ -303,6 +333,18 @@ mod tests {
             )
             .unwrap();
         (scene, wall)
+    }
+
+    #[test]
+    fn find_by_scene_id_round_trip() {
+        // Fresh nodes have no stable id; after export+import the exported
+        // scene_id comes back and is findable.
+        let mut scene = Scene::new();
+        let wall = scene.add_group("Wall", None).unwrap();
+        assert!(scene.find_by_scene_id(wall).is_none());
+        scene.arena.get_mut(wall).unwrap().scene_id = Some(7);
+        assert_eq!(scene.find_by_scene_id(7), Some(wall));
+        assert_eq!(scene.find_by_scene_id(8), None);
     }
 
     #[test]

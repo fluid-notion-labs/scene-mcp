@@ -63,6 +63,15 @@ pub fn import_glb_bytes(bytes: &[u8]) -> anyhow::Result<scene_core::Scene> {
     for node in scene.nodes() {
         import_node(node, blob, &mut out, ROOT)?;
     }
+    // Scene-level extras: our own exports carry boundaries here.
+    if let Some(raw) = scene.extras() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw.get()).context("parsing scene extras")?;
+        if let Some(list) = parsed.get("boundaries") {
+            out.boundaries =
+                serde_json::from_value(list.clone()).context("parsing scene boundaries")?;
+        }
+    }
     Ok(out)
 }
 
@@ -433,9 +442,17 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
         extras: None,
     };
     root.scene = Some(Index::new(0));
+    // Scene-level extras: boundaries (empty vec stays absent, so foreign
+    // files and simple scenes keep a clean extras map).
+    let scene_extras = (!scene.boundaries.is_empty())
+        .then(|| {
+            let extras = json!({ "boundaries": scene.boundaries });
+            serde_json::value::RawValue::from_string(serde_json::to_string(&extras)?)
+        })
+        .transpose()?;
     root.scenes = vec![GltfScene {
         extensions: None,
-        extras: None,
+        extras: scene_extras,
         name: Some("Scene".into()),
         nodes: root_nodes,
     }];
@@ -467,10 +484,13 @@ fn write_glb(json_bytes: &[u8], bin: &[u8]) -> anyhow::Result<Vec<u8>> {
     out.extend_from_slice(&JSON_CHUNK.to_le_bytes());
     out.extend_from_slice(json_bytes);
     out.extend(std::iter::repeat(b' ').take(pad_json));
-    // glTF 2.0 spec: BIN chunk may be omitted when empty.
+    // glTF 2.0 spec allows omitting the BIN chunk when empty, but the
+    // import side requires `blob` (an absent chunk reads as an external
+    // .gltf), so the chunk header is always emitted — even with zero
+    // length for mesh-less scenes.
+    out.extend_from_slice(&(bin_len_padded as u32).to_le_bytes());
+    out.extend_from_slice(&BIN_CHUNK.to_le_bytes());
     if bin_len > 0 {
-        out.extend_from_slice(&(bin_len_padded as u32).to_le_bytes());
-        out.extend_from_slice(&BIN_CHUNK.to_le_bytes());
         out.extend_from_slice(bin);
         out.extend(std::iter::repeat(0u8).take(bin_pad));
     }

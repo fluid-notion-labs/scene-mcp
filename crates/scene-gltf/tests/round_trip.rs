@@ -384,7 +384,7 @@ fn foreign_glb_with_texture_imports_as_textured() {
     // UVs and the texture attached.
     let dir = std::env::temp_dir().join("scene-gltf-test");
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("textured.glb");
+    let path = dir.join("textured_foreign.glb");
     export_glb(&textured_scene(), &path).unwrap();
 
     let mut bytes = std::fs::read(&path).unwrap();
@@ -450,4 +450,46 @@ fn strip_extras(value: serde_json::Value) -> serde_json::Value {
         }
         other => other,
     }
+}
+
+#[test]
+fn boundaries_round_trip_through_scene_extras() {
+    let mut scene = stud_wall();
+    scene.set_boundaries(vec![
+        scene_core::Boundary {
+            id: "lot-1".into(),
+            label: Some("Front lot".into()),
+            points: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
+        },
+        scene_core::Boundary {
+            id: "lot-2".into(),
+            label: None,
+            points: vec![[-5.0, -5.0], [5.0, -5.0]],
+        },
+    ]);
+    let dir = std::env::temp_dir().join("scene-gltf-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("boundaries_round_trip.glb");
+    scene_gltf::export_glb(&scene, &path).unwrap();
+
+    let imported = scene_gltf::import_glb(&path).unwrap();
+    assert_eq!(imported.boundaries.len(), 2, "both boundaries survive");
+    assert_eq!(imported.boundaries[0].id, "lot-1");
+    assert_eq!(imported.boundaries[0].label.as_deref(), Some("Front lot"));
+    assert_eq!(imported.boundaries[0].points.len(), 4);
+    assert_eq!(imported.boundaries[0].points[2], [10.0, 8.0]);
+    assert_eq!(imported.boundaries[1].label, None);
+
+    // Second round trip stays stable, and clearing empties the extras.
+    let path2 = dir.join("boundaries_round_trip2.glb");
+    scene_gltf::export_glb(&imported, &path2).unwrap();
+    let again = scene_gltf::import_glb(&path2).unwrap();
+    assert_eq!(again.boundaries, imported.boundaries);
+
+    let mut cleared = again;
+    cleared.set_boundaries(Vec::new());
+    let path3 = dir.join("boundaries_cleared.glb");
+    scene_gltf::export_glb(&cleared, &path3).unwrap();
+    let bare = scene_gltf::import_glb(&path3).unwrap();
+    assert!(bare.boundaries.is_empty(), "cleared boundaries stay cleared");
 }
