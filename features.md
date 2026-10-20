@@ -725,3 +725,50 @@ Classify wall voxels by air
   Acceptance: each phase-1 provider fetches a demo AOI end-to-end,
   metadata.json complete incl. attribution, nothing but scripts
   committed.
+- [ ] 62. **Geo HTTP endpoints + recipe files (`surfaces → structures`).**
+  *Planned 2026-10-22 (planning session with user; supersedes the
+  Python-driver part of #61's tooling plan for terrain import).*
+  Two moves, decided together:
+  (a) **`/api/geo/*` on scene-api**, following the `/api/fence` pattern
+  (server owns the scene; no more Python→stdio→HTTP detour):
+  `POST /api/geo/terrain` `{lat, lon, mode: tile|area, zoom?,
+  samples?, span_m?, provider?, parent?, name?}` → fetch via
+  scene-geo, build node in-place, return `{node_id, size_m, zoom,
+  dem_zoom, samples, attribution, provider}`; `GET /api/geo/providers`
+  (registry: id, serves, key needed, attribution);
+  `GET /api/geo/attribution` (all geo data in the scene). Fetch + mesh
+  build happen before the scene lock is taken; cache
+  (`GET|DELETE /api/geo/cache`) deferred to phase 2. MCP
+  `get_terrain`/`get_terrain_area` stay as thin wrappers over the same
+  scene-geo call, gaining optional `provider`.
+  (b) **Recipe files as source of truth on disk** (the "generate on the
+  fly from structures on disc" decision, option B): per-project
+  `work/<project>/recipe.json`, schema `surfaces → structures` —
+  surfaces (terrain, boundaries) each contain structures (fences,
+  buildings), optionally grouped. Naming: containers are `surfaces`,
+  NOT `surface_features` (collision with `SpatialFeature`, which stays
+  reserved for the fix/attach/bear/… planes). Structure nodes carry
+  part info verbatim: `material {kind, spec, treatment}` + `features`
+  (same shape as SpatialFeature, round-trips via extras today) + a NEW
+  `joins` array pairing planes across parts: `{mine: "attach.lining",
+  to: ["lining-wall-north", "support.edge-3"]}` — joins as data, not
+  proximity, giving validate_scene (#7) set-operation checks (every
+  support edge claimed by some attach face). Surfaces may be
+  cross-referenced by structures spanning them (`surface_refs`),
+  containment is primary-parent + refs, never exclusive. Layered GLBs
+  fall out (one per surface, edits rewrite only that layer — option A
+  shape). Deterministic regeneration: sorted keys, stable ordering of
+  ids and tile fetches so recipe diffs don't churn. Load path:
+  recipe.json → scene-core arena → GLB export (artifact); edits
+  mutate the scene then serialize back to recipe; `scene_id` stays the
+  join key. `tools/mcp-terrain.py` shrinks to a curl of
+  `/api/geo/terrain` (stdio bridge deleted); `tools/geo/<provider>/`
+  scripts (#61) keep their narrow job: batch/offline fetches, keyed
+  providers, vector GeoJSON — pushing results over HTTP, no stdio.
+  Deferred explicitly: buffer-level GLB patching (option D), tile-
+  pyramid streaming (option E, only if 25 km+ spans become routine).
+  Acceptance: `/api/geo/terrain` imports a demo AOI into a project
+  with recipe round-trip (recipe → GLB → recipe identical); a
+  two-structure scene with a `joins` pairing exports to GLB and
+  round-trips; mcp-terrain.py works as a bare curl; no stdio bridge
+  code remains.

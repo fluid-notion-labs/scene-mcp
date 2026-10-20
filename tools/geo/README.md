@@ -9,7 +9,16 @@ in the scene-mcp context scope; this README mirrors the plan.
 
 - `crates/scene-geo` (Rust, shipped, feature #47): terrarium DEM (AWS Terrain
   Tiles, z0–15) + Esri World Imagery (z0–19), no keys.
-- Nothing below is built yet — this directory is the plan (features.md #61).
+- **Terrain import is HTTP-first (features.md #62):** scene-api gains
+  `POST /api/geo/terrain` (+ `/api/geo/providers`, `/api/geo/attribution`),
+  following the `/api/fence` pattern — the server fetches via scene-geo and
+  creates the node in-place. No more Python→stdio→HTTP detour
+  (`tools/mcp-terrain.py` becomes a bare curl). Provider registry in
+  scene-geo (`provider` arg) replaces hardcoded URLs.
+- Nothing else below is built yet — this directory is the plan (features.md
+  #61): the scripts' job narrows to batch/offline fetches, keyed providers,
+  and vector GeoJSON (Overpass/Overture) — pushing results over HTTP, never
+  bridging stdio.
 
 ## Layout convention
 
