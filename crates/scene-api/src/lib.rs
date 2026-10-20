@@ -830,6 +830,11 @@ struct ProjectNode {
     url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     disabled: Option<bool>,
+    /// Present when a `recipe.scene` sits in this project's directory:
+    /// models here are recipe-owned, rebuildable via POST
+    /// /api/projects/render.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<bool>,
 }
 
 /// Tombstoned projects (hidden from the picker, restorable via
@@ -859,16 +864,109 @@ fn save_tombstones(set: &std::collections::HashSet<String>) {
     }
 }
 
+/// Rebuild a recipe-backed project: parse → validate → render the
+/// `work/<project>/recipe.scene` on disk and atomically rewrite its
+/// sibling `.glb`. Same scene-recipe library the runfile bin uses — one
+/// parser, one renderer, no subprocess.
+#[derive(Deserialize)]
+struct RenderReq {
+    /// Recipe url path, e.g. "/work/shed/recipe.scene".
+    url: String,
+}
+
+async fn render_project(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<RenderReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") {
+        return bad_request(format!("not a project recipe path: {}", req.url));
+    }
+    if !req.url.ends_with(".scene") {
+        return bad_request(format!("expected a .scene recipe file: {}", req.url));
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| render_recipe_to_file(&path))
+    };
+    match result {
+        Ok(report) => {
+            // Version bump: the artifact changed, SSE reloads clients.
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "out": report.out.display().to_string(),
+                "surfaces": report.surfaces,
+                "nodes": report.nodes,
+                "boundaries": report.boundaries,
+                "joins": report.joins,
+                "bytes": report.bytes,
+                "warnings": report.warnings,
+                "version": version,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+/// What render_recipe_to_file reports back.
+struct RenderOutcome {
+    out: std::path::PathBuf,
+    surfaces: usize,
+    nodes: usize,
+    boundaries: usize,
+    joins: usize,
+    bytes: usize,
+    warnings: Vec<String>,
+}
+
+fn render_recipe_to_file(recipe_path: &std::path::Path) -> anyhow::Result<RenderOutcome> {
+    let src = std::fs::read_to_string(recipe_path)?;
+    let recipe = scene_recipe::parse::parse_str(&src)?;
+    let errors = scene_recipe::check::validate(&recipe);
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "recipe validation failed:\n{}",
+            errors
+                .iter()
+                .map(|e| format!("  - {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    let mut scene = scene_core::Scene::new();
+    let report = scene_recipe::render::render(&recipe, &mut scene)?;
+    let bytes = scene_gltf::export_glb_bytes(&scene)?;
+    let out = recipe_path.with_extension("glb");
+    // Atomic rename so a crash never leaves a half-written artifact.
+    let tmp = out.with_extension("glb.tmp");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &out)?;
+    Ok(RenderOutcome {
+        out,
+        surfaces: report.surfaces,
+        nodes: report.nodes,
+        boundaries: report.boundaries,
+        joins: report.joins,
+        bytes: bytes.len(),
+        warnings: report.warnings,
+    })
+}
+
 async fn projects() -> impl axum::response::IntoResponse {
     use axum::Json;
     let tombstones = load_tombstones();
-    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None, disabled: None };
+    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None, disabled: None, recipe: None };
     // fixtures/ intentionally excluded from the browser (dev-only samples).
     for root_name in ["work"] {
         let root = static_path(root_name);
-        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None, disabled: None };
+        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None, disabled: None, recipe: None };
         // Collect (relative dir, name) for every .glb, then build the tree.
         let mut scenes: Vec<(String, String)> = Vec::new();
+        // Directories holding a recipe.scene (project dirs with the glb).
+        let mut recipe_dirs: std::collections::HashSet<String> = Default::default();
         let mut stack = vec![(root, String::new())];
         while let Some((dir, rel)) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -880,6 +978,9 @@ async fn projects() -> impl axum::response::IntoResponse {
                     stack.push((path, rel_child));
                 } else if name.to_ascii_lowercase().ends_with(".glb") {
                     scenes.push((rel.clone(), name));
+                } else if name.ends_with(".scene") {
+                    // A recipe.scene marks the directory recipe-backed.
+                    recipe_dirs.insert(rel.clone());
                 }
                 // other files (e.g. .tombstones.json) are ignored
             }
@@ -904,6 +1005,7 @@ async fn projects() -> impl axum::response::IntoResponse {
                                 children: Vec::new(),
                                 url: None,
                                 disabled: None,
+                                recipe: None,
                             });
                             cur.children.len() - 1
                         }
@@ -916,6 +1018,7 @@ async fn projects() -> impl axum::response::IntoResponse {
                 children: Vec::new(),
                 url: Some(url),
                 disabled: if disabled { Some(true) } else { None },
+                recipe: recipe_dirs.contains(&dir).then_some(true),
             });
         }
         tree.children.push(node);
@@ -956,6 +1059,7 @@ pub fn router(state: AppState) -> Router {
         .route("/favicon.ico", get(favicon))
         .route("/api/tree", get(tree))
         .route("/api/projects", get(projects))
+        .route("/api/projects/render", post(render_project))
         .route("/api/projects/tombstone", post(set_tombstone))
         .route("/api/save-glb", post(save_glb))
         .route("/api/bom", get(bom))

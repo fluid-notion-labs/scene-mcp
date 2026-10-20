@@ -5763,6 +5763,7 @@ dependencies = [
  "glam 0.30.10",
  "scene-core",
  "scene-gltf",
+ "scene-recipe",
  "serde",
  "serde_json",
  "tempfile",

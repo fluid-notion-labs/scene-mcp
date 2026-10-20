@@ -8,6 +8,7 @@
 //! renderer (render.rs, task 2) maps recipe data onto those ops.
 
 pub mod check;
+pub mod drift;
 pub mod error;
 pub mod expand;
 pub mod model;
@@ -15,6 +16,7 @@ pub mod parse;
 pub mod render;
 pub mod structures;
 
+pub use drift::{DriftEntry, DriftReport};
 pub use error::RecipeError;
 pub use model::Recipe;
 pub use render::{RenderError, RenderReport};

@@ -93,6 +93,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let surfaces = recipe.surfaces.len();
             let nodes: usize = recipe.surfaces.iter().map(|s| count_nodes(&s.structures)).sum();
             println!("ok: {surfaces} surfaces, {nodes} nodes");
+            report_drift(&recipe, out_path(out_override.as_deref(), &src_path));
             return Ok(());
         }
         for e in &errors {
@@ -111,13 +112,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("warning: {w}");
     }
 
-    let out: PathBuf = match out_override {
-        Some(o) => PathBuf::from(o),
-        None => match &src_path {
-            Some(p) if p.as_os_str() != "-" => p.with_extension("glb"),
-            _ => PathBuf::from("out.glb"),
-        },
-    };
+    let out = out_path(out_override.as_deref(), &src_path);
     let bytes = scene_gltf::export_glb_bytes(&scene)?;
     write_atomic(&out, &bytes)?;
 
@@ -131,6 +126,62 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         bytes.len()
     );
     Ok(())
+}
+
+/// Destination GLB: `--out` override, else sibling of the recipe file
+/// (`work/<project>/recipe.scene` → `work/<project>/recipe.glb`).
+fn out_path(out_override: Option<&str>, src_path: &Option<PathBuf>) -> PathBuf {
+    match out_override {
+        Some(o) => PathBuf::from(o),
+        None => match src_path {
+            Some(p) if p.as_os_str() != "-" => p.with_extension("glb"),
+            _ => PathBuf::from("out.glb"),
+        },
+    }
+}
+
+/// Compare the recipe's fresh render against the artifact on disk, keyed
+/// by scene_id. Read-only; no build. Missing artifact = full build.
+fn report_drift(recipe: &scene_recipe::model::Recipe, out: PathBuf) {
+    if !out.exists() {
+        println!("drift: no artifact at {} (build would create it)", out.display());
+        return;
+    }
+    let old_scene = match scene_gltf::import_glb(&out) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("drift: could not read existing artifact: {e}");
+            return;
+        }
+    };
+    let mut scene = Scene::new();
+    let report = match render::render(recipe, &mut scene) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("drift: render failed: {e}");
+            return;
+        }
+    };
+    let bytes = match scene_gltf::export_glb_bytes(&scene) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("drift: export failed: {e}");
+            return;
+        }
+    };
+    let new_scene = scene_gltf::import_glb_bytes(&bytes).expect("round-trip");
+    let drift = scene_recipe::drift::drift(&new_scene, &old_scene);
+    if drift.is_clean() {
+        println!("drift: none ({} nodes match)", report.nodes);
+    } else {
+        println!(
+            "drift: {} added, {} removed, {} changed",
+            drift.added, drift.removed, drift.changed
+        );
+        for entry in &drift.entries {
+            println!("  + {} {}: {}", entry.kind, entry.scene_id, entry.detail);
+        }
+    }
 }
 
 /// Write to a temp file next to the target, then rename, so a crash never
