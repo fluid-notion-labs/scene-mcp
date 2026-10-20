@@ -743,7 +743,8 @@ Classify wall voxels by air
   scene-geo call, gaining optional `provider`.
   (b) **Recipe files as source of truth on disk** (the "generate on the
   fly from structures on disc" decision, option B): per-project
-  `work/<project>/recipe.json`, schema `surfaces → structures` —
+  `work/<project>/recipe.scene` (runfile, below), schema
+  `surfaces → structures` —
   surfaces (terrain, boundaries) each contain structures (fences,
   buildings), optionally grouped. Naming: containers are `surfaces`,
   NOT `surface_features` (collision with `SpatialFeature`, which stays
@@ -767,8 +768,32 @@ Classify wall voxels by air
   providers, vector GeoJSON — pushing results over HTTP, no stdio.
   Deferred explicitly: buffer-level GLB patching (option D), tile-
   pyramid streaming (option E, only if 25 km+ spans become routine).
+  **Runfile (`recipe.scene`, not .json):** a tiny parser wraps JSON
+  rather than abusing pure JSON — line 1 shebang
+  `#!/usr/bin/env -S cargo run -q -p scene-recipe --` (recipe is its
+  own build command; cargo finds the workspace from the recipe's dir;
+  zero install; swap the line for a built binary path later if
+  cold-start annoys), optional `//` comments, then the JSON body
+  (`surfaces → structures`). The parser lives in the new tiny bin
+  crate `scene-recipe` and is shared by all loaders (project load,
+  /api/geo) — one implementation. **Generation semantics — clear and
+  regenerate, React-style:** `render(recipe) → scene` is a pure
+  function; a run clears all recipe-owned nodes and rebuilds in
+  deterministic order — idempotent, identical GLB bytes on repeat
+  runs. Hand-built content is either in the recipe or not recipe-owned
+  (outside generation scope). Deferred, not now: reconciliation —
+  `scene_id` as React's key, preserving node identity across re-renders
+  so viewers keep selection/context. Thin over the same core ops as
+  `/api/geo/terrain` (parse → fetch missing geo layers → arena → GLB
+  export → atomic rename; no second implementation). Flags after `--`:
+  default = clear + regenerate; `--check` validate + drift report, no
+  writes; `--refresh` force geo refetch; `--print` canonical
+  normalized recipe to stdout (defines the canonical form for clean
+  git diffs).
   Acceptance: `/api/geo/terrain` imports a demo AOI into a project
   with recipe round-trip (recipe → GLB → recipe identical); a
   two-structure scene with a `joins` pairing exports to GLB and
-  round-trips; mcp-terrain.py works as a bare curl; no stdio bridge
-  code remains.
+  round-trips; executing `./recipe.scene` on a fresh checkout builds
+  the project's GLB with no other tooling; running it twice produces
+  byte-identical GLB; `--check` and `--print` work; mcp-terrain.py
+  works as a bare curl; no stdio bridge code remains.
