@@ -46,6 +46,9 @@ pub fn top_bar(
                 persist.data.overview_open = !persist.data.overview_open;
                 persist.mark_dirty();
             }
+            // Web: no local file dialogs (rfd is native-only); a browser
+            // <input type=file> path is future work. Hide both buttons.
+            #[cfg(not(target_arch = "wasm32"))]
             if ui.button("open model").clicked() {
                 let picked = rfd::FileDialog::new()
                     .add_filter("glTF binary", &["glb"])
@@ -54,6 +57,7 @@ pub fn top_bar(
                     load_local_path(&path, &mut app, &mut loads);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if ui.button("sfm").clicked() {
                 pick_and_upload(&mut app, &api);
             }
@@ -64,26 +68,42 @@ pub fn top_bar(
     });
 }
 
-/// Local GLB file → LoadModel (not persisted; the web viewer only
-/// remembers same-origin models).
+/// Local GLB content → LoadModel (not persisted; the web viewer only
+/// remembers same-origin models). Shared by the native file picker and
+/// web drag & drop (which delivers bytes, not paths).
+fn load_local_bytes(name: &str, bytes: Vec<u8>, app: &mut App, loads: &mut MessageWriter<LoadModel>) {
+    let label = name
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(name)
+        .to_string();
+    app.model_label = label.clone();
+    app.model_url = None; // local file: nothing to refetch on change
+    app.status = format!("loaded {label}");
+    loads.write(LoadModel { url: label, bytes });
+}
+
+/// Native path variant (file picker, drag & drop with a real path).
+#[cfg(not(target_arch = "wasm32"))]
 fn load_local_path(path: &std::path::Path, app: &mut App, loads: &mut MessageWriter<LoadModel>) {
     match std::fs::read(path) {
         Ok(bytes) => {
-            let label = path
-                .file_stem()
+            let name = path
+                .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("model")
+                .unwrap_or("model.glb")
                 .to_string();
-            app.model_label = label.clone();
-            app.model_url = None; // local file: nothing to refetch on change
-            app.status = format!("loaded {label}");
-            loads.write(LoadModel { url: label, bytes });
+            load_local_bytes(&name, bytes, app, loads);
         }
         Err(e) => app.toasts.push((format!("read failed: {e}"), 4.0)),
     }
 }
 
 /// File picker → split into images/videos → upload as reference media.
+/// Web: the sfm button is hidden (no local file dialog); a browser
+/// <input type=file> replacement is future work.
+#[cfg(not(target_arch = "wasm32"))]
 fn pick_and_upload(app: &mut App, api: &Api) {
     let Some(files) = rfd::FileDialog::new().pick_files() else {
         return;
@@ -811,20 +831,31 @@ pub fn handle_dropped_files(
     let mut photos = Vec::new();
     let mut videos = Vec::new();
     for file in &files {
-        let Some(path) = &file.path else { continue };
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
+        let name = file.name.clone();
+        let ext = name
+            .rsplit('.')
+            .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        if ext == "glb" {
-            load_local_path(path, &mut app, &mut loads);
+        // Native drops carry a real path; browser drops carry the bytes
+        // directly in `file.bytes` (egui fills it on wasm).
+        let bytes = if let Some(b) = &file.bytes {
+            Some(b.to_vec())
+        } else if let Some(path) = &file.path {
+            match std::fs::read(path) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    app.toasts.push((format!("read failed: {name}: {e}"), 4.0));
+                    None
+                }
+            }
         } else {
-            let name = file.name.clone();
-            let Ok(bytes) = std::fs::read(path) else {
-                app.toasts.push((format!("read failed: {name}"), 4.0));
-                continue;
-            };
+            None
+        };
+        let Some(bytes) = bytes else { continue };
+        if ext == "glb" {
+            load_local_bytes(&name, bytes, &mut app, &mut loads);
+        } else {
             match ext.as_str() {
                 "jpg" | "jpeg" | "png" | "webp" => photos.push((name, bytes)),
                 "mp4" | "mov" | "webm" | "avi" => videos.push((name, bytes)),
