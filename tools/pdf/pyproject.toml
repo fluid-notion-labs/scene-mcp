@@ -1,0 +1,9 @@
+[project]
+name = "pdftool"
+version = "0.1.0"
+description = "PDF plan extraction for scene-mcp: vector geometry, scale calibration, wall detection"
+requires-python = ">=3.10"
+dependencies = ["pymupdf>=1.24", "numpy", "pillow"]
+
+[tool.uv]
+package = false
