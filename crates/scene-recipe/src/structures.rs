@@ -200,8 +200,10 @@ fn expand_wall(mut node: Node, id: &str) -> Result<Node, String> {
         n
     };
 
-    // Stud centres: end studs flush at the wall ends, intermediate at
-    // `spacing` centres from the first.
+    // Stud centres along the wall run: end studs flush at the wall ends,
+    // intermediate at `spacing` centres from the first. The wall group is
+    // centred on its own origin (plates span ±length/2), so the run is
+    // shifted by half the length to line up.
     let mut xs: Vec<f32> = Vec::new();
     let mut x = STUD_RUN / 2.0;
     while x <= length - STUD_RUN / 2.0 + 1e-4 {
@@ -250,7 +252,7 @@ fn expand_wall(mut node: Node, id: &str) -> Result<Node, String> {
             size: Some([thickness, stud_h, STUD_RUN]),
             ..Default::default()
         });
-        n.transform = transform(Some([x, PLATE_T + stud_h / 2.0, 0.0]), Some(ROT_Y_90));
+        n.transform = transform(Some([x - length / 2.0, PLATE_T + stud_h / 2.0, 0.0]), Some(ROT_Y_90));
         n.part = Some(stud_part.clone());
         n.features = stud_features(i);
         n
@@ -550,6 +552,7 @@ fn expand_colorbond(mut node: Node, id: &str) -> Result<Node, String> {
         _ => {
             node.node_type = NodeType::Corrugated;
             node.params.width = Some(cover);
+            node.params.thickness = Some(thickness);
             node.part = Some(merge_part(sheet_part, node.part.take()));
             node.features = merge_features(sheet_features(), std::mem::take(&mut node.features));
         }
@@ -703,6 +706,32 @@ mod tests {
         assert_eq!(s.children[0].id.as_deref(), Some("s.sheet@0"));
         assert_eq!(s.children[0].part.as_ref().unwrap().part_id, "colorbond-custom-orb-0.42");
         assert_eq!(s.children[0].node_type, NodeType::Corrugated);
+    }
+
+    #[test]
+    fn colorbond_single_sheet_fills_render_params() {
+        // The single-sheet case stays Corrugated and must carry width AND
+        // thickness (the render path requires them); profile thickness is
+        // defaulted when not authored.
+        let sheet = Node {
+            node_type: NodeType::Colorbond,
+            id: Some("s".into()),
+            name: None,
+            transform: None,
+            children: vec![],
+            part: None,
+            features: vec![],
+            joins: vec![],
+            inst: None,
+            mirror: None,
+            params: Params { length: Some(3.0), ..Default::default() },
+        };
+        let out = expand_structures(&[sheet]).unwrap();
+        let s = &out[0];
+        assert_eq!(s.node_type, NodeType::Corrugated);
+        assert_eq!(s.params.width, Some(0.762));
+        assert_eq!(s.params.thickness, Some(0.016));
+        assert_eq!(s.params.length, Some(3.0));
     }
 
     #[test]

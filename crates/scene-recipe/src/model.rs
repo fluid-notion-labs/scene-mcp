@@ -174,7 +174,9 @@ pub enum NodeType {
     Post,
     /// Roof plane assembly (`span` along slope, `length` ridge run,
     /// `pitch` degrees). Features: `attach.sheeting` top face, `bear`
-    /// batten lines.
+    /// batten lines. Origin convention: the group origin sits at the
+    /// LOW eave (wall-plate height), the slope rises toward +Z over
+    /// `span`; place with the transform at the low wall's top.
     Roof,
     /// Straight roof beam: `span`, `section` (w×d, default 0.24×0.045
     /// LVL). Features: `bear` where roof members seat, `fix` at ends.

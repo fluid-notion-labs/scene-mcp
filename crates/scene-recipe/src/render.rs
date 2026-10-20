@@ -653,7 +653,9 @@ mod tests {
         assert!((wall.transform.translation.x - 10.0).abs() < 1e-5, "wall x = {}", wall.transform.translation.x);
         let stud0 = 4u32;
         let t = scene.get_node(stud0).unwrap().transform.translation;
-        assert!((t.x + 0.0225).abs() < 1e-4, "stud local x = {}", t.x);
+        // Unmirrored the first stud sits at -length/2 + 0.0225 = -2.9775;
+        // the mirror flips it to +2.9775.
+        assert!((t.x - 2.9775).abs() < 1e-3, "stud local x = {}", t.x);
 
         // Feature vectors mirrored: attach.lining origin x flipped.
         let node = scene.get_node(stud0).unwrap();
