@@ -671,6 +671,19 @@ Classify wall voxels by air
   above the house base inside the footprint; viewer shows flat pad +
   smooth graded skirt, no z-fighting with the house base; house mesh
   and imagery untouched.
+  *Interim proven 2026-10-20 as `tools/scenetool.py` (numpy+Pillow,
+  no trimesh) — `obb` (min-area OBB in XZ via hull + rotating
+  calipers), `grade --footprint aabb|obb` (plateau at part bbox
+  bottom minus clearance, smoothstep skirt over --band), `drape`
+  (create/re-drape terrain-hugging image overlay with
+  marker+m-per-px georeferencing), `remove` (subtree removal from
+  the scene graph), `info`, `heights`; writes GLB atomically,
+  `--api` PUTs for SSE reload. Applied to 395b-south-st: terrain
+  restored from pre-rotate-backup between runs; AABB pad cut too
+  much (tilted house + carport geometry inflated the bbox) — OBB
+  footprint 16.68×12.24 m vs 19.5×19.2 AABB fixed it. Fences
+  (4 groups) and shed removed from the scene. Remaining: port to a
+  scene-core op + MCP tool per the plan above.
   *Scale corrected first (2026-10-19): the scan records
   (`.scans.json` mode "fit") give the real footprint 10×12 m;
   `suggested_scale` on body dims (skirt-trimmed 1.501×0.345×1.748)
