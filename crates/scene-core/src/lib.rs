@@ -5,6 +5,7 @@
 //! Belongs to the research doc `research/scene-mcp/README.md`.
 
 pub mod arena;
+pub mod fence;
 pub mod error;
 pub mod scan;
 pub mod feature;

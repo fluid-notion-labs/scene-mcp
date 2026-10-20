@@ -966,6 +966,7 @@ pub fn router(state: AppState) -> Router {
             "/api/boundaries",
             get(get_boundaries).put(put_boundaries),
         )
+        .route("/api/fence", post(post_fence))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
         .route(
@@ -1285,6 +1286,211 @@ async fn put_boundaries(
         }
         Err(e) => bad_request(e),
     }
+}
+
+/// `POST /api/fence {url, boundary_id, segments, profile, ...}` — extrude
+/// selected boundary segments into fence geometry. For each segment the
+/// path is sampled along its length, with each sample's height taken from
+/// the terrain mesh (vertical raycast), so the fence follows the
+/// landscape. The polygon profile is swept along the path; one mesh node
+/// per segment under a group per extrude, each carrying fence part info
+/// (unit lm, quantity = segment length, material kind drives color + BOM).
+#[derive(Deserialize)]
+struct FenceRequest {
+    url: String,
+    boundary_id: String,
+    /// Segment indices into the boundary (closed polygon: n segments for
+    /// n points; open polyline: n-1).
+    segments: Vec<usize>,
+    /// Closed 2D polygon cross-section: [u, v]; u is horizontal, right of
+    /// travel (metres), v is up from the ground (metres).
+    profile: Vec<[f64; 2]>,
+    /// Sampling step along each segment (default 0.5 m).
+    step: Option<f64>,
+    /// Material kind name, e.g. "timber", "steel" (default timber).
+    material: Option<String>,
+    /// As-sold designation (default "treated pine").
+    spec: Option<String>,
+}
+
+/// Find the terrain node: `part_id` starting with "terrain", else the
+/// node with the most imported triangles.
+fn find_terrain_node(scene: &scene_core::Scene) -> Option<u32> {
+    let mut best_largest: Option<(u32, usize)> = None;
+    for id in scene.arena.subtree_ids(scene_core::ROOT) {
+        let Ok(n) = scene.get_node(id) else { continue };
+        if let Some(part) = &n.part {
+            if part.part_id.starts_with("terrain") {
+                return Some(id);
+            }
+        }
+        if let Some(scene_core::Primitive::Imported { mesh, .. }) = &n.mesh {
+            let tris = mesh.triangle_count();
+            if best_largest.map_or(true, |(_, t)| tris > t) {
+                best_largest = Some((id, tris));
+            }
+        }
+    }
+    best_largest.map(|(id, _)| id)
+}
+
+async fn post_fence(State(state): State<AppState>, axum::Json(req): axum::Json<FenceRequest>) -> Response {
+    if !req.url.starts_with("/work/") && !req.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", req.url));
+    }
+    if req.profile.len() < 3 {
+        return bad_request("profile needs at least 3 points");
+    }
+    if req.segments.is_empty() {
+        return bad_request("no segments selected");
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| build_fences(&path, &req))
+    };
+    match result {
+        Ok((group, count)) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            tracing::debug!(version, url = %req.url, group = %group, sections = count, "fence extruded");
+            axum::Json(
+                serde_json::json!({ "ok": true, "group": group, "sections": count, "version": version }),
+            )
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+fn build_fences(
+    path: &std::path::Path,
+    req: &FenceRequest,
+) -> anyhow::Result<(String, usize)> {
+    let bytes = std::fs::read(path)?;
+    let mut scene = scene_gltf::import_glb_bytes(&bytes)?;
+    let boundary = scene
+        .boundaries
+        .iter()
+        .find(|b| b.id == req.boundary_id)
+        .ok_or_else(|| anyhow::anyhow!("no boundary {}", req.boundary_id))?
+        .clone();
+    let closed = boundary.points.len() >= 3;
+    let seg_count = if closed { boundary.points.len() } else { boundary.points.len() - 1 };
+    for &s in &req.segments {
+        if s >= seg_count {
+            return Err(anyhow::anyhow!(
+                "segment {s} out of range (boundary has {seg_count} segments)"
+            ));
+        }
+    }
+    let terrain_id = find_terrain_node(&scene)
+        .ok_or_else(|| anyhow::anyhow!("no terrain mesh in scene"))?;
+    let tris = scene_core::sweep::triangles_subtree(&scene, terrain_id)?;
+    if tris.is_empty() {
+        return Err(anyhow::anyhow!("terrain mesh has no triangles"));
+    }
+
+    let step = req.step.unwrap_or(0.5).max(0.05) as f32;
+    let profile: Vec<[f32; 2]> = req
+        .profile
+        .iter()
+        .map(|[u, v]| [*u as f32, *v as f32])
+        .collect();
+    let kind = scene_core::MaterialKind::parse(
+        req.material.as_deref().unwrap_or("timber"),
+    )
+    .unwrap_or(scene_core::MaterialKind::Timber);
+    let material = scene_core::Material::new(kind, req.spec.as_deref().unwrap_or("treated pine"));
+
+    // Segment i: points[i] -> points[(i+1) % n] when closed, else [i+1].
+    let seg_endpoints = |i: usize| -> ([f32; 3], [f32; 3]) {
+        let p = |pt: [f64; 2]| [pt[0] as f32, 0.0, pt[1] as f32];
+        let a = p(boundary.points[i]);
+        let b = p(if closed { boundary.points[(i + 1) % boundary.points.len()] } else { boundary.points[i + 1] });
+        (a, b)
+    };
+
+    let group_name = format!(
+        "fence {}",
+        boundary.label.clone().unwrap_or_else(|| boundary.id.clone())
+    );
+    let group = scene.add_group(&group_name, None)?;
+
+    let mut created = 0usize;
+    for &seg in &req.segments {
+        let (a, b) = seg_endpoints(seg);
+        let len = (glam::Vec3::from_slice(&b) - glam::Vec3::from_slice(&a)).length();
+        if len < 1e-4 {
+            continue;
+        }
+        let steps = ((len / step).ceil() as usize).max(1);
+        // Sample the path; each sample sits on the terrain (found by
+        // vertical raycast) lifted slightly to avoid z-fighting.
+        let mut path = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let x = a[0] + (b[0] - a[0]) * t;
+            let z = a[2] + (b[2] - a[2]) * t;
+            let y = scene_core::sweep::ground_y_at(&tris, x, z)
+                .ok_or_else(|| anyhow::anyhow!("terrain does not cover ({x:.2}, {z:.2})"))?;
+            path.push([x, y + 0.02, z]);
+        }
+        let mesh = scene_core::fence::sweep_mesh(&path, &profile)
+            .map_err(anyhow::Error::msg)?;
+        // Local origin at the segment midpoint; geometry relative to it.
+        let mid = [
+            (path[0][0] + path[path.len() - 1][0]) / 2.0,
+            (path[0][1] + path[path.len() - 1][1]) / 2.0,
+            (path[0][2] + path[path.len() - 1][2]) / 2.0,
+        ];
+        let mesh = shift_mesh(mesh, mid);
+        let name = format!("section {seg}");
+        let node = scene.add_primitive(
+            &name,
+            scene_core::Primitive::Imported { mesh, texture: None },
+            Some(group),
+            Some(scene_core::Transform {
+                translation: mid.into(),
+                ..Default::default()
+            }),
+        )?;
+        scene.set_part_info(
+            node,
+            Some(scene_core::PartInfo {
+                part_id: "fence-section".into(),
+                category: Some("fencing".into()),
+                unit: Some("lm".into()),
+                quantity: len as f64,
+                material: Some(material.clone()),
+                notes: Some(format!(
+                    "extruded from boundary {} segment {seg}",
+                    boundary.id
+                )),
+                ..Default::default()
+            }),
+        )?;
+        created += 1;
+    }
+    if created == 0 {
+        return Err(anyhow::anyhow!("all selected segments were degenerate"));
+    }
+
+    let out = scene_gltf::export_glb_bytes(&scene)?;
+    let tmp = path.with_extension("glb.tmp");
+    std::fs::write(&tmp, &out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok((group_name, created))
+}
+
+/// Translate mesh vertices so the node origin is at `origin`.
+fn shift_mesh(mut mesh: scene_core::MeshData, origin: [f32; 3]) -> scene_core::MeshData {
+    for v in mesh.positions.chunks_mut(3) {
+        v[0] -= origin[0];
+        v[1] -= origin[1];
+        v[2] -= origin[2];
+    }
+    mesh
 }
 
 /// Save a GLB body into `work/decimated/`. Used by the viewer's

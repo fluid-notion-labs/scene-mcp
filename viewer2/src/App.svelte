@@ -5,7 +5,31 @@
   import InfoCard from './lib/InfoCard.svelte';
   import EntityTree from './lib/EntityTree.svelte';
   import PhotoStrip from './lib/PhotoStrip.svelte';
-  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary } from './lib/store.svelte.js';
+  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary, totalSelectedSegments, selectAllSegments, clearSegmentSelection, extrudeFence } from './lib/store.svelte.js';
+
+  // Fence extrusion of selected boundary segments (#61). The profile is a
+  // rectangle from height × thickness; /api/fence accepts any closed polygon.
+  let fenceHeight = $state(1.2);
+  let fenceThickness = $state(0.05);
+  let fenceBusy = $state(false);
+  let fenceError = $state(null);
+  async function onExtrudeFence() {
+    if (fenceBusy) return;
+    fenceBusy = true;
+    fenceError = null;
+    const t = fenceThickness / 2;
+    const profile = [[-t, 0], [t, 0], [t, fenceHeight], [-t, fenceHeight]];
+    try {
+      for (const [id, segs] of Object.entries(app.segmentSelection)) {
+        if (segs.length) await extrudeFence(id, segs, profile);
+      }
+      clearSegmentSelection();
+    } catch (err) {
+      fenceError = err.message;
+    } finally {
+      fenceBusy = false;
+    }
+  }
 
   // 📷 capture: a hidden file input with capture=environment. On Android
   // this opens the camera app directly; it needs no secure context (unlike
@@ -137,16 +161,46 @@
             <span class="bnd-label">{b.label || 'boundary'}</span>
             <button
               class="mini"
+              title="select all segments"
+              onclick={() => selectAllSegments(b.id, b.points.length >= 3 ? b.points.length : b.points.length - 1)}
+            >◇</button>
+            <button
+              class="mini"
               title="rename"
               onclick={() => {
                 const name = prompt('boundary name', b.label || '');
                 if (name !== null) updateBoundary(b.id, { label: name || null });
               }}>✎</button>
             <button class="mini" title="delete" onclick={() => deleteBoundary(b.id)}>✕</button>
+            {#if (app.segmentSelection[b.id]?.length) ?? 0}
+              <span class="sel-count">{app.segmentSelection[b.id].length}/{b.points.length >= 3 ? b.points.length : b.points.length - 1}</span>
+            {/if}
           </div>
         {/each}
         {#if app.boundaryDrawing}
           <p class="muted">drawing: click terrain to drop corners · Enter closes · Esc cancels</p>
+        {:else}
+          <p class="muted">click a segment to select (yellow) · click again to deselect</p>
+        {/if}
+        <div class="fence-row">
+          <label>H <input type="number" min="0.1" max="10" step="0.1" bind:value={fenceHeight} /></label>
+          <label>T <input type="number" min="0.01" max="1" step="0.01" bind:value={fenceThickness} /></label>
+        </div>
+        <button
+          class="toggle"
+          class:on={totalSelectedSegments() > 0}
+          disabled={fenceBusy || totalSelectedSegments() === 0}
+          onclick={onExtrudeFence}
+        >
+          ⬆ extrude fence ({totalSelectedSegments()})
+        </button>
+        {#if fenceBusy}
+          <p class="muted">extruding…</p>
+        {:else if fenceError}
+          <p class="error">{fenceError}</p>
+        {/if}
+        {#if totalSelectedSegments() > 0}
+          <button class="mini" onclick={clearSegmentSelection}>clear selection</button>
         {/if}
       </div>
     </details>
@@ -293,6 +347,18 @@
     background: #22282e;
     border-color: #3a4048;
     color: #ccc;
+  }
+  .sel-count {
+    font-size: 10px;
+    color: #ffd94f;
+    font-family: ui-monospace, monospace;
+  }
+  .fence-row {
+    display: flex;
+    gap: 8px;
+  }
+  .fence-row input {
+    width: 60px;
   }
   button {
     cursor: pointer;

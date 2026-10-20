@@ -2,7 +2,7 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary } from './store.svelte.js';
+  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary, toggleSegment } from './store.svelte.js';
   import { TransformModal, transformOf, isTypingTarget, lastMouse } from './transformModal.js';
 
   let hud = $state(null); // modal status line (null = hidden)
@@ -311,14 +311,18 @@
     }
 
     // --- block boundaries (property/lot lines over the terrain) ----------
+    // Segments render with vertex colors: unselected grey, selected
+    // highlighted (yellow) — the selection feeds fence extrusion (#61).
     const boundaryGroup = new THREE.Group();
     scene.add(boundaryGroup);
     const BOUNDARY_COLOR = 0xff8a3d;
-    const boundaryLineMat = new THREE.LineBasicMaterial({ color: BOUNDARY_COLOR });
+    const SEGMENT_IDLE = new THREE.Color(0x9aa3ad);
+    const SEGMENT_SELECTED = new THREE.Color(0xffd94f);
+    const boundaryLineMat = new THREE.LineBasicMaterial({ vertexColors: true });
     const boundaryMarkerMat = new THREE.MeshBasicMaterial({ color: BOUNDARY_COLOR, depthTest: false });
     const boundaryCloseMat = new THREE.MeshBasicMaterial({ color: 0xffd94f, depthTest: false });
     const boundRay = new THREE.Raycaster();
-    let boundaryObjs = new Map(); // id -> { pts: Vector3[], line }
+    let boundaryObjs = new Map(); // id -> { pts: Vector3[], segs: [Vector3[]], line }
     let boundaryPts = []; // [{ id, index, pos }] flattened for screen-space picking
     let drawing = false;
     let draftPts = [];
@@ -379,6 +383,31 @@
       return spr;
     }
 
+    /** Segment list of a boundary: closed polygon wraps, open polyline doesn't. */
+    function segmentsOf(pointsCount) {
+      return pointsCount >= 3 ? pointsCount : pointsCount - 1;
+    }
+
+    /** Rebuild one boundary's line geometry from its pts + selection state. */
+    function updateLineGeometry(entry, id) {
+      const positions = [];
+      const colors = [];
+      const selected = app.segmentSelection[id] || [];
+      const nseg = segmentsOf(entry.pts.length);
+      for (let s = 0; s < nseg; s++) {
+        const a = entry.pts[s];
+        const b = entry.pts[(s + 1) % entry.pts.length];
+        positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        const c = selected.includes(s) ? SEGMENT_SELECTED : SEGMENT_IDLE;
+        colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      }
+      entry.line.geometry.dispose();
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      entry.line.geometry = geom;
+    }
+
     function renderBoundaries() {
       disposeBoundaryGroup();
       if (!model || !app.settings.showBoundaries) return;
@@ -386,14 +415,12 @@
       for (const b of app.boundaries) {
         if (b.points.length < 2) continue;
         const pts = b.points.map(([x, z]) => new THREE.Vector3(x, terrainYAt(x, z) + 0.05, z));
-        const geom = new THREE.BufferGeometry().setFromPoints(pts);
-        const line =
-          b.points.length >= 3
-            ? new THREE.LineLoop(geom, boundaryLineMat)
-            : new THREE.Line(geom, boundaryLineMat);
+        const line = new THREE.LineSegments(new THREE.BufferGeometry(), boundaryLineMat);
         line.renderOrder = 8;
         boundaryGroup.add(line);
-        boundaryObjs.set(b.id, { pts, line });
+        const entry = { pts, segs: [], line };
+        updateLineGeometry(entry, b.id);
+        boundaryObjs.set(b.id, entry);
         pts.forEach((pos, index) => boundaryPts.push({ id: b.id, index, pos }));
         if (b.label) {
           const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
@@ -498,7 +525,37 @@
       const entry = boundaryObjs.get(id);
       if (!entry) return;
       entry.pts[index].copy(v);
-      entry.line.geometry.setFromPoints(entry.pts);
+      updateLineGeometry(entry, id);
+    }
+
+    /** Nearest boundary segment to a screen point, for click selection. */
+    function nearestSegment(clientX, clientY, maxPx) {
+      const rect = canvas.getBoundingClientRect();
+      let best = null;
+      let bestD = maxPx;
+      for (const [id, entry] of boundaryObjs) {
+        const nseg = segmentsOf(entry.pts.length);
+        for (let s = 0; s < nseg; s++) {
+          const a = entry.pts[s].clone().project(camera);
+          const b = entry.pts[(s + 1) % entry.pts.length].clone().project(camera);
+          if (a.z > 1 && b.z > 1) continue;
+          const ax = rect.left + ((a.x + 1) / 2) * rect.width;
+          const ay = rect.top + ((1 - a.y) / 2) * rect.height;
+          const bx = rect.left + ((b.x + 1) / 2) * rect.width;
+          const by = rect.top + ((1 - b.y) / 2) * rect.height;
+          // point-to-segment distance in screen space
+          const vx = bx - ax, vy = by - ay;
+          const len2 = vx * vx + vy * vy;
+          let t = len2 > 1e-9 ? ((clientX - ax) * vx + (clientY - ay) * vy) / len2 : 0;
+          t = Math.max(0, Math.min(1, t));
+          const d = Math.hypot(clientX - (ax + t * vx), clientY - (ay + t * vy));
+          if (d < bestD) {
+            bestD = d;
+            best = { id, index: s };
+          }
+        }
+      }
+      return best;
     }
 
     function finishDrag() {
@@ -678,6 +735,13 @@
         if (hit) addDraftPoint(hit.point);
         return;
       }
+      // Segment selection (for fence extrusion): a click near a boundary
+      // segment toggles it instead of selecting objects.
+      const seg = nearestSegment(e.clientX, e.clientY, 14);
+      if (seg) {
+        toggleSegment(seg.id, seg.index);
+        return;
+      }
       if (!hit) {
         clearSelection();
         return;
@@ -814,6 +878,7 @@
     app.boundaries;
     app.settings.showBoundaries;
     app.model.rev;
+    app.segmentSelection;
     sceneApi.renderBoundaries();
   });
 

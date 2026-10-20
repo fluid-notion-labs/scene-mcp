@@ -68,6 +68,7 @@ function initApp() {
     }),
     boundaries: [], // [{id, label, points:[[x,z],...]}] for the loaded model
     boundaryDrawing: false, // click-terrain draw mode
+    segmentSelection: {}, // { boundaryId: [segmentIndex,...] } transient
   });
   return app;
 }
@@ -172,6 +173,60 @@ export function updateBoundary(id, changes) {
 
 export function deleteBoundary(id) {
   return saveBoundaries(app.boundaries.filter((b) => b.id !== id));
+}
+
+// --- segment selection & fence extrusion -----------------------------------
+// Transient viewer state: which boundary segments are selected for
+// extrusion. Keyed by boundary id; survives reloads but not sessions.
+
+export function selectedSegments(id) {
+  return app.segmentSelection[id] || [];
+}
+
+export function totalSelectedSegments() {
+  return Object.values(app.segmentSelection).reduce((s, a) => s + a.length, 0);
+}
+
+export function toggleSegment(id, index) {
+  const cur = selectedSegments(id);
+  const next = cur.includes(index)
+    ? cur.filter((i) => i !== index)
+    : [...cur, index].sort((a, b) => a - b);
+  if (next.length) {
+    app.segmentSelection = { ...app.segmentSelection, [id]: next };
+  } else {
+    const copy = { ...app.segmentSelection };
+    delete copy[id];
+    app.segmentSelection = copy;
+  }
+}
+
+export function selectAllSegments(id, count) {
+  app.segmentSelection = { ...app.segmentSelection, [id]: [...Array(count).keys()] };
+}
+
+export function clearSegmentSelection() {
+  app.segmentSelection = {};
+}
+
+/** POST the selected segments of one boundary to /api/fence. */
+export async function extrudeFence(id, segments, profile, material) {
+  const res = await fetch(apiUrl('/fence'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: modelPath(),
+      boundary_id: id,
+      segments,
+      profile,
+      ...(material ? { material: material.kind, spec: material.spec } : {}),
+    }),
+  });
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({}));
+    throw new Error(j.error || `HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
 // --- reference photos ------------------------------------------------------

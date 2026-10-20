@@ -14,6 +14,53 @@ use crate::{Primitive, Scene, TreeNode};
 /// World-space triangle as 3 vertices.
 type Tri = [[f32; 3]; 3];
 
+/// World-space triangles of one node's subtree, with the same transform
+/// logic as [`triangles`]. Used to raycast against a single mesh (e.g. the
+/// terrain) without hitting other parts.
+pub fn triangles_subtree(scene: &Scene, root: u32) -> anyhow::Result<Vec<Tri>> {
+    let tree = scene.get_tree(None, None)?;
+    let node = find_node(&tree, root).ok_or_else(|| anyhow::anyhow!("node {root} not in tree"))?;
+    let mut out = Vec::new();
+    collect(&node, glam::Mat4::IDENTITY, scene, &mut out);
+    Ok(out)
+}
+
+fn find_node(node: &TreeNode, id: u32) -> Option<TreeNode> {
+    if node.id == id {
+        return Some(node.clone());
+    }
+    node.children.iter().find_map(|c| find_node(c, id))
+}
+
+/// Ground height at (x, z): the highest world-space triangle intersection
+/// of the vertical line through the point. Horizontal (degenerate) tris
+/// in xz are skipped. `None` when nothing covers the point.
+pub fn ground_y_at(tris: &[Tri], x: f32, z: f32) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for t in tris {
+        let [a, b, c] = t;
+        // 2D barycentric test in the xz plane.
+        let (ax, az) = (a[0], a[2]);
+        let (bx, bz) = (b[0], b[2]);
+        let (cx, cz) = (c[0], c[2]);
+        let det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if det.abs() < 1e-9 {
+            continue; // vertical/degenerate in xz
+        }
+        let l1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det;
+        let l2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / det;
+        let l3 = 1.0 - l1 - l2;
+        if l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6 {
+            continue;
+        }
+        let y = l1 * a[1] + l2 * b[1] + l3 * c[1];
+        if best.map_or(true, |b| y > b) {
+            best = Some(y);
+        }
+    }
+    best
+}
+
 /// Collect all triangles of all imported meshes, transformed by each node's
 /// world transform (walked down the tree).
 pub fn triangles(scene: &Scene) -> anyhow::Result<Vec<Tri>> {

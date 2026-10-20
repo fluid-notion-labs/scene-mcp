@@ -384,7 +384,7 @@ fn foreign_glb_with_texture_imports_as_textured() {
     // UVs and the texture attached.
     let dir = std::env::temp_dir().join("scene-gltf-test");
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("textured.glb");
+    let path = dir.join("textured_foreign.glb");
     export_glb(&textured_scene(), &path).unwrap();
 
     let mut bytes = std::fs::read(&path).unwrap();

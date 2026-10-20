@@ -332,6 +332,21 @@ unchanged.
   corners are draggable in place, lines re-project onto the surface
   after every load; per-file list surfaced in the Boundaries panel
   with rename/delete.
+- `POST /api/fence` — extrude selected boundary segments into fence
+  geometry (`{url, boundary_id, segments, profile, step?, material?,
+  spec?}`; `profile` is a closed 2D polygon, u = right of travel, v =
+  up). For each segment the path is sampled (default 0.5 m) with each
+  sample's height from a vertical raycast against the **terrain mesh
+  only** (terrain node found by `part_id` starting "terrain", else
+  largest imported mesh), so the fence follows the landscape;
+  `scene_core::fence::sweep_mesh` sweeps the polygon along the path
+  (rings, side quads, fan caps, flat normals, metre UVs). Creates a
+  group per extrude with one imported-mesh node per segment (origin at
+  the segment midpoint), part `fence-section` (category fencing, unit
+  lm, quantity = segment length, `MaterialKind` drives render color
+  and BOM). Standard project write path + SSE bump. viewer2: click a
+  segment to select (yellow; unselected grey), ✏️ panel offers H/T
+  inputs and extrudes every boundary's selection.
 - `GET /api/events` — server-sent events; one `changed` message per scene
   replacement (`data: <version>`, initial value on connect). Clients
   re-fetch `/api/scene.glb` on each event.

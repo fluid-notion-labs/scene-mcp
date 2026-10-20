@@ -628,6 +628,23 @@ Classify wall voxels by air
   beforeunload) and restored on startup/reload; SSE reloads of the
   same URL no longer re-frame the camera.*
   ◀ HERE
+- [x] 61. **Extrude selected boundary segments into fences.**
+  *Done 2026-10-20. `scene_core::fence::sweep_mesh` (rings, side
+  quads, fan caps, flat normals, metre UVs for later texturing;
+  unit-tested) + `sweep::triangles_subtree` / `ground_y_at` for
+  terrain-only vertical raycast. `POST /api/fence` samples each
+  selected segment (0.5 m default), follows terrain, creates a
+  group + one imported-mesh node per section (origin at segment
+  midpoint), part `fence-section` (fencing, lm, quantity = length,
+  MaterialKind timber/treated-pine default → render color + BOM);
+  project write path + SSE. viewer2: vertex-colored LineSegments per
+  boundary (grey idle / yellow selected), click toggles selection,
+  per-boundary select-all, H/T inputs, ⬆ extrude button posts every
+  boundary's selection and clears it. Playwright-verified: colors
+  toggle on click, UI extrude wrote a fence group with 2 sections
+  that follow the terrain (y spans ~±0.8 m along a 16 m run),
+  selection cleared after reload. Materials plan recorded in
+  context: `doc.fence-materials`.*
 - [ ] 57. **Grade terrain flat under a building's footprint.**
   *Planned 2026-10-19 (user request): the terrain pokes through the
   house — flatten a pad under it, grade out to natural relief.*
