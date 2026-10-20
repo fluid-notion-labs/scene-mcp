@@ -182,6 +182,20 @@ fn report_drift(recipe: &scene_recipe::model::Recipe, out: PathBuf) {
             println!("  + {} {}: {}", entry.kind, entry.scene_id, entry.detail);
         }
     }
+
+    // Geometric join validation (task 5.2): every claimed pairing's
+    // planes must be parallel, coplanar and overlapping.
+    let issues = scene_core::validate::validate_joins(&new_scene);
+    if issues.is_empty() {
+        if report.joins > 0 {
+            println!("joins: {} checked, all pair geometrically", report.joins);
+        }
+    } else {
+        println!("joins: {} issue{}", issues.len(), if issues.len() == 1 { "" } else { "s" });
+        for i in &issues {
+            println!("  - {} [{}]: {} → {}", i.node_name, i.mine, i.to, i.problem);
+        }
+    }
 }
 
 /// Write to a temp file next to the target, then rename, so a crash never

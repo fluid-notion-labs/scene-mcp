@@ -18,6 +18,7 @@ pub mod scene;
 pub mod sweep;
 pub mod texture;
 pub mod transform;
+pub mod validate;
 pub mod voxels;
 pub mod wallgrid;
 
@@ -29,6 +30,7 @@ pub use material::{Material, MaterialKind};
 pub use part::PartInfo;
 pub use primitive::Primitive;
 pub use texture::TextureData;
+pub use validate::{validate_joins, JoinIssue};
 pub use scene::{BomEntry, Scene, TreeNode};
 pub use transform::Transform;
 pub use scene::Boundary;
