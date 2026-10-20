@@ -34,13 +34,13 @@ const screenOf = (x, z) => page.evaluate(([x, z]) => {
            inCanvas: true };
 }, [x, z]);
 const count = () => page.evaluate(() => {
-  let lines = 0, loops = 0, sprites = 0;
+  let lines = 0, segs = 0, sprites = 0;
   window.__viewer.scene.traverse(o => {
-    if (o.type === 'LineLoop') loops++;
+    if (o.type === 'LineSegments') segs++;
     else if (o.type === 'Line') lines++;
     else if (o.type === 'Sprite') sprites++;
   });
-  return { lines, loops, sprites };
+  return { lines, segs, sprites };
 });
 console.log('rendered after load:', JSON.stringify(await count())); // expect 1 loop + 1 sprite
 

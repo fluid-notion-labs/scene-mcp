@@ -322,6 +322,8 @@
     const boundaryMarkerMat = new THREE.MeshBasicMaterial({ color: BOUNDARY_COLOR, depthTest: false });
     const boundaryCloseMat = new THREE.MeshBasicMaterial({ color: 0xffd94f, depthTest: false });
     const boundRay = new THREE.Raycaster();
+    let terrainMesh = null; // landscape mesh, for ground raycasts (boundaries
+    // must hug the terrain, not roofs of structures built over them)
     let boundaryObjs = new Map(); // id -> { pts: Vector3[], segs: [Vector3[]], line }
     let boundaryPts = []; // [{ id, index, pos }] flattened for screen-space picking
     let drawing = false;
@@ -331,15 +333,26 @@
     let dragPoint = null; // { id, index } while dragging an existing corner
     let dragMoved = false;
 
+    function findTerrainMesh() {
+      terrainMesh = null;
+      if (!model) return;
+      model.traverse((o) => {
+        if (terrainMesh || !o.isMesh) return;
+        const pid = o.userData?.part?.part_id;
+        if (pid && pid.startsWith('terrain')) terrainMesh = o;
+      });
+    }
+
     function terrainYAt(x, z) {
-      if (!model) return 0;
+      const target = terrainMesh || model;
+      if (!target) return 0;
       boundRay.ray.origin.set(x, 500, z);
       boundRay.ray.direction.set(0, -1, 0);
-      let hit = boundRay.intersectObject(model, true)[0];
+      let hit = boundRay.intersectObject(target, true)[0];
       if (!hit) {
         boundRay.ray.origin.set(x, -500, z);
         boundRay.ray.direction.set(0, 1, 0);
-        hit = boundRay.intersectObject(model, true)[0];
+        hit = boundRay.intersectObject(target, true)[0];
       }
       return hit ? hit.point.y : 0;
     }
@@ -503,8 +516,13 @@
       refreshDraft();
     }
 
-    function nearestBoundaryPoint(clientX, clientY, maxPx) {
+    function nearestBoundaryPoint(clientX, clientY, maxPx, maxT) {
       const rect = canvas.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      ray.setFromCamera(pointer, camera);
+      const rayO = ray.ray.origin;
+      const rayD = ray.ray.direction;
       let best = null;
       let bestD = maxPx;
       for (const bp of boundaryPts) {
@@ -513,10 +531,13 @@
         const sx = rect.left + ((v.x + 1) / 2) * rect.width;
         const sy = rect.top + ((1 - v.y) / 2) * rect.height;
         const d = Math.hypot(sx - clientX, sy - clientY);
-        if (d < bestD) {
-          bestD = d;
-          best = bp;
-        }
+        if (d >= bestD) continue;
+        // Ray parameter at the corner; reject corners behind the clicked
+        // object along the ray.
+        const t = bp.pos.clone().sub(rayO).dot(rayD);
+        if (maxT !== undefined && t > maxT + 0.5) continue;
+        bestD = d;
+        best = bp;
       }
       return best;
     }
@@ -528,16 +549,26 @@
       updateLineGeometry(entry, id);
     }
 
-    /** Nearest boundary segment to a screen point, for click selection. */
-    function nearestSegment(clientX, clientY, maxPx) {
+    /** Nearest boundary segment to a screen point, for click selection.
+     * maxT: ray distance of the first mesh hit — segments behind it are
+     * ignored, so elevated objects win over ground lines that merely
+     * project near them. */
+    function nearestSegment(clientX, clientY, maxPx, maxT) {
       const rect = canvas.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      ray.setFromCamera(pointer, camera);
+      const rayO = ray.ray.origin;
+      const rayD = ray.ray.direction;
       let best = null;
       let bestD = maxPx;
       for (const [id, entry] of boundaryObjs) {
         const nseg = segmentsOf(entry.pts.length);
         for (let s = 0; s < nseg; s++) {
-          const a = entry.pts[s].clone().project(camera);
-          const b = entry.pts[(s + 1) % entry.pts.length].clone().project(camera);
+          const A = entry.pts[s];
+          const B = entry.pts[(s + 1) % entry.pts.length];
+          const a = A.clone().project(camera);
+          const b = B.clone().project(camera);
           if (a.z > 1 && b.z > 1) continue;
           const ax = rect.left + ((a.x + 1) / 2) * rect.width;
           const ay = rect.top + ((1 - a.y) / 2) * rect.height;
@@ -549,10 +580,18 @@
           let t = len2 > 1e-9 ? ((clientX - ax) * vx + (clientY - ay) * vy) / len2 : 0;
           t = Math.max(0, Math.min(1, t));
           const d = Math.hypot(clientX - (ax + t * vx), clientY - (ay + t * vy));
-          if (d < bestD) {
-            bestD = d;
-            best = { id, index: s };
-          }
+          if (d >= bestD) continue;
+          // Ray parameter at closest approach to the segment; reject
+          // segments behind the clicked object along the ray.
+          const AB = B.clone().sub(A);
+          const w0 = rayO.clone().sub(A);
+          const ab = AB.dot(AB), rb = rayD.dot(AB);
+          const rd = rayD.dot(w0), ae = AB.dot(w0);
+          const denom = ab - rb * rb;
+          let tRay = denom > 1e-9 ? (rb * ae - rd * ab) / denom : rd;
+          if (maxT !== undefined && tRay > maxT + 0.5) continue;
+          bestD = d;
+          best = { id, index: s };
         }
       }
       return best;
@@ -639,6 +678,7 @@
           model = gltf.scene;
           scene.add(model);
           setModelRoot(model);
+          findTerrainMesh();
           addFeatureOverlays();
           setModelLoading(false);
           controls.enabled = true;
@@ -705,7 +745,19 @@
       if (e.button !== 0) return;
       // Grab an existing boundary corner near the cursor for dragging
       // (screen-space hit test, so the grab works without huge markers).
-      const bp = drawing ? null : nearestBoundaryPoint(e.clientX, e.clientY, 12);
+      // Only when the corner is at/in front of the first mesh hit along
+      // the ray — a corner projecting near a farther object must not
+      // steal the click.
+      let hitT;
+      if (model) {
+        const r = canvas.getBoundingClientRect();
+        pointer.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+        pointer.y = -((e.clientY - r.top) / r.height) * 2 + 1;
+        ray.setFromCamera(pointer, camera);
+        const h = ray.intersectObjects([model], true)[0];
+        hitT = h ? h.distance : undefined;
+      }
+      const bp = drawing ? null : nearestBoundaryPoint(e.clientX, e.clientY, 12, hitT);
       if (bp) {
         dragPoint = { id: bp.id, index: bp.index };
         dragMoved = false;
@@ -732,12 +784,16 @@
       ray.setFromCamera(pointer, camera);
       const hit = ray.intersectObjects([model], true)[0];
       if (drawing) {
-        if (hit) addDraftPoint(hit.point);
+        const tHit = terrainMesh ? ray.intersectObject(terrainMesh, true)[0] : null;
+        if (tHit) addDraftPoint(tHit.point);
+        else if (hit) addDraftPoint(hit.point);
         return;
       }
-      // Segment selection (for fence extrusion): a click near a boundary
-      // segment toggles it instead of selecting objects.
-      const seg = nearestSegment(e.clientX, e.clientY, 14);
+      // Segment selection (for fence excision): a click near a boundary
+      // segment toggles it instead of selecting objects — but only when
+      // the segment sits at/in front of the mesh hit along the ray, so
+      // elevated objects projecting over a ground line stay clickable.
+      const seg = nearestSegment(e.clientX, e.clientY, 14, hit ? hit.distance : undefined);
       if (seg) {
         toggleSegment(seg.id, seg.index);
         return;
@@ -757,7 +813,9 @@
         pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         ray.setFromCamera(pointer, camera);
-        const hit = ray.intersectObjects([model], true)[0];
+        const hit = terrainMesh
+          ? ray.intersectObject(terrainMesh, true)[0]
+          : ray.intersectObjects([model], true)[0];
         if (hit) moveBoundaryPoint(dragPoint.id, dragPoint.index, hit.point);
         return;
       }

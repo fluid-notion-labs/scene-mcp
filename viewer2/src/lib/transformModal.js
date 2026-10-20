@@ -63,11 +63,13 @@ export class TransformModal {
     this.onStatus(`${MODE_NAMES[this.mode]} [${a}]${v} — click/Enter: OK · X/Y/Z axis · Esc: cancel`);
   }
 
-  /** Begin editing `node` in mode `mode` ('p'|'r'|'s'). */
+  /** Begin editing `node` in mode `mode` ('g'|'p'|'r'|'s').
+   * 'g' (grab) is canonicalized to 'p' — the move implementation and
+   * HUD both key off 'p'. */
   start(node, mode) {
     this.cancel(true);
     this.node = node;
-    this.mode = mode;
+    this.mode = mode === 'g' ? 'p' : mode;
     this.axis = null;
     this.active = true;
     node.updateWorldMatrix(true, false);
