@@ -314,16 +314,21 @@
     // Segments render with vertex colors: unselected grey, selected
     // highlighted (yellow) — the selection feeds fence extrusion (#61).
     const boundaryGroup = new THREE.Group();
+    boundaryGroup.name = 'boundaryGroup';
     scene.add(boundaryGroup);
     const BOUNDARY_COLOR = 0xff8a3d;
     const SEGMENT_IDLE = new THREE.Color(0x9aa3ad);
     const SEGMENT_SELECTED = new THREE.Color(0xffd94f);
-    const boundaryLineMat = new THREE.LineBasicMaterial({ vertexColors: true });
+    const BOUNDARY_LIFT = 0.08; // metres above the sampled terrain surface
+    // depthTest off: boundary lines are overlay markup — always visible above
+    // the landscape, not occluded by terrain rising between camera and line
+    const boundaryLineMat = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false });
     const boundaryMarkerMat = new THREE.MeshBasicMaterial({ color: BOUNDARY_COLOR, depthTest: false });
     const boundaryCloseMat = new THREE.MeshBasicMaterial({ color: 0xffd94f, depthTest: false });
     const boundRay = new THREE.Raycaster();
     let terrainMesh = null; // landscape mesh, for ground raycasts (boundaries
     // must hug the terrain, not roofs of structures built over them)
+    let terrainHeightFn = null; // fast heightfield lookup, built from the terrain grid
     let boundaryObjs = new Map(); // id -> { pts: Vector3[], segs: [Vector3[]], line }
     let boundaryPts = []; // [{ id, index, pos }] flattened for screen-space picking
     let drawing = false;
@@ -335,15 +340,86 @@
 
     function findTerrainMesh() {
       terrainMesh = null;
+      terrainHeightFn = null;
       if (!model) return;
       model.traverse((o) => {
         if (terrainMesh || !o.isMesh) return;
         const pid = o.userData?.part?.part_id;
         if (pid && pid.startsWith('terrain')) terrainMesh = o;
       });
+      buildTerrainHeightfield();
+    }
+
+    /** Build a fast heightfield lookup from the terrain mesh. Terrain is a
+     * regular XZ grid, so instead of raycasting 131k triangles per sample we
+     * extract the world-space heights once and bilinearly interpolate. Falls
+     * back to raycasts in terrainYAt when the mesh isn't an axis-aligned grid
+     * (rotated terrain, irregular meshes). */
+    function buildTerrainHeightfield() {
+      terrainHeightFn = null;
+      if (!terrainMesh?.geometry?.attributes?.position) return;
+      const pos = terrainMesh.geometry.attributes.position;
+      if (pos.count < 4 || pos.count > 500000) return;
+      terrainMesh.updateMatrixWorld(true);
+      const v = new THREE.Vector3();
+      const xs = new Set();
+      const zs = new Set();
+      const pts = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(terrainMesh.matrixWorld);
+        pts[i * 3] = v.x;
+        pts[i * 3 + 1] = v.y;
+        pts[i * 3 + 2] = v.z;
+        xs.add(v.x);
+        zs.add(v.z);
+      }
+      const ux = [...xs].sort((a, b) => a - b);
+      const uz = [...zs].sort((a, b) => a - b);
+      const nx = ux.length;
+      const nz = uz.length;
+      if (nx * nz !== pos.count) return; // not a full grid → raycast fallback
+      const h = new Float32Array(nx * nz);
+      const idxOf = (arr, val) => {
+        let lo = 0;
+        let hi = arr.length - 1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (arr[mid] < val) lo = mid + 1;
+          else hi = mid - 1;
+        }
+        return Math.min(lo, arr.length - 1);
+      };
+      for (let i = 0; i < pos.count; i++) {
+        h[idxOf(uz, pts[i * 3 + 2]) * nx + idxOf(ux, pts[i * 3])] = pts[i * 3 + 1];
+      }
+      terrainHeightFn = (x, z) => {
+        if (x < ux[0] || x > ux[nx - 1] || z < uz[0] || z > uz[nz - 1]) return null;
+        const ix = idxOf(ux, x);
+        const iz = idxOf(uz, z);
+        const x0 = ux[Math.max(0, ix - 1)];
+        const x1 = ux[ix];
+        const z0 = uz[Math.max(0, iz - 1)];
+        const z1 = uz[iz];
+        const tx = x1 > x0 ? (x - x0) / (x1 - x0) : 0;
+        const tz = z1 > z0 ? (z - z0) / (z1 - z0) : 0;
+        const i00 = Math.max(0, iz - 1) * nx + Math.max(0, ix - 1);
+        const i10 = Math.max(0, iz - 1) * nx + ix;
+        const i01 = iz * nx + Math.max(0, ix - 1);
+        const i11 = iz * nx + ix;
+        return (
+          h[i00] * (1 - tx) * (1 - tz) +
+          h[i10] * tx * (1 - tz) +
+          h[i01] * (1 - tx) * tz +
+          h[i11] * tx * tz
+        );
+      };
     }
 
     function terrainYAt(x, z) {
+      if (terrainHeightFn) {
+        const y = terrainHeightFn(x, z);
+        if (y !== null) return y;
+      }
       const target = terrainMesh || model;
       if (!target) return 0;
       boundRay.ray.origin.set(x, 500, z);
@@ -401,7 +477,10 @@
       return pointsCount >= 3 ? pointsCount : pointsCount - 1;
     }
 
-    /** Rebuild one boundary's line geometry from its pts + selection state. */
+    /** Rebuild one boundary's line geometry from its pts + selection state.
+     * Each segment is subdivided and re-sampled against the terrain, so the
+     * line hugs the ground between corners — a straight chord between two
+     * distant corners dips under terrain bumps and gets occluded. */
     function updateLineGeometry(entry, id) {
       const positions = [];
       const colors = [];
@@ -410,9 +489,19 @@
       for (let s = 0; s < nseg; s++) {
         const a = entry.pts[s];
         const b = entry.pts[(s + 1) % entry.pts.length];
-        positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
         const c = selected.includes(s) ? SEGMENT_SELECTED : SEGMENT_IDLE;
-        colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+        const nsub = Math.min(64, Math.max(1, Math.ceil(a.distanceTo(b))));
+        let prev = a;
+        for (let i = 1; i <= nsub; i++) {
+          const p =
+            i === nsub
+              ? b
+              : new THREE.Vector3().lerpVectors(a, b, i / nsub);
+          if (i !== nsub) p.y = terrainYAt(p.x, p.z) + BOUNDARY_LIFT;
+          positions.push(prev.x, prev.y, prev.z, p.x, p.y, p.z);
+          colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+          prev = p;
+        }
       }
       entry.line.geometry.dispose();
       const geom = new THREE.BufferGeometry();
@@ -427,7 +516,7 @@
       model.updateMatrixWorld(true);
       for (const b of app.boundaries) {
         if (b.points.length < 2) continue;
-        const pts = b.points.map(([x, z]) => new THREE.Vector3(x, terrainYAt(x, z) + 0.05, z));
+        const pts = b.points.map(([x, z]) => new THREE.Vector3(x, terrainYAt(x, z) + BOUNDARY_LIFT, z));
         const line = new THREE.LineSegments(new THREE.BufferGeometry(), boundaryLineMat);
         line.renderOrder = 8;
         boundaryGroup.add(line);
@@ -435,7 +524,7 @@
         updateLineGeometry(entry, b.id);
         boundaryObjs.set(b.id, entry);
         pts.forEach((pos, index) => boundaryPts.push({ id: b.id, index, pos }));
-        if (b.label) {
+        if (b.label && app.settings.showBoundaryLabels !== false) {
           const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
           const cz = pts.reduce((s, p) => s + p.z, 0) / pts.length;
           const spr = boundaryLabelSprite(b.label);
@@ -512,7 +601,7 @@
         closeDraft();
         return;
       }
-      draftPts.push(new THREE.Vector3(p.x, terrainYAt(p.x, p.z) + 0.05, p.z));
+      draftPts.push(new THREE.Vector3(p.x, terrainYAt(p.x, p.z) + BOUNDARY_LIFT, p.z));
       refreshDraft();
     }
 
@@ -882,7 +971,7 @@
     sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__THREE = THREE; // test hook
-    window.__viewer = { camera, controls, scene, modal }; // automation handle
+    window.__viewer = { camera, controls, scene, modal, ground: terrainYAt, renderBoundaries }; // automation handle
 
     return () => {
       disposed = true;
@@ -935,6 +1024,7 @@
     if (!sceneApi) return;
     app.boundaries;
     app.settings.showBoundaries;
+    app.settings.showBoundaryLabels;
     app.model.rev;
     app.segmentSelection;
     sceneApi.renderBoundaries();

@@ -153,6 +153,10 @@
           <input type="checkbox" bind:checked={app.settings.showBoundaries} />
           show
         </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.showBoundaryLabels} />
+          labels
+        </label>
         <button class="toggle" class:on={app.boundaryDrawing} onclick={() => (app.boundaryDrawing = !app.boundaryDrawing)}>
           ✏️ draw boundary
         </button>

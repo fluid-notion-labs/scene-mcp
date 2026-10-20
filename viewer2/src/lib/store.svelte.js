@@ -64,6 +64,7 @@ function initApp() {
       northWidget: true, // corner north arrow
       doubleSided: false, // render model materials two-sided
       showBoundaries: true, // block/lot boundary lines over the terrain
+      showBoundaryLabels: true, // boundary name sprites
       lastModel: null, // { url, label }
     }),
     boundaries: [], // [{id, label, points:[[x,z],...]}] for the loaded model
