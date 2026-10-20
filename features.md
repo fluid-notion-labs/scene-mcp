@@ -712,3 +712,16 @@ Classify wall voxels by air
   persisted like other settings. Acceptance: toggle in Settings,
   smooth ground-following walk over the graded terrain pad, no
   clipping through the house, easy exit back to orbit (Esc).
+- [ ] 61. **Geo provider tooling: /tools/geo/<provider> fetch scripts.**
+  *Planned 2026-10-21 (analysis doc chain: cx doc.geodata.providers —
+  quality / pricing / runbooks / tooling).*
+  Uniform per-provider fetch tooling under `tools/geo/` (see
+  `tools/geo/README.md` for the full plan + contract): shared `_lib/`
+  (tile math, metadata writer, attribution constants, url cache), then
+  phase 1 no-key providers `terrarium`, `esri-imagery`,
+  `copernicus-dem`, `overpass`, `overture` — each `uv run fetch.py`
+  writing outputs + complete `metadata.json` under gitignored
+  `tmp/geo/`. Phase 2 keyed: `opentopography` (free key), `mapbox`.
+  Acceptance: each phase-1 provider fetches a demo AOI end-to-end,
+  metadata.json complete incl. attribution, nothing but scripts
+  committed.
