@@ -30,3 +30,4 @@ pub use primitive::Primitive;
 pub use texture::TextureData;
 pub use scene::{BomEntry, Scene, TreeNode};
 pub use transform::Transform;
+pub use scene::Boundary;

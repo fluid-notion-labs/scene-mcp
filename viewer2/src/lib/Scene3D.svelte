@@ -2,7 +2,7 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl } from './store.svelte.js';
+  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary } from './store.svelte.js';
   import { TransformModal, transformOf, isTypingTarget, lastMouse } from './transformModal.js';
 
   let hud = $state(null); // modal status line (null = hidden)
@@ -291,6 +291,12 @@
     function onKeyDown(e) {
       if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e)) return;
       const k = e.key.toLowerCase();
+      if (drawing) {
+        if (k === 'escape') cancelDraw();
+        else if (k === 'enter') closeDraft();
+        e.preventDefault();
+        return;
+      }
       if (modal.active) {
         if (k === 'x' || k === 'y' || k === 'z') modal.setAxis(k);
         else if (k === 'enter' || k === ' ') modal.confirm();
@@ -302,6 +308,212 @@
       } else if (k === 'g' || k === 'p' || k === 'r' || k === 's') {
         startModal(k);
       }
+    }
+
+    // --- block boundaries (property/lot lines over the terrain) ----------
+    const boundaryGroup = new THREE.Group();
+    scene.add(boundaryGroup);
+    const BOUNDARY_COLOR = 0xff8a3d;
+    const boundaryLineMat = new THREE.LineBasicMaterial({ color: BOUNDARY_COLOR });
+    const boundaryMarkerMat = new THREE.MeshBasicMaterial({ color: BOUNDARY_COLOR, depthTest: false });
+    const boundaryCloseMat = new THREE.MeshBasicMaterial({ color: 0xffd94f, depthTest: false });
+    const boundRay = new THREE.Raycaster();
+    let boundaryObjs = new Map(); // id -> { pts: Vector3[], line }
+    let boundaryPts = []; // [{ id, index, pos }] flattened for screen-space picking
+    let drawing = false;
+    let draftPts = [];
+    let draftLine = null;
+    let draftFirstMarker = null;
+    let dragPoint = null; // { id, index } while dragging an existing corner
+    let dragMoved = false;
+
+    function terrainYAt(x, z) {
+      if (!model) return 0;
+      boundRay.ray.origin.set(x, 500, z);
+      boundRay.ray.direction.set(0, -1, 0);
+      let hit = boundRay.intersectObject(model, true)[0];
+      if (!hit) {
+        boundRay.ray.origin.set(x, -500, z);
+        boundRay.ray.direction.set(0, 1, 0);
+        hit = boundRay.intersectObject(model, true)[0];
+      }
+      return hit ? hit.point.y : 0;
+    }
+
+    function disposeBoundaryGroup() {
+      for (const o of [...boundaryGroup.children]) {
+        boundaryGroup.remove(o);
+        if (o.geometry) o.geometry.dispose();
+        if (
+          o.material &&
+          o.material !== boundaryLineMat &&
+          o.material !== boundaryMarkerMat &&
+          o.material !== boundaryCloseMat
+        ) {
+          if (o.material.map) o.material.map.dispose();
+          o.material.dispose();
+        }
+      }
+      boundaryObjs = new Map();
+      boundaryPts = [];
+    }
+
+    function boundaryLabelSprite(text) {
+      const pad = 10;
+      let c = document.createElement('canvas');
+      let ctx = c.getContext('2d');
+      ctx.font = '600 26px system-ui, sans-serif';
+      c.width = Math.ceil(ctx.measureText(text).width) + pad * 2;
+      c.height = 40;
+      ctx = c.getContext('2d');
+      ctx.font = '600 26px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(20,23,27,0.88)';
+      ctx.fillRect(0, 0, c.width, 40);
+      ctx.fillStyle = '#ffb37d';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, pad, 21);
+      const spr = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false })
+      );
+      spr.scale.set(c.width / 50, 0.8, 1);
+      return spr;
+    }
+
+    function renderBoundaries() {
+      disposeBoundaryGroup();
+      if (!model || !app.settings.showBoundaries) return;
+      model.updateMatrixWorld(true);
+      for (const b of app.boundaries) {
+        if (b.points.length < 2) continue;
+        const pts = b.points.map(([x, z]) => new THREE.Vector3(x, terrainYAt(x, z) + 0.05, z));
+        const geom = new THREE.BufferGeometry().setFromPoints(pts);
+        const line =
+          b.points.length >= 3
+            ? new THREE.LineLoop(geom, boundaryLineMat)
+            : new THREE.Line(geom, boundaryLineMat);
+        line.renderOrder = 8;
+        boundaryGroup.add(line);
+        boundaryObjs.set(b.id, { pts, line });
+        pts.forEach((pos, index) => boundaryPts.push({ id: b.id, index, pos }));
+        if (b.label) {
+          const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+          const cz = pts.reduce((s, p) => s + p.z, 0) / pts.length;
+          const spr = boundaryLabelSprite(b.label);
+          spr.position.set(cx, terrainYAt(cx, cz) + 0.9, cz);
+          spr.renderOrder = 10;
+          boundaryGroup.add(spr);
+        }
+      }
+    }
+
+    function clearDraftObjects() {
+      if (draftLine) {
+        boundaryGroup.remove(draftLine);
+        draftLine.geometry.dispose();
+        draftLine = null;
+      }
+      if (draftFirstMarker) {
+        boundaryGroup.remove(draftFirstMarker);
+        draftFirstMarker.geometry.dispose();
+        draftFirstMarker = null;
+      }
+    }
+
+    function refreshDraft() {
+      clearDraftObjects();
+      if (!draftPts.length) return;
+      const geom = new THREE.BufferGeometry().setFromPoints(draftPts);
+      draftLine = new THREE.Line(geom, boundaryLineMat);
+      draftLine.renderOrder = 9;
+      boundaryGroup.add(draftLine);
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.18, 12, 8),
+        draftPts.length >= 3 ? boundaryCloseMat : boundaryMarkerMat
+      );
+      marker.position.copy(draftPts[0]);
+      marker.renderOrder = 9;
+      draftFirstMarker = marker;
+      boundaryGroup.add(marker);
+    }
+
+    function setBoundaryDrawing(on) {
+      if (drawing === on) return;
+      drawing = on;
+      if (on) {
+        draftPts = [];
+        showHud('boundary draw: click terrain to add corners · click first point / Enter to close · Esc cancels');
+      } else {
+        clearDraftObjects();
+        draftPts = [];
+        hud = null;
+      }
+    }
+
+    function closeDraft() {
+      if (draftPts.length < 3) {
+        showHud('need at least 3 corners to close a boundary', true);
+        return;
+      }
+      const points = draftPts.map((p) => [p.x, p.z]);
+      draftPts = [];
+      clearDraftObjects();
+      setBoundaryDrawing(false);
+      addBoundary(null, points).then(() => showHud('boundary saved', true));
+    }
+
+    function cancelDraw() {
+      setBoundaryDrawing(false);
+      showHud('boundary draw cancelled', true);
+    }
+
+    function addDraftPoint(p) {
+      const closeDist = Math.max(0.4, camera.position.distanceTo(p) * 0.02);
+      if (draftPts.length >= 3 && p.distanceTo(draftPts[0]) < closeDist) {
+        closeDraft();
+        return;
+      }
+      draftPts.push(new THREE.Vector3(p.x, terrainYAt(p.x, p.z) + 0.05, p.z));
+      refreshDraft();
+    }
+
+    function nearestBoundaryPoint(clientX, clientY, maxPx) {
+      const rect = canvas.getBoundingClientRect();
+      let best = null;
+      let bestD = maxPx;
+      for (const bp of boundaryPts) {
+        const v = bp.pos.clone().project(camera);
+        if (v.z > 1) continue; // behind camera
+        const sx = rect.left + ((v.x + 1) / 2) * rect.width;
+        const sy = rect.top + ((1 - v.y) / 2) * rect.height;
+        const d = Math.hypot(sx - clientX, sy - clientY);
+        if (d < bestD) {
+          bestD = d;
+          best = bp;
+        }
+      }
+      return best;
+    }
+
+    function moveBoundaryPoint(id, index, v) {
+      const entry = boundaryObjs.get(id);
+      if (!entry) return;
+      entry.pts[index].copy(v);
+      entry.line.geometry.setFromPoints(entry.pts);
+    }
+
+    function finishDrag() {
+      if (!dragPoint) return;
+      if (dragMoved) {
+        const entry = boundaryObjs.get(dragPoint.id);
+        if (entry) {
+          updateBoundary(dragPoint.id, {
+            points: entry.pts.map((p) => [p.x, p.z]),
+          }).then(() => showHud('boundary updated', true));
+        }
+      }
+      dragPoint = null;
+      dragMoved = false;
+      controls.enabled = true;
     }
 
     function frameCamera() {
@@ -384,6 +596,7 @@
           }
           lastLoadedUrl = src;
           fetchTree();
+          fetchBoundaries();
           // Re-resolve the selection by scene_id — uuids change on reload
           // (transform edits rewrite the file and SSE reloads it).
           const wantedId = app.selection?.sceneId;
@@ -433,9 +646,23 @@
         return; // never fall through to select-drag tracking
       }
       if (e.button !== 0) return;
+      // Grab an existing boundary corner near the cursor for dragging
+      // (screen-space hit test, so the grab works without huge markers).
+      const bp = drawing ? null : nearestBoundaryPoint(e.clientX, e.clientY, 12);
+      if (bp) {
+        dragPoint = { id: bp.id, index: bp.index };
+        dragMoved = false;
+        controls.enabled = false; // suppress orbit while dragging the point
+        pointerDown = null;
+        return;
+      }
       pointerDown = { x: e.clientX, y: e.clientY };
     }
     function onPointerUp(e) {
+      if (dragPoint) {
+        finishDrag();
+        return;
+      }
       if (!pointerDown || !model) return;
       const dx = e.clientX - pointerDown.x;
       const dy = e.clientY - pointerDown.y;
@@ -447,6 +674,10 @@
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       ray.setFromCamera(pointer, camera);
       const hit = ray.intersectObjects([model], true)[0];
+      if (drawing) {
+        if (hit) addDraftPoint(hit.point);
+        return;
+      }
       if (!hit) {
         clearSelection();
         return;
@@ -456,6 +687,16 @@
     function onPointerMove(e) {
       lastMouse.x = e.clientX;
       lastMouse.y = e.clientY;
+      if (dragPoint) {
+        dragMoved = true;
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        ray.setFromCamera(pointer, camera);
+        const hit = ray.intersectObjects([model], true)[0];
+        if (hit) moveBoundaryPoint(dragPoint.id, dragPoint.index, hit.point);
+        return;
+      }
       if (modal.active) modal.preview();
     }
     function onContextMenu(e) {
@@ -516,7 +757,7 @@
       }
     });
 
-    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal };
+    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__THREE = THREE; // test hook
     window.__viewer = { camera, controls, scene, modal }; // automation handle
@@ -559,6 +800,21 @@
   $effect(() => {
     if (!sceneApi) return;
     sceneApi.updateSelection(app.selection);
+  });
+
+  // Block boundaries: draw-mode switch, and re-render whenever the
+  // boundary list, visibility toggle or the model changes (points are
+  // re-projected onto the terrain surface after every load).
+  $effect(() => {
+    if (!sceneApi) return;
+    sceneApi.setBoundaryDrawing(app.boundaryDrawing);
+  });
+  $effect(() => {
+    if (!sceneApi) return;
+    app.boundaries;
+    app.settings.showBoundaries;
+    app.model.rev;
+    sceneApi.renderBoundaries();
   });
 
   // Two-sided rendering: re-applies when the toggle changes or a new model

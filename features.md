@@ -627,6 +627,7 @@ Classify wall voxels by air
   is saved (localStorage, on interaction end + settled-pose polling +
   beforeunload) and restored on startup/reload; SSE reloads of the
   same URL no longer re-frame the camera.*
+  ◀ HERE
 - [ ] 57. **Grade terrain flat under a building's footprint.**
   *Planned 2026-10-19 (user request): the terrain pokes through the
   house — flatten a pad under it, grade out to natural relief.*
@@ -659,26 +660,31 @@ Classify wall voxels by air
   → house node scale [6.6628, 6.7628, 6.8642] via /api/transform
   (footprint now 10×12 m, height 2.33 m, base y ≈ −1.36 — placement
   and the graded pad come with the grading step).*
-- [ ] 58. **Guides: building dimensions + settable block boundaries.**
-  *Planned 2026-10-19 (user request; "kinda involved").*
-  Building guides (viewer2 first): when a building is selected,
-  show its real-world dimensions as labelled guides — 3D bounding
-  box with W×D×H edge labels (from world AABB, live-updated on
-  transform edits); plus a ground scale reference (metre scale bar
-  or 2 m tick grid on the terrain) as a settings toggle. Bevy gets
-  read-only dimension text later.
-  Block boundaries: settable property/lot lines drawn on the
-  terrain. Data model: `boundaries: [{id, label, points: [[x,z],
-  ...]}]` in scene extras of the GLB; API to read/update them
-  (reuse the /api/transform write path: atomic tmp+rename + SSE);
-  viewer2 draw mode: click terrain to drop corners (raycast),
-  preview polyline while drawing, click first point or Enter to
-  close; edit mode to drag existing corner points; rendered as
-  prominent lines with labels at the midpoint; settings toggle to
-  show/hide. Acceptance: draw a rectangle around the house lot,
-  reload persists it, points editable, labels readable, drawn lines
-  hug the terrain surface.
-- [ ] 59. **Walk mode: WASD + optional gravity.**
+- [x] 58. **Block boundaries: settable property/lot lines.**
+  *Done 2026-10-20. Data model: `boundaries: [{id, label, points:
+  [[x,z], …]}]` in glTF scene-level extras; `Scene.boundaries`
+  (typed, `pub use`d); scene-gltf reads/writes scenes[0].extras
+  (absent when empty) with a round-trip test. `GET|PUT
+  /api/boundaries?url=…` reuses the transform write path
+  (PROJECT_WRITE, tmp+rename, SSE bump). viewer2: draw mode (click
+  terrain raycast, Enter/click-first closes, Esc cancels), corners
+  draggable in place (screen-space hit test, live line update, PUT
+  on release), lines re-project onto the surface on every load,
+  label sprite at the centroid, show/hide toggle, Boundaries panel
+  with rename/delete. Verified end-to-end via playwright
+  (`viewer2/test-boundaries.mjs`, committed): render + label, hide
+  /show, 3-corner draw persisted to the file, corner drag moved
+  [8,6]→[14,12] and re-saved.*
+- [ ] 59. **Guides: building dimensions.**
+  *Planned 2026-10-19 (user request; second half of the original
+  guides entry).*
+  viewer2 first: when a building is selected, show its real-world
+  dimensions as labelled guides — 3D bounding box with W×D×H edge
+  labels (from world AABB, live-updated on transform edits); plus a
+  ground scale reference (metre scale bar or 2 m tick grid on the
+  terrain) as a settings toggle. Bevy gets read-only dimension text
+  later.
+- [ ] 60. **Walk mode: WASD + optional gravity.**
   *Planned 2026-10-19 (user request, "if it's not too hard").*
   viewer2 settings toggle "Walk mode (WASD)": pointer-lock mouse
   look, WASD moves relative to view yaw, Shift sprints, Space/E up
@@ -689,4 +695,3 @@ Classify wall voxels by air
   persisted like other settings. Acceptance: toggle in Settings,
   smooth ground-following walk over the graded terrain pad, no
   clipping through the house, easy exit back to orbit (Esc).
-  ◀ HERE

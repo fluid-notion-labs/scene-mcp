@@ -318,6 +318,20 @@ unchanged.
   SSE `changed` fans out. Serialized by the global `PROJECT_WRITE`
   mutex. Used by the bevy-viewer transform panel and viewer2's modal
   P/R/S editing.
+- `GET|PUT /api/boundaries?url=…` — block/property boundaries stored
+  in the **project file's glTF scene-level extras** (`scenes[0].extras
+  .boundaries = [{id, label, points: [[x,z], …]}]`; points are ground-
+  plane coordinates — the y is terrain-dependent and resolved at render
+  time). `Scene` carries a typed `boundaries: Vec<Boundary>`;
+  `scene-gltf` writes it on export (absent when empty) and reads it on
+  import, so boundaries survive file copies and round trips. GET
+  returns the list; PUT replaces it through the same serialized path
+  as transform edits (`PROJECT_WRITE` mutex, tmp + rename, SSE version
+  bump). viewer2 draws/edit them: ✏️ draw mode drops corners via
+  terrain raycast (Enter/click-first-point closes, Esc cancels),
+  corners are draggable in place, lines re-project onto the surface
+  after every load; per-file list surfaced in the Boundaries panel
+  with rename/delete.
 - `GET /api/events` — server-sent events; one `changed` message per scene
   replacement (`data: <version>`, initial value on connect). Clients
   re-fetch `/api/scene.glb` on each event.

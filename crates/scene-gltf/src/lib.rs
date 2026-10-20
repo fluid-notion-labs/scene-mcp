@@ -63,6 +63,15 @@ pub fn import_glb_bytes(bytes: &[u8]) -> anyhow::Result<scene_core::Scene> {
     for node in scene.nodes() {
         import_node(node, blob, &mut out, ROOT)?;
     }
+    // Scene-level extras: our own exports carry boundaries here.
+    if let Some(raw) = scene.extras() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw.get()).context("parsing scene extras")?;
+        if let Some(list) = parsed.get("boundaries") {
+            out.boundaries =
+                serde_json::from_value(list.clone()).context("parsing scene boundaries")?;
+        }
+    }
     Ok(out)
 }
 
@@ -433,9 +442,17 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
         extras: None,
     };
     root.scene = Some(Index::new(0));
+    // Scene-level extras: boundaries (empty vec stays absent, so foreign
+    // files and simple scenes keep a clean extras map).
+    let scene_extras = (!scene.boundaries.is_empty())
+        .then(|| {
+            let extras = json!({ "boundaries": scene.boundaries });
+            serde_json::value::RawValue::from_string(serde_json::to_string(&extras)?)
+        })
+        .transpose()?;
     root.scenes = vec![GltfScene {
         extensions: None,
-        extras: None,
+        extras: scene_extras,
         name: Some("Scene".into()),
         nodes: root_nodes,
     }];

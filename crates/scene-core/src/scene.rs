@@ -12,6 +12,22 @@ use crate::{SceneError, mesh};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Scene {
     pub arena: NodeArena,
+    /// Property/lot boundaries drawn over the terrain. Empty for foreign
+    /// files and fresh scenes.
+    #[serde(default)]
+    pub boundaries: Vec<Boundary>,
+}
+
+/// One settable boundary line: a closed polygon on the ground plane
+/// (points are [x, z]; the y is terrain-dependent and resolved at render
+/// time). Persisted in glTF scene-level `extras.boundaries` so it
+/// survives file copies and round trips.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Boundary {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub points: Vec<[f64; 2]>,
 }
 
 /// Summary of a node for `get_tree`.
@@ -45,7 +61,14 @@ pub struct BomEntry {
 
 impl Scene {
     pub fn new() -> Self {
-        Scene { arena: NodeArena::new() }
+        Scene { arena: NodeArena::new(), boundaries: Vec::new() }
+    }
+
+    /// Replace all boundaries; returns the previous count.
+    pub fn set_boundaries(&mut self, boundaries: Vec<Boundary>) -> usize {
+        let prev = self.boundaries.len();
+        self.boundaries = boundaries;
+        prev
     }
 
     pub fn add_group(&mut self, name: &str, parent: Option<NodeId>) -> Result<NodeId, SceneError> {

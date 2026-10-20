@@ -962,6 +962,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scene.glb", get(scene_glb))
         .route("/api/scene", put(put_scene).post(put_scene))
         .route("/api/transform", post(post_transform))
+        .route(
+            "/api/boundaries",
+            get(get_boundaries).put(put_boundaries),
+        )
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
         .route(
@@ -1205,6 +1209,80 @@ async fn post_transform(
             axum::Json(serde_json::json!({"ok": true, "node": name, "version": version})).into_response()
         }
         Err(e) if e.not_found => not_found(e),
+        Err(e) => bad_request(e),
+    }
+}
+
+/// Boundaries for a project file: read the on-disk GLB's scene-level
+/// `extras.boundaries` (GET) or replace the whole list (PUT), written
+/// back through the same serialized path as transform edits.
+#[derive(Deserialize)]
+struct BoundariesQuery {
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct BoundariesBody {
+    boundaries: Vec<scene_core::Boundary>,
+}
+
+fn load_boundaries_from_file(path: &std::path::Path) -> anyhow::Result<Vec<scene_core::Boundary>> {
+    let bytes = std::fs::read(path)?;
+    let scene = scene_gltf::import_glb_bytes(&bytes)?;
+    Ok(scene.boundaries)
+}
+
+/// Replace the boundaries list in a project file. Same guarantees as
+/// `apply_transform_to_file`: load → modify → export → atomic rename.
+fn apply_boundaries_to_file(
+    path: &std::path::Path,
+    boundaries: Vec<scene_core::Boundary>,
+) -> anyhow::Result<()> {
+    let bytes = std::fs::read(path)?;
+    let mut scene = scene_gltf::import_glb_bytes(&bytes)?;
+    scene.set_boundaries(boundaries);
+    let out = scene_gltf::export_glb_bytes(&scene)?;
+    let tmp = path.with_extension("glb.tmp");
+    std::fs::write(&tmp, &out)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+async fn get_boundaries(
+    State(_state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<BoundariesQuery>,
+) -> Response {
+    if !q.url.starts_with("/work/") && !q.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", q.url));
+    }
+    let path = static_path(q.url.trim_start_matches('/'));
+    let result = tokio::task::block_in_place(|| load_boundaries_from_file(&path));
+    match result {
+        Ok(boundaries) => axum::Json(serde_json::json!({ "boundaries": boundaries })).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn put_boundaries(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<BoundariesQuery>,
+    axum::Json(body): axum::Json<BoundariesBody>,
+) -> Response {
+    if !q.url.starts_with("/work/") && !q.url.starts_with("/fixtures/") {
+        return bad_request(format!("not a project path: {}", q.url));
+    }
+    let path = static_path(q.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| apply_boundaries_to_file(&path, body.boundaries))
+    };
+    match result {
+        Ok(()) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            tracing::debug!(version, url = %q.url, "boundaries updated");
+            axum::Json(serde_json::json!({ "ok": true, "version": version })).into_response()
+        }
         Err(e) => bad_request(e),
     }
 }

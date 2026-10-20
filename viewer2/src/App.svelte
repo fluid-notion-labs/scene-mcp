@@ -5,7 +5,7 @@
   import InfoCard from './lib/InfoCard.svelte';
   import EntityTree from './lib/EntityTree.svelte';
   import PhotoStrip from './lib/PhotoStrip.svelte';
-  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl } from './lib/store.svelte.js';
+  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary } from './lib/store.svelte.js';
 
   // 📷 capture: a hidden file input with capture=environment. On Android
   // this opens the camera app directly; it needs no secure context (unlike
@@ -119,6 +119,35 @@
           <input type="checkbox" bind:checked={app.settings.doubleSided} />
           double-sided
         </label>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Boundaries ({app.boundaries.length})</summary>
+      <div class="section">
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.showBoundaries} />
+          show
+        </label>
+        <button class="toggle" class:on={app.boundaryDrawing} onclick={() => (app.boundaryDrawing = !app.boundaryDrawing)}>
+          ✏️ draw boundary
+        </button>
+        {#each app.boundaries as b (b.id)}
+          <div class="bnd">
+            <span class="bnd-label">{b.label || 'boundary'}</span>
+            <button
+              class="mini"
+              title="rename"
+              onclick={() => {
+                const name = prompt('boundary name', b.label || '');
+                if (name !== null) updateBoundary(b.id, { label: name || null });
+              }}>✎</button>
+            <button class="mini" title="delete" onclick={() => deleteBoundary(b.id)}>✕</button>
+          </div>
+        {/each}
+        {#if app.boundaryDrawing}
+          <p class="muted">drawing: click terrain to drop corners · Enter closes · Esc cancels</p>
+        {/if}
       </div>
     </details>
 
@@ -244,6 +273,26 @@
   }
   input[type="range"] {
     width: 100%;
+  }
+  .bnd {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 2px 0;
+  }
+  .bnd-label {
+    flex: 1;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  button.mini {
+    padding: 1px 6px;
+    font-size: 11px;
+    background: #22282e;
+    border-color: #3a4048;
+    color: #ccc;
   }
   button {
     cursor: pointer;
