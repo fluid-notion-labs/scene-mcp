@@ -806,7 +806,13 @@ entries #62–#63.
   {url, envelope | null}` sets or clears the recipe's build envelope
   from a voxels-view selection — snapped to the voxel grid server-side
   (min floors, max ceils), recipe rewritten canonically, sibling glb
-  re-rendered, SSE version bump; `null` removes the section.
+  re-rendered, SSE version bump; `null` removes the section. `GET
+  /api/projects/envelope?url=` returns the current envelope for the
+  viewer's ghost box. In viewer2, the Envelope panel picks the voxel
+  size (100/150 mm) and box height, then two clicks in the viewport
+  define the region — a live voxel-grid preview mirrors the server snap
+  rule, and the saved envelope renders as a ghost box with a top-face
+  voxel grid.
 - **Geo endpoints** (task 3): provider registry in `scene-geo`
   (`PROVIDERS`: id, serves, key_needed, attribution, url template)
   served at `GET /api/geo/providers` / `GET /api/geo/attribution`;
