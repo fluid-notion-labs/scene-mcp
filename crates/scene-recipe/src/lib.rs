@@ -12,6 +12,7 @@ pub mod drift;
 pub mod error;
 pub mod expand;
 pub mod model;
+pub mod params;
 pub mod parse;
 pub mod render;
 pub mod structures;
@@ -19,6 +20,7 @@ pub mod structures;
 pub use drift::{DriftEntry, DriftReport};
 pub use error::RecipeError;
 pub use model::Recipe;
+pub use params::{evaluate, substitute, ParamTable};
 pub use render::{RenderError, RenderReport};
 
 /// Current recipe schema version this crate reads and writes.

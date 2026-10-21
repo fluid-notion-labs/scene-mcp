@@ -21,6 +21,18 @@ pub enum RecipeError {
     #[error("recipe validation failed:\n{}", errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n"))]
     Validation { errors: Vec<String> },
 
+    /// A parameter expression references a name not in the `params` table.
+    #[error("unknown parameter '{name}' (in '{expr}')")]
+    UnknownParam { name: String, expr: String },
+
+    /// A parameter expression depends on itself (directly or transitively).
+    #[error("parameter dependency cycle: {0}")]
+    ParamCycle(String),
+
+    /// A parameter expression failed to evaluate (syntax, type, non-finite).
+    #[error("bad parameter expression '{expr}': {reason}")]
+    ParamExpression { expr: String, reason: String },
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

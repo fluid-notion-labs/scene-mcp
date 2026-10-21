@@ -744,11 +744,25 @@ entries #62–#63.
 - **Runfile format**: shebang line (`#!/usr/bin/env -S cargo run -q -p
   scene-recipe --`) makes the recipe its own build command; `//` comments
   are stripped string-aware, then the JSON body parses through serde
-  (`model.rs`, schema v1: `Recipe{version, surfaces}` → `Surface{id, kind,
-  params, attribution, structures}` → `Node{type, id, name, transform,
-  children, part, features, joins, inst, mirror, params}`). The one parser
-  in `parse.rs` is shared by the bin, scene-api project rendering and any
-  future loader.
+  (`model.rs`, schema v1: `Recipe{version, params, surfaces}` →
+  `Surface{id, kind, params, attribution, structures}` → `Node{type, id,
+  name, transform, children, part, features, joins, inst, mirror,
+  params}`). The one parser in `parse.rs` is shared by the bin, scene-api
+  project rendering and any future loader.
+- **Parameters** (`params.rs`): a top-level `params` table holds named
+  values — literals (numbers, strings, booleans) or `="…"` expressions
+  with arithmetic (`+ - * /`, parentheses, unary minus) over other
+  parameters (derived chains, e.g. `cladding_height = wall_height +
+  overhang`). Any string value starting with `=` elsewhere in the recipe
+  (node params, transforms, surface params, arrays) is a reference; the
+  parser evaluates the table (lazy dependency resolution, cycle and
+  unknown-name errors) and substitutes resolved values before typed
+  deserialization, so every consumer sees plain numbers. The table itself
+  round-trips verbatim — expressions survive `--print`, and once node
+  refs are substituted the canonical form is a fixed point. Identifiers
+  are snake_case (`[A-Za-z_][A-Za-z0-9_]*`; kebab would collide with
+  minus), and bare-identifier references pass non-numeric values through
+  (e.g. `"sheet": "=profile"`).
 - **Structure vocabulary**: node types are semantic building structures —
   `wall` (bottom/top plates + studs at `stud_spacing`, default 450 mm,
   with the docs/materials.md §2 feature set), `post`, `roof` (mono-pitch

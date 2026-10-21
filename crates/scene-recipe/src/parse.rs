@@ -4,21 +4,32 @@
 
 use crate::error::RecipeError;
 use crate::model::{Recipe, RECIPE_VERSION};
+use crate::params;
 
 /// The canonical shebang: the recipe is its own build command. `env -S`
 /// splits the arguments; cargo finds the workspace from the recipe's dir.
 pub const SHEBANG: &str = "#!/usr/bin/env -S cargo run -q -p scene-recipe --";
 
 /// Parse a recipe from raw file text (shebang and `//` comments allowed).
+/// Runs the parameter pre-pass first: the top-level `params` table is
+/// evaluated (literals or `="…"` expressions) and `="…"` references
+/// throughout the body are substituted with resolved values, so the typed
+/// model and every consumer see plain numbers/strings/booleans.
 pub fn parse_str(src: &str) -> Result<Recipe, RecipeError> {
     let json = strip(src);
-    let recipe: Recipe = serde_json::from_str(&json)?;
-    if recipe.version != RECIPE_VERSION {
-        return Err(RecipeError::UnsupportedVersion {
-            found: recipe.version,
-            supported: RECIPE_VERSION,
-        });
+    let mut body: serde_json::Value = serde_json::from_str(&json)?;
+    // Version check before the param pass (missing version defaults to
+    // current via serde, as before).
+    if let Some(found) = body.get("version").and_then(|v| v.as_u64()) {
+        if found != RECIPE_VERSION as u64 {
+            return Err(RecipeError::UnsupportedVersion {
+                found: found as u32,
+                supported: RECIPE_VERSION,
+            });
+        }
     }
+    params::resolve_body(&mut body)?;
+    let recipe: Recipe = serde_json::from_value(body)?;
     Ok(recipe)
 }
 
@@ -180,5 +191,74 @@ mod tests {
     fn schema_generates() {
         let schema = schema_json().unwrap();
         assert!(schema.contains("\"surfaces\""));
+    }
+
+    const PARAM_SAMPLE: &str = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  "version": 1,
+  "params": {
+    "wall_height": 2.5,
+    "overhang": 0.25,
+    "cladding_height": "=wall_height + overhang",
+    "sheet": "trimdek"
+  },
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "points": [[0,0],[10,0],[10,8]] } ] },
+      "structures": [
+        { "type": "post", "id": "post-corner", "height": "=cladding_height",
+          "transform": { "t": ["=wall_height / 2", 0, 2] } },
+        { "type": "colorbond", "id": "sheet-north", "length": 3.0, "sheet": "=sheet" }
+      ]
+    }
+  ]
+}
+"#;
+
+    #[test]
+    fn params_evaluate_and_substitute() {
+        let recipe = parse_str(PARAM_SAMPLE).expect("parses");
+        // Table kept verbatim (expressions intact) for round-trip.
+        assert_eq!(recipe.params["cladding_height"], "=wall_height + overhang");
+        // Node fields resolved to concrete values.
+        let post = &recipe.surfaces[0].structures[0];
+        assert_eq!(post.params.height, Some(2.75));
+        assert_eq!(post.transform.as_ref().unwrap().t, Some([1.25, 0.0, 2.0]));
+        let sheet = &recipe.surfaces[0].structures[1];
+        assert_eq!(sheet.params.sheet, Some("trimdek".to_string()));
+    }
+
+    #[test]
+    fn params_canonical_fixed_point() {
+        let recipe = parse_str(PARAM_SAMPLE).unwrap();
+        let canon = canonical(&recipe).unwrap();
+        let again = parse_str(&canon).unwrap();
+        assert_eq!(recipe, again);
+        let canon2 = canonical(&again).unwrap();
+        assert_eq!(canon, canon2);
+        // The table keeps its expressions; nodes carry resolved numbers.
+        assert!(canon.contains("=wall_height + overhang"));
+        // 2.5 + 0.25 is exactly representable in f32, so it prints clean.
+        assert!(canon.contains("\"height\": 2.75"));
+    }
+
+    #[test]
+    fn params_unknown_reference_is_a_parse_error() {
+        let src = r#"{"version":1,"params":{"h":2.4},"surfaces":[{"id":"x",
+            "kind":"boundary","structures":[{"type":"post","height":"=hight"}]}]}"#;
+        match parse_str(src) {
+            Err(RecipeError::UnknownParam { name, .. }) => assert_eq!(name, "hight"),
+            other => panic!("expected UnknownParam, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn params_without_params_field_still_parses() {
+        // The plain sample has no params table; substitution is a no-op.
+        assert!(parse_str(SAMPLE).is_ok());
+        let schema = schema_json().unwrap();
+        assert!(schema.contains("\"params\""));
     }
 }

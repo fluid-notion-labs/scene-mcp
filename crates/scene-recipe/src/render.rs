@@ -551,7 +551,7 @@ impl std::error::Error for RenderError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{FeatureSpec, JoinSpec, MaterialSpec, NodeType, Params, PartSpec};
+    use crate::model::{JoinSpec, MaterialSpec, NodeType, Params, PartSpec};
 
     fn post(id: &str, height: f32) -> Node {
         Node {

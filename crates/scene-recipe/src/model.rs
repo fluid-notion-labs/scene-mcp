@@ -32,6 +32,14 @@ pub struct Recipe {
     /// Schema version. This build reads and writes v1.
     #[serde(default = "default_version")]
     pub version: u32,
+    /// Named parameters as authored: literals (numbers, strings, booleans)
+    /// or `="…"` expressions with arithmetic over other parameters. Values
+    /// here are the source of truth — node fields reference them by name
+    /// (`"height": "=wall_height"`) and the parser substitutes resolved
+    /// values before typed deserialization, so this table round-trips
+    /// verbatim while nodes carry concrete numbers. See `params.rs`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub params: Map<String, serde_json::Value>,
     /// The site's surfaces, in authored order (render order is stable).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surfaces: Vec<Surface>,
@@ -44,7 +52,7 @@ fn default_version() -> u32 {
 impl Recipe {
     /// Convenience constructor for tests and tools.
     pub fn new(surfaces: Vec<Surface>) -> Self {
-        Recipe { version: RECIPE_VERSION, surfaces }
+        Recipe { version: RECIPE_VERSION, params: Map::new(), surfaces }
     }
 }
 

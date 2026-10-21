@@ -28,6 +28,52 @@ Common rules:
 
 ---
 
+# Parameters
+
+A top-level `params` table defines named values; any field in the recipe
+that takes a number, string, or boolean can reference one by name instead
+of hard-coding it. Names are `snake_case` (kebab-case would collide with
+the minus operator).
+
+```json
+"params": {
+  "wall_height": 2.4,
+  "overhang": 0.2,
+  "cladding_height": "=wall_height + overhang",
+  "sheet": "custom-orb"
+},
+"structures": [
+  { "type": "wall", "id": "wall-north",
+    "length": 6.0, "height": "=wall_height" },
+  { "type": "colorbond", "id": "sheeting",
+    "length": 6.0, "sheet": "=sheet" }
+]
+```
+
+Rules:
+
+- A **literal** value (number, string, boolean) is used as-is.
+- An **expression** value starts with `=`: arithmetic `+ - * /` with
+  parentheses and unary minus over other parameters, e.g.
+  `"=wall_height + overhang"`, `"=(span / 2) * pitch_factor"`.
+  Arithmetic requires numeric parameters; unknown names and dependency
+  cycles are parse errors.
+- A **reference** anywhere in the recipe (node params, `transform.t`,
+  surface params, inside arrays) is a string starting with `=`:
+  - bare name (`"=wall_height"`) → the parameter's value, any type;
+  - expression (`"=wall_height / 2"`) → computed number.
+- Derived parameters may reference other derived parameters; resolution
+  is lazy and cycles are reported with the chain (`a → b → a`).
+- The `params` table is the source of truth: `--print` keeps the
+  expressions you wrote, while node fields print as resolved numbers,
+  so canonical output round-trips unchanged.
+
+Use parameters for anything you would tune interactively (heights,
+spacings, profile choice); the viewer's param editing and the voxel
+envelope section build on this table.
+
+---
+
 # Simple parts
 
 ## wall

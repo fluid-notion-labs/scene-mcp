@@ -1,0 +1,504 @@
+//! Recipe parameters: a top-level `params` table whose values may be
+//! literals (numbers, strings, booleans) or `=`-prefixed expressions
+//! referencing other parameters with arithmetic. After evaluation, the
+//! resolved table substitutes into the recipe body: any string value that
+//! starts with `=` is replaced by the parameter value it evaluates to.
+//!
+//! The substitution happens on the raw JSON before typed deserialization,
+//! so every consumer (bin, scene-api, MCP) sees plain values — the typed
+//! model stays literal. Expressions live only in the authored file; the
+//! top-level `params` table round-trips verbatim (its entries keep their
+//! expressions in `--print` output), which keeps canonical form a fixed
+//! point: once node refs are substituted, re-parsing is a no-op.
+//!
+//! Expression grammar (recursive descent, f64 arithmetic):
+//!
+//! ```text
+//! expr   := term (('+' | '-') term)*
+//! term   := factor (('*' | '/') factor)*
+//! factor := '-' factor | '(' expr ')' | NUMBER | IDENT
+//! ```
+//!
+//! `IDENT` is `[A-Za-z_][A-Za-z0-9_]*` — use snake_case parameter names
+//! (kebab-case would clash with the minus operator). A string that is
+//! exactly one identifier passes the parameter's value through as-is
+//! (string or boolean parameters); any arithmetic requires numeric
+//! parameters. `=` as a value prefix is reserved by the format.
+
+use std::collections::HashMap;
+
+use serde_json::{Map, Number, Value};
+
+use crate::error::RecipeError;
+
+/// The raw top-level parameter table as authored (expressions intact).
+pub type ParamTable = Map<String, Value>;
+
+/// Extract and remove the top-level `params` object from the recipe body.
+/// Returns an empty table when absent.
+pub fn take_table(body: &mut Value) -> ParamTable {
+    match body {
+        Value::Object(map) => map
+            .remove("params")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default(),
+        _ => Map::new(),
+    }
+}
+
+/// Evaluate the parameter table: resolve `=` expressions (which may
+/// reference other parameters, including derived ones) into concrete
+/// values. Detects unknown references and cycles.
+pub fn evaluate(table: &ParamTable) -> Result<HashMap<String, Value>, RecipeError> {
+    let mut ev = Evaluator { table, memo: HashMap::new(), visiting: Vec::new() };
+    let mut out = HashMap::new();
+    for name in table.keys() {
+        out.insert(name.clone(), ev.resolve(name)?);
+    }
+    Ok(out)
+}
+
+/// Substitute resolved parameters into the recipe body in place: every
+/// string value starting with `=` (other than inside the top-level
+/// `params` object, which the caller removed) is replaced by the value it
+/// evaluates to. Arrays and objects are walked elementwise; the walk skips
+/// keys named `params` only at the root (surface/node-level `params`
+/// objects are substituted too).
+pub fn substitute(body: &mut Value, resolved: &HashMap<String, Value>) -> Result<(), RecipeError> {
+    walk(body, resolved, 0)
+}
+
+fn walk(value: &mut Value, resolved: &HashMap<String, Value>, depth: usize) -> Result<(), RecipeError> {
+    match value {
+        Value::String(s) if s.starts_with('=') && s.len() > 1 => {
+            *value = eval_ref(s, resolved)?;
+        }
+        Value::Array(items) => {
+            for item in items {
+                walk(item, resolved, depth)?;
+            }
+        }
+        Value::Object(map) => {
+            // The top-level `params` object is removed before substitution
+            // (take_table), so every object walked here — including
+            // surface/node-level `params` — is fair game for references.
+            for (_key, item) in map.iter_mut() {
+                walk(item, resolved, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Evaluate one `=...` reference string against the resolved table.
+fn eval_ref(expr: &str, resolved: &HashMap<String, Value>) -> Result<Value, RecipeError> {
+    let inner = &expr[1..];
+    let trimmed = inner.trim();
+    // Bare identifier: pass the parameter's value through unchanged.
+    if let Some(name) = bare_ident(trimmed) {
+        return resolved.get(name).cloned().ok_or_else(|| RecipeError::UnknownParam {
+            name: name.to_string(),
+            expr: expr.to_string(),
+        });
+    }
+    let mut parser = ExprParser {
+        chars: trimmed.chars().peekable(),
+        lookup: &mut |name: &str| {
+            resolved
+                .get(name)
+                .cloned()
+                .ok_or_else(|| RecipeError::UnknownParam {
+                    name: name.to_string(),
+                    expr: expr.to_string(),
+                })
+        },
+        expr,
+    };
+    let n = parser.expr()?;
+    parser.expect_end()?;
+    Number::from_f64(n)
+        .map(Value::Number)
+        .ok_or_else(|| RecipeError::ParamExpression {
+            expr: expr.to_string(),
+            reason: "result is not a finite number".to_string(),
+        })
+}
+
+/// If the whole string is a single identifier, return it.
+fn bare_ident(s: &str) -> Option<&str> {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return None,
+    }
+    for c in chars {
+        if !(c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+    }
+    Some(s)
+}
+
+struct Evaluator<'a> {
+    table: &'a ParamTable,
+    memo: HashMap<String, Value>,
+    visiting: Vec<String>,
+}
+
+impl<'a> Evaluator<'a> {
+    fn resolve(&mut self, name: &str) -> Result<Value, RecipeError> {
+        if let Some(v) = self.memo.get(name) {
+            return Ok(v.clone());
+        }
+        if self.visiting.iter().any(|n| n == name) {
+            let mut chain = self.visiting.clone();
+            chain.push(name.to_string());
+            let start = chain.iter().position(|n| n == name).unwrap_or(0);
+            return Err(RecipeError::ParamCycle(chain[start..].join(" → ")));
+        }
+        let raw = self
+            .table
+            .get(name)
+            .ok_or_else(|| RecipeError::UnknownParam { name: name.to_string(), expr: name.to_string() })?
+            .clone();
+        self.visiting.push(name.to_string());
+        let result = match &raw {
+            Value::String(s) if s.starts_with('=') && s.len() > 1 => self.eval_expr(s),
+            other => Ok(other.clone()),
+        };
+        self.visiting.pop();
+        let value = result?;
+        self.memo.insert(name.to_string(), value.clone());
+        Ok(value)
+    }
+
+    /// Evaluate one `="…"` expression with lazy lookup into this
+    /// evaluator: referenced parameters are resolved on demand (which is
+    /// what makes derived-parameter chains and cycle detection work).
+    fn eval_expr(&mut self, expr: &str) -> Result<Value, RecipeError> {
+        let trimmed = expr[1..].trim();
+        if let Some(name) = bare_ident(trimmed) {
+            return self.resolve(name);
+        }
+        let mut parser = ExprParser {
+            chars: trimmed.chars().peekable(),
+            lookup: &mut |name: &str| self.resolve(name),
+            expr,
+        };
+        let n = parser.expr()?;
+        parser.expect_end()?;
+        Number::from_f64(n)
+            .map(Value::Number)
+            .ok_or_else(|| RecipeError::ParamExpression {
+                expr: expr.to_string(),
+                reason: "result is not a finite number".to_string(),
+            })
+    }
+}
+
+struct ExprParser<'a, L>
+where
+    L: FnMut(&str) -> Result<Value, RecipeError>,
+{
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    lookup: L,
+    expr: &'a str,
+}
+
+impl<'a, L> ExprParser<'a, L>
+where
+    L: FnMut(&str) -> Result<Value, RecipeError>,
+{
+    fn expr(&mut self) -> Result<f64, RecipeError> {
+        let mut acc = self.term()?;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some('+') => {
+                    self.next();
+                    acc += self.term()?;
+                }
+                Some('-') => {
+                    self.next();
+                    acc -= self.term()?;
+                }
+                _ => return Ok(acc),
+            }
+        }
+    }
+
+    fn term(&mut self) -> Result<f64, RecipeError> {
+        let mut acc = self.factor()?;
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some('*') => {
+                    self.next();
+                    acc *= self.factor()?;
+                }
+                Some('/') => {
+                    self.next();
+                    acc /= self.factor()?;
+                }
+                _ => return Ok(acc),
+            }
+        }
+    }
+
+    fn factor(&mut self) -> Result<f64, RecipeError> {
+        self.skip_ws();
+        match self.peek() {
+            Some('-') => {
+                self.next();
+                Ok(-self.factor()?)
+            }
+            Some('+') => {
+                self.next();
+                self.factor()
+            }
+            Some('(') => {
+                self.next();
+                let n = self.expr()?;
+                self.skip_ws();
+                if self.peek() != Some(&')') {
+                    return Err(self.err("expected ')'"));
+                }
+                self.next();
+                Ok(n)
+            }
+            Some(c) if c.is_ascii_digit() || *c == '.' => self.number(),
+            Some(c) if c.is_ascii_alphabetic() || *c == '_' => self.ident_value(),
+            _ => Err(self.err("expected a number, parameter or '('")),
+        }
+    }
+
+    fn number(&mut self) -> Result<f64, RecipeError> {
+        let mut s = String::new();
+        let mut dot = false;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() || (*c == '.' && !dot) {
+                if *c == '.' {
+                    dot = true;
+                }
+                s.push(*c);
+                self.next();
+            } else {
+                break;
+            }
+        }
+        s.parse::<f64>()
+            .map_err(|_| self.err(&format!("bad number '{s}'")))
+    }
+
+    fn ident_value(&mut self) -> Result<f64, RecipeError> {
+        let name = self
+            .ident()
+            .ok_or_else(|| self.err("expected identifier"))?
+            .clone();
+        let value = (self.lookup)(&name)?;
+        value.as_f64().ok_or_else(|| RecipeError::ParamExpression {
+            expr: self.expr.to_string(),
+            reason: format!("'{name}' is not a number (arithmetic needs numeric parameters)"),
+        })
+    }
+
+    fn ident(&mut self) -> Option<String> {
+        let mut s = String::new();
+        while let Some(c) = self.peek() {
+            if s.is_empty() && (c.is_ascii_alphabetic() || *c == '_')
+                || !s.is_empty() && (c.is_ascii_alphanumeric() || *c == '_')
+            {
+                s.push(*c);
+                self.next();
+            } else {
+                break;
+            }
+        }
+        if s.is_empty() { None } else { Some(s) }
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(c) if c.is_whitespace()) {
+            self.next();
+        }
+    }
+
+    fn peek(&mut self) -> Option<&char> {
+        self.chars.peek()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        self.chars.next()
+    }
+
+    fn expect_end(&mut self) -> Result<(), RecipeError> {
+        self.skip_ws();
+        if self.peek().is_some() {
+            return Err(self.err("unexpected trailing characters"));
+        }
+        Ok(())
+    }
+
+    fn err(&self, reason: &str) -> RecipeError {
+        RecipeError::ParamExpression { expr: format!("={}", self.expr), reason: reason.to_string() }
+    }
+}
+
+/// Convenience for tests and tools: evaluate then substitute in one call,
+/// returning the resolved values. The raw table is re-inserted into the
+/// body afterwards (verbatim, expressions intact) so the typed `Recipe`
+/// round-trips it.
+pub fn resolve_body(body: &mut Value) -> Result<HashMap<String, Value>, RecipeError> {
+    let table = take_table(body);
+    let resolved = evaluate(&table)?;
+    substitute(body, &resolved)?;
+    if let Some(map) = body.as_object_mut() {
+        map.insert("params".to_string(), Value::Object(table));
+    }
+    Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn resolved_table(v: Value) -> HashMap<String, Value> {
+        let table = v.as_object().unwrap().clone();
+        evaluate(&table).unwrap()
+    }
+
+    #[test]
+    fn literals_pass_through() {
+        let r = resolved_table(json!({
+            "wall_height": 2.4,
+            "profile": "custom-orb",
+            "hidden": false
+        }));
+        assert_eq!(r["wall_height"].as_f64().unwrap(), 2.4);
+        assert_eq!(r["profile"].as_str().unwrap(), "custom-orb");
+        assert_eq!(r["hidden"].as_bool().unwrap(), false);
+    }
+
+    #[test]
+    fn derived_params_chain() {
+        let r = resolved_table(json!({
+            "wall_height": 2.4,
+            "overhang": 0.2,
+            "cladding_height": "=wall_height + overhang",
+            "roof_height": "=cladding_height * 2 - 0.1"
+        }));
+        assert_eq!(r["cladding_height"].as_f64().unwrap(), 2.6);
+        assert!((r["roof_height"].as_f64().unwrap() - 5.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn arithmetic_forms() {
+        let r = resolved_table(json!({
+            "a": 10.0,
+            "neg": "=-a",
+            "paren": "=-(a + 2) / 3",
+            "prec": "=2 + 3 * 4"
+        }));
+        assert_eq!(r["neg"].as_f64().unwrap(), -10.0);
+        assert_eq!(r["paren"].as_f64().unwrap(), -4.0);
+        assert_eq!(r["prec"].as_f64().unwrap(), 14.0);
+    }
+
+    #[test]
+    fn bare_ident_passthrough_string() {
+        let r = resolved_table(json!({ "profile": "trimdek", "sheet": "=profile" }));
+        assert_eq!(r["sheet"].as_str().unwrap(), "trimdek");
+    }
+
+    #[test]
+    fn unknown_param_rejected() {
+        let table = json!({ "x": "=nope" }).as_object().unwrap().clone();
+        match evaluate(&table) {
+            Err(RecipeError::UnknownParam { name, .. }) => assert_eq!(name, "nope"),
+            other => panic!("expected UnknownParam, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cycle_rejected() {
+        let table = json!({ "a": "=b + 1", "b": "=a + 1" }).as_object().unwrap().clone();
+        match evaluate(&table) {
+            Err(RecipeError::ParamCycle(chain)) => {
+                assert!(chain.contains("a") && chain.contains("b"));
+            }
+            other => panic!("expected ParamCycle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bad_syntax_rejected() {
+        let table = json!({ "x": "=1 +" }).as_object().unwrap().clone();
+        assert!(matches!(evaluate(&table), Err(RecipeError::ParamExpression { .. })));
+        let table = json!({ "x": "=1 2" }).as_object().unwrap().clone();
+        assert!(matches!(evaluate(&table), Err(RecipeError::ParamExpression { .. })));
+    }
+
+    #[test]
+    fn arithmetic_on_string_rejected() {
+        let table = json!({ "profile": "trimdek", "x": "=profile + 1" })
+            .as_object()
+            .unwrap()
+            .clone();
+        assert!(matches!(evaluate(&table), Err(RecipeError::ParamExpression { .. })));
+    }
+
+    #[test]
+    fn substitute_walks_and_replaces() {
+        let mut body = json!({
+            "surfaces": [
+                { "params": { "segments": [ { "points": [[0, 0], ["=lot_w", 0]] } ] },
+                  "structures": [
+                    { "type": "wall", "length": "=lot_w", "params": { "sheet": "=profile" },
+                      "transform": { "t": ["=lot_w / 2", 0, "=lot_d"] },
+                      "children": [ { "type": "post", "height": "=wall_height" } ] }
+                  ] }
+            ]
+        });
+        let resolved = resolved_table(json!({
+            "lot_w": 10.0, "lot_d": 8.0, "wall_height": 2.4, "profile": "trimdek"
+        }));
+        substitute(&mut body, &resolved).unwrap();
+        let wall = &body["surfaces"][0]["structures"][0];
+        assert_eq!(wall["length"].as_f64().unwrap(), 10.0);
+        assert_eq!(wall["params"]["sheet"].as_str().unwrap(), "trimdek");
+        assert_eq!(wall["transform"]["t"][0].as_f64().unwrap(), 5.0);
+        assert_eq!(wall["transform"]["t"][2].as_f64().unwrap(), 8.0);
+        assert_eq!(wall["children"][0]["height"].as_f64().unwrap(), 2.4);
+        // surface-level params substituted too
+        let seg = &body["surfaces"][0]["params"]["segments"][0];
+        assert_eq!(seg["points"][1][0].as_f64().unwrap(), 10.0);
+    }
+
+    #[test]
+    fn substitute_reports_unknown() {
+        let mut body = json!({ "structures": [ { "height": "=missing" } ] });
+        let err = substitute(&mut body, &HashMap::new()).unwrap_err();
+        assert!(matches!(err, RecipeError::UnknownParam { .. }));
+    }
+
+    #[test]
+    fn plain_strings_not_touched() {
+        // Non-`=`-prefixed strings pass through unchanged...
+        let mut body = json!({ "note": "a = b in a label", "id": "wall-north" });
+        substitute(&mut body, &HashMap::new()).unwrap();
+        assert_eq!(body["note"].as_str().unwrap(), "a = b in a label");
+        // ...while an unparsable `=` string is an error.
+        let mut bad = json!({ "note": "=1 +" });
+        assert!(substitute(&mut bad, &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn take_table_removes_top_level_params() {
+        let mut body = json!({ "params": { "a": 1 }, "surfaces": [] });
+        let table = take_table(&mut body);
+        assert_eq!(table.len(), 1);
+        assert!(body.as_object().unwrap().get("params").is_none());
+    }
+}

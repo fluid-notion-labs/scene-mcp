@@ -598,7 +598,7 @@ pub(crate) fn wall_for_tests() -> crate::model::Node {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{NodeType, Params, TransformSpec};
+    use crate::model::{NodeType, Params};
 
     fn wall() -> Node {
         wall_for_tests()
