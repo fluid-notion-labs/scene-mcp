@@ -1029,6 +1029,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scene", options(cors_ok))
 
         .nest_service("/viewer2", static_dir("viewer2/dist"))
+        // Bevy wasm viewer spike (task 0492): staged bundle, see
+        // tools/build-viewer3.sh. Gitignored (28 MB wasm).
+        .nest_service("/viewer3", static_dir("web/viewer3"))
         .nest_service("/fixtures", static_dir("fixtures"))
         .nest_service("/work", static_dir("work"))
         .layer(middleware::from_fn(cors))

@@ -19,3 +19,6 @@ spike/
 # machine-local cargo config (r600 profile env, see docs/bevy-viewer.md)
 .cargo/
 work-backup/
+
+# bevy viewer3 staged bundle (wasm too big to commit; tools/build-viewer3.sh)
+web/viewer3/

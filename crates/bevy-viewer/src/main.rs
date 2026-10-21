@@ -99,6 +99,12 @@ fn main() {
             .and_then(|w| w.location().origin().ok())
             .unwrap_or_else(|| "http://127.0.0.1:8790".to_string())
     });
+    // Web has no CLI args: ScenePath stays empty and setup() skips the
+    // initial fixture load — the model comes from initial_fetch's
+    // FetchModel("/api/scene.glb") into the memory asset source instead.
+    #[cfg(target_arch = "wasm32")]
+    let path = String::new();
+    #[cfg(not(target_arch = "wasm32"))]
     let path = args
         .iter()
         .find(|a| !a.starts_with("--"))
@@ -287,6 +293,11 @@ fn setup(
     render_device: Res<RenderDevice>,
     headless: Res<headless::Headless>,
 ) {
+    // Web: headless rendering is compiled out; keep the native signature
+    // without unused warnings.
+    #[cfg(target_arch = "wasm32")]
+    let _ = (&mut images, &render_device);
+
     // Ground reference plane (unit plane, scaled out).
     commands.spawn((
         Mesh3d(meshes.add(Mesh::from(Plane3d::default()))),
@@ -325,9 +336,12 @@ fn setup(
     }
 
     // GLB scene: `#Scene0` selects the first scene in the file. Spawned
-    // immediately; bevy materialises it once the asset loads.
-    let asset = format!("{}#Scene0", scene_path.0);
-    commands.spawn(WorldAssetRoot(asset_server.load(asset)));
+    // immediately; bevy materialises it once the asset loads. Empty on
+    // web (no CLI): the model arrives via initial_fetch → memory source.
+    if !scene_path.0.is_empty() {
+        let asset = format!("{}#Scene0", scene_path.0);
+        commands.spawn(WorldAssetRoot(asset_server.load(asset)));
+    }
 }
 
 fn orbit_camera(
