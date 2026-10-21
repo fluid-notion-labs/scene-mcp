@@ -219,7 +219,11 @@ fn main() {
         .add_message::<scene::LoadModel>()
         .add_plugins(EguiPlugin::default())
         // Dev aid for the UI port: shared bevy_egui 0.40 (pinned in Cargo.toml).
-        .add_plugins(bevy_inspector_egui::quick::WorldInspectorPlugin::new())
+        .init_resource::<InspectorOpen>()
+        .add_plugins(
+            bevy_inspector_egui::quick::WorldInspectorPlugin::new()
+                .run_if(inspector_visible),
+        )
         .add_systems(
             Startup,
             (state::load_persist, scene::setup_scene, setup, state::initial_fetch).chain(),
@@ -257,6 +261,7 @@ fn main() {
             )
                 .chain(),
         )
+        .add_systems(Update, (ui::apply_style, toggle_inspector))
         .add_systems(Update, ui::apply_light_settings);
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -273,6 +278,27 @@ fn main() {
 /// Which GLB to load, from the CLI argument.
 #[derive(Resource)]
 struct ScenePath(String);
+
+/// World inspector visibility (bevy-inspector-egui). Hidden by default;
+/// toggled with `I` — it covers the whole screen when open.
+#[derive(Resource, Default)]
+struct InspectorOpen(bool);
+
+fn inspector_visible(open: Res<InspectorOpen>) -> bool {
+    open.0
+}
+
+fn toggle_inspector(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut open: ResMut<InspectorOpen>,
+    mut app: ResMut<state::App>,
+) {
+    if keys.just_pressed(KeyCode::KeyI) {
+        open.0 = !open.0;
+        app.toasts
+            .push((if open.0 { "world inspector on (I)" } else { "world inspector off" }.to_string(), 2.0));
+    }
+}
 
 /// Marker for the orbit-controlled camera.
 #[derive(Component)]
