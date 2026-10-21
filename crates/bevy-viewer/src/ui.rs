@@ -169,7 +169,7 @@ pub fn overview_panel(
     egui::Panel::left("overview")
         .exact_size(280.0)
         .resizable(false)
-        .frame(egui::Frame::default().inner_margin(6.0))
+        .frame(egui::Frame::new().inner_margin(6.0).fill(PANEL_FILL))
         .show_inside(&mut root, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 // --- Projects (header carries the ✎ edit-mode toggle)
@@ -840,6 +840,12 @@ struct InfoCard {
 
 // --- style ------------------------------------------------------------------
 
+/// Panel/window background, matching the 3D viewport. Must be set both
+/// via `apply_style` (global egui theme) and explicitly on panel frames:
+/// egui 0.34's `Frame::default()` is transparent, so panels given a
+/// custom frame never paint `panel_fill`.
+pub const PANEL_FILL: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x1a);
+
 /// Force the dark theme and shade panels to match the 3D viewport.
 /// egui otherwise runs its light theme here, which read as washed-out
 /// gray with low-contrast text. Runs once, first frame the context
@@ -852,7 +858,7 @@ pub fn apply_style(mut contexts: EguiContexts, mut done: Local<bool>) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.global_style_mut(|style| {
         let v = &mut style.visuals;
-        v.panel_fill = egui::Color32::from_rgb(0x18, 0x18, 0x1a);
+        v.panel_fill = PANEL_FILL;
         v.window_fill = egui::Color32::from_rgb(0x20, 0x20, 0x23);
         v.extreme_bg_color = egui::Color32::from_rgb(0x10, 0x10, 0x12);
     });
