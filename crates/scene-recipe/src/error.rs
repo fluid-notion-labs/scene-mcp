@@ -33,6 +33,10 @@ pub enum RecipeError {
     #[error("bad parameter expression '{expr}': {reason}")]
     ParamExpression { expr: String, reason: String },
 
+    /// Authored parameters may not shadow built-in envelope parameter names.
+    #[error("parameter name '{name}' is reserved (envelope_* names are built in from the envelope section)")]
+    ReservedParam { name: String },
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

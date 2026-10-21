@@ -17,6 +17,23 @@ pub fn validate(recipe: &Recipe) -> Vec<String> {
         ));
     }
 
+    if let Some(envelope) = &recipe.envelope {
+        if !(envelope.voxel > 0.0 && envelope.voxel.is_finite()) {
+            errors.push(format!(
+                "envelope: voxel size must be positive (got {})",
+                envelope.voxel
+            ));
+        }
+        for (i, axis) in ["x", "y", "z"].iter().enumerate() {
+            if envelope.min[i] >= envelope.max[i] {
+                errors.push(format!(
+                    "envelope: min.{axis} ({}) must be below max.{axis} ({})",
+                    envelope.min[i], envelope.max[i]
+                ));
+            }
+        }
+    }
+
     let mut surface_ids = std::collections::HashSet::new();
     for surface in &recipe.surfaces {
         if surface.id.trim().is_empty() {

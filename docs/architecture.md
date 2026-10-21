@@ -763,6 +763,14 @@ entries #62–#63.
   are snake_case (`[A-Za-z_][A-Za-z0-9_]*`; kebab would collide with
   minus), and bare-identifier references pass non-numeric values through
   (e.g. `"sheet": "=profile"`).
+- **Envelope** (optional top-level section): a voxel-aligned build
+  envelope `{voxel, min, max}` selected in the viewer's voxels view
+  (100/150 mm voxels, world-metre corners). It injects the built-in
+  "first params" — `envelope_voxel`, `envelope_x0…z1` corners,
+  `envelope_width/depth/height` — into scope for table expressions and
+  node references; `envelope_*` names are reserved and `--check`
+  validates the box. The renderer does not clip to it yet; it's a
+  parameter source and record of intent.
 - **Structure vocabulary**: node types are semantic building structures —
   `wall` (bottom/top plates + studs at `stud_spacing`, default 450 mm,
   with the docs/materials.md §2 feature set), `post`, `roof` (mono-pitch

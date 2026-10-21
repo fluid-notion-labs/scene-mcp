@@ -74,6 +74,43 @@ envelope section build on this table.
 
 ---
 
+# Envelope
+
+The optional top-level `envelope` records the build envelope: a
+voxel-aligned region of the site selected in the viewer's voxels view
+(select a voxel region at 100/150 mm). It is the source of the recipe's
+**built-in parameters** — the first params, available to the table and
+node fields without being written down:
+
+| built-in | meaning |
+|---|---|
+| `envelope_voxel` | voxel edge the selection was made at (m) |
+| `envelope_x0/y0/z0` | region minimum corner (m, world frame) |
+| `envelope_x1/y1/z1` | region maximum corner (m) |
+| `envelope_width` | x extent (m) |
+| `envelope_depth` | z extent (m) |
+| `envelope_height` | y extent (m) |
+
+```json
+"envelope": { "voxel": 0.1, "min": [2.0, 0.0, 3.0], "max": [8.0, 3.0, 9.0] },
+"params": { "wall_len": "=envelope_width", "post_h": "=envelope_height + 0.25" }
+```
+
+Rules:
+
+- Corners are world metres, same frame the terrain sits in; the region
+  is axis-aligned (it comes from a voxel grid selection).
+- `envelope_*` names are reserved: the authored `params` table may not
+  shadow them.
+- `--print` keeps the envelope verbatim; built-ins are recomputed on
+  every load, so canonical form stays a fixed point.
+- `--check` validates the box (positive voxel, min below max per axis).
+- The renderer does not clip structures to the envelope (yet) — it is
+  a parameter source and record of intent; the viewer draws it as a
+  ghost box.
+
+---
+
 # Simple parts
 
 ## wall

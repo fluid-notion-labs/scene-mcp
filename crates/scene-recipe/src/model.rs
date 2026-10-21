@@ -43,16 +43,35 @@ pub struct Recipe {
     /// The site's surfaces, in authored order (render order is stable).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surfaces: Vec<Surface>,
+    /// The build envelope: a voxel-grid-aligned region of the site,
+    /// selected in the voxels view. Exposes the first built-in parameters
+    /// (`envelope_width`, `envelope_height`, …) to the params table and
+    /// node fields. Optional; see `params.rs` for the built-in names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<Envelope>,
 }
 
 fn default_version() -> u32 {
     RECIPE_VERSION
 }
 
+/// A voxel-aligned build envelope: the region of the site recipes build
+/// in. Corners are world metres (the terrain frame); `voxel` is the grid
+/// edge the selection was made at (100/150 mm are the intended sizes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Envelope {
+    /// Voxel edge length in metres (e.g. 0.1, 0.15).
+    pub voxel: f32,
+    /// Region minimum corner [x, y, z], world metres.
+    pub min: [f32; 3],
+    /// Region maximum corner [x, y, z], world metres (exclusive edge).
+    pub max: [f32; 3],
+}
+
 impl Recipe {
     /// Convenience constructor for tests and tools.
     pub fn new(surfaces: Vec<Surface>) -> Self {
-        Recipe { version: RECIPE_VERSION, params: Map::new(), surfaces }
+        Recipe { version: RECIPE_VERSION, params: Map::new(), envelope: None, surfaces }
     }
 }
 

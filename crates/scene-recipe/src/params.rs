@@ -34,6 +34,51 @@ use crate::error::RecipeError;
 /// The raw top-level parameter table as authored (expressions intact).
 pub type ParamTable = Map<String, Value>;
 
+/// Built-in parameter names derived from the envelope. Exposed to the
+/// params table and node fields automatically — the envelope is the
+/// source of the recipe's "first params". Reserved: the authored table
+/// may not define names with this prefix.
+pub fn envelope_builtins(envelope: &crate::model::Envelope) -> HashMap<String, Value> {
+    let mut m = HashMap::new();
+    let num = |v: f32| {
+        Number::from_f64(v as f64).map(Value::Number).unwrap_or(Value::Null)
+    };
+    m.insert("envelope_voxel".to_string(), num(envelope.voxel));
+    for (i, axis) in ["x", "y", "z"].iter().enumerate() {
+        m.insert(format!("envelope_{axis}0"), num(envelope.min[i]));
+        m.insert(format!("envelope_{axis}1"), num(envelope.max[i]));
+    }
+    m.insert(
+        "envelope_width".to_string(),
+        num(envelope.max[0] - envelope.min[0]),
+    );
+    m.insert(
+        "envelope_depth".to_string(),
+        num(envelope.max[2] - envelope.min[2]),
+    );
+    m.insert(
+        "envelope_height".to_string(),
+        num(envelope.max[1] - envelope.min[1]),
+    );
+    m
+}
+
+/// Read the top-level `envelope` object from the recipe body without
+/// removing it (the typed model round-trips it verbatim).
+fn peek_envelope(body: &Value) -> Option<crate::model::Envelope> {
+    serde_json::from_value(body.get("envelope").cloned()?).ok()
+}
+
+/// Reserve check: authored params may not shadow built-in envelope names.
+fn reject_builtins(table: &ParamTable) -> Result<(), RecipeError> {
+    for name in table.keys() {
+        if name.starts_with("envelope_") {
+            return Err(RecipeError::ReservedParam { name: name.clone() });
+        }
+    }
+    Ok(())
+}
+
 /// Extract and remove the top-level `params` object from the recipe body.
 /// Returns an empty table when absent.
 pub fn take_table(body: &mut Value) -> ParamTable {
@@ -164,7 +209,7 @@ impl<'a> Evaluator<'a> {
             .clone();
         self.visiting.push(name.to_string());
         let result = match &raw {
-            Value::String(s) if s.starts_with('=') && s.len() > 1 => self.eval_expr(s),
+            Value::String(s) if s.starts_with('=') && s.len() > 1 => self.eval_expr(s.as_str()),
             other => Ok(other.clone()),
         };
         self.visiting.pop();
@@ -351,7 +396,19 @@ where
 /// round-trips it.
 pub fn resolve_body(body: &mut Value) -> Result<HashMap<String, Value>, RecipeError> {
     let table = take_table(body);
-    let resolved = evaluate(&table)?;
+    // Built-in envelope params are in scope for table expressions and
+    // node references alike; authored entries may not shadow them.
+    let builtins = peek_envelope(body).map(|e| envelope_builtins(&e));
+    if builtins.is_some() {
+        reject_builtins(&table)?;
+    }
+    let mut full = table.clone();
+    if let Some(b) = builtins {
+        for (k, v) in b {
+            full.insert(k, v);
+        }
+    }
+    let resolved = evaluate(&full)?;
     substitute(body, &resolved)?;
     if let Some(map) = body.as_object_mut() {
         map.insert("params".to_string(), Value::Object(table));

@@ -261,4 +261,70 @@ mod tests {
         let schema = schema_json().unwrap();
         assert!(schema.contains("\"params\""));
     }
+
+    const ENVELOPE_SAMPLE: &str = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  "version": 1,
+  "envelope": { "voxel": 0.1, "min": [2.0, 0.0, 3.0], "max": [8.0, 3.0, 9.0] },
+  "params": {
+    "wall_len": "=envelope_width",
+    "post_h": "=envelope_height + 0.25"
+  },
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "points": [[0,0],[10,0],[10,8]] } ] },
+      "structures": [
+        { "type": "post", "id": "post-corner", "height": "=envelope_height",
+          "transform": { "t": ["=envelope_x0", 0, "=envelope_z0"] } }
+      ]
+    }
+  ]
+}
+"#;
+
+    #[test]
+    fn envelope_builtins_flow_to_params_and_nodes() {
+        let recipe = parse_str(ENVELOPE_SAMPLE).expect("parses");
+        // Envelope round-trips verbatim on the typed model.
+        let env = recipe.envelope.as_ref().unwrap();
+        assert_eq!(env.voxel, 0.1);
+        assert_eq!(env.min, [2.0, 0.0, 3.0]);
+        // Table params derived from built-ins resolve: width 6, height 3.
+        let post = &recipe.surfaces[0].structures[0];
+        assert_eq!(post.params.height, Some(3.0));
+        assert_eq!(post.transform.as_ref().unwrap().t, Some([2.0, 0.0, 3.0]));
+    }
+
+    #[test]
+    fn envelope_reserved_names_rejected() {
+        let src = r#"{"version":1,
+            "envelope":{"voxel":0.1,"min":[0,0,0],"max":[1,1,1]},
+            "params":{"envelope_width":5},"surfaces":[]}"#;
+        match parse_str(src) {
+            Err(RecipeError::ReservedParam { name }) => assert_eq!(name, "envelope_width"),
+            other => panic!("expected ReservedParam, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn envelope_canonical_fixed_point() {
+        let recipe = parse_str(ENVELOPE_SAMPLE).unwrap();
+        let canon = canonical(&recipe).unwrap();
+        let again = parse_str(&canon).unwrap();
+        assert_eq!(recipe, again);
+        assert_eq!(canon, canonical(&again).unwrap());
+        assert!(canon.contains("\"voxel\": 0.1"));
+        assert!(canon.contains("=envelope_width"));
+    }
+
+    #[test]
+    fn envelope_validation_rejects_inverted_box() {
+        let src = r#"{"version":1,
+            "envelope":{"voxel":0.1,"min":[1,0,0],"max":[0,1,1]},"surfaces":[]}"#;
+        let recipe = parse_str(src).unwrap();
+        let errors = crate::check::validate(&recipe);
+        assert!(errors.iter().any(|e| e.contains("min.x")), "errors: {errors:?}");
+    }
 }
