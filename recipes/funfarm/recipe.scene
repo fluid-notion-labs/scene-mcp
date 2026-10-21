@@ -1,0 +1,96 @@
+#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  // Funfarm: the whole structure vocabulary arranged around a big clad
+  // shed on a rolling landscape (Margaret River hinterland) — carport
+  // west, patio out front, pergola and lean-to behind, skillion +
+  // capped sheds in the side yards, arch walkway, fence along the
+  // front boundary.
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "label": "Lot", "points": [[0,0],[40,0],[40,30],[0,30]] } ] },
+      "structures": [
+        { "type": "group", "id": "big-shed", "transform": { "t": [20, 0, 14.5] }, "children": [
+            { "type": "wall", "id": "bs-wall-south-left", "length": 4.5, "height": 3.0, "cladding": "custom-orb", "transform": { "t": [-3.75, 0, 0.05] } },
+            { "type": "wall", "id": "bs-wall-south-right", "length": 4.5, "height": 3.0, "cladding": "custom-orb", "transform": { "t": [3.75, 0, 0.05] } },
+            { "type": "wall", "id": "bs-wall-header", "length": 3.0, "height": 0.6, "cladding": "custom-orb", "transform": { "t": [0, 2.4, 0.05] } },
+            { "type": "wall", "id": "bs-wall-north", "length": 12.0, "height": 4.34, "cladding": "custom-orb", "transform": { "t": [0, 0, 8.95], "r": [0, 1, 0, 0] } },
+            { "type": "wall", "id": "bs-wall-west", "length": 9.0, "height": 3.0, "cladding": "custom-orb", "transform": { "t": [-5.95, 0, 4.5], "r": [0, 0.7071068, 0, 0.7071068] } },
+            { "type": "wall", "id": "bs-wall-east", "length": 9.0, "height": 3.0, "cladding": "custom-orb", "transform": { "t": [5.95, 0, 4.5], "r": [0, -0.7071068, 0, 0.7071068] } },
+            { "type": "roof", "id": "bs-roof-main", "span": 9.0, "length": 12.2, "pitch": 10, "sheet": "custom-orb", "transform": { "t": [0, 3.0, 0] } },
+            { "type": "roof-beam", "id": "bs-beam-north", "span": 12.0, "transform": { "t": [0, 4.46, 8.95] } }
+        ] },
+        { "type": "group", "id": "patio", "children": [
+            { "type": "roof", "id": "patio-roof", "span": 3.5, "length": 8.0, "pitch": 10, "sheet": "custom-orb", "transform": { "t": [20, 2.38, 11] } },
+            { "type": "roof-beam", "id": "patio-beam", "span": 7.4, "transform": { "t": [20, 2.28, 11.1] } },
+            { "type": "post", "id": "patio-post-west", "height": 2.4, "transform": { "t": [16.3, 1.2, 11.1] } },
+            { "type": "post", "id": "patio-post-east", "height": 2.4, "transform": { "t": [23.7, 1.2, 11.1] } }
+        ] },
+        { "type": "group", "id": "carport", "transform": { "t": [8, 0, 16] }, "children": [
+            { "type": "post", "id": "post-hi-west", "height": 3.0, "transform": { "t": [0.3, 1.5, 0] } },
+            { "type": "post", "id": "post-hi-east", "height": 3.0, "transform": { "t": [5.7, 1.5, 0] } },
+            { "type": "post", "id": "post-lo-west", "height": 2.4, "transform": { "t": [0.3, 1.2, 3.4] } },
+            { "type": "post", "id": "post-lo-east", "height": 2.4, "transform": { "t": [5.7, 1.2, 3.4] } },
+            { "type": "roof-beam", "id": "cp-beam-high", "span": 5.4, "transform": { "t": [3, 2.88, 0] } },
+            { "type": "roof-beam", "id": "cp-beam-low", "span": 5.4, "transform": { "t": [3, 2.28, 3.4] } },
+            { "type": "roof", "id": "carport-roof", "span": 3.5, "length": 6.4, "pitch": 10, "sheet": "custom-orb", "transform": { "t": [3, 2.4, 3.4], "r": [0, 1, 0, 0] } }
+        ] },
+        { "type": "group", "id": "pergola", "transform": { "t": [31, 0, 18] }, "children": [
+            { "type": "post", "id": "post-nw", "height": 2.4, "transform": { "t": [0.3, 1.2, 0.3] } },
+            { "type": "post", "id": "post-ne", "height": 2.4, "transform": { "t": [5.7, 1.2, 0.3] } },
+            { "type": "post", "id": "post-sw", "height": 2.4, "transform": { "t": [0.3, 1.2, 3.2] } },
+            { "type": "post", "id": "post-se", "height": 2.4, "transform": { "t": [5.7, 1.2, 3.2] } },
+            { "type": "roof-beam", "id": "pg-beam-north", "span": 5.5, "transform": { "t": [3, 2.52, 0.3] } },
+            { "type": "roof-beam", "id": "pg-beam-south", "span": 5.5, "transform": { "t": [3, 2.52, 3.2] } },
+            { "type": "roof-beam", "id": "batten-1", "span": 2.9, "section": [0.045, 0.09], "transform": { "t": [1.2, 2.685, 1.75], "r": [0, 0.7071068, 0, 0.7071068] } },
+            { "type": "roof-beam", "id": "batten-2", "span": 2.9, "section": [0.045, 0.09], "transform": { "t": [2.4, 2.685, 1.75], "r": [0, 0.7071068, 0, 0.7071068] } },
+            { "type": "roof-beam", "id": "batten-3", "span": 2.9, "section": [0.045, 0.09], "transform": { "t": [3.6, 2.685, 1.75], "r": [0, 0.7071068, 0, 0.7071068] } },
+            { "type": "roof-beam", "id": "batten-4", "span": 2.9, "section": [0.045, 0.09], "transform": { "t": [4.8, 2.685, 1.75], "r": [0, 0.7071068, 0, 0.7071068] } }
+        ] },
+        { "type": "group", "id": "lean-to", "transform": { "t": [20, 0, 26] }, "children": [
+            { "type": "wall", "id": "lt-host-wall", "length": 4.0, "height": 3.0, "cladding": "custom-orb", "transform": { "t": [0, 0, 0] } },
+            { "type": "roof", "id": "lt-roof", "span": 3.0, "length": 4.2, "pitch": 15, "sheet": "custom-orb", "transform": { "t": [0, 2.2, 3], "r": [0, 1, 0, 0] } },
+            { "type": "roof-beam", "id": "lt-beam", "span": 3.4, "transform": { "t": [0, 2.08, 3] } },
+            { "type": "post", "id": "post-west", "height": 2.2, "transform": { "t": [-1.7, 1.1, 3] } },
+            { "type": "post", "id": "post-east", "height": 2.2, "transform": { "t": [1.7, 1.1, 3] } }
+        ] },
+        { "type": "group", "id": "skillion-shed", "transform": { "t": [7, 0, 4] }, "children": [
+            { "type": "wall", "id": "ss-wall-south", "length": 6.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [0, 0, 0.05] } },
+            { "type": "wall", "id": "ss-wall-north", "length": 6.0, "height": 2.95, "cladding": "custom-orb", "transform": { "t": [0, 0, 2.95], "r": [0, 1, 0, 0] } },
+            { "type": "wall", "id": "ss-wall-west", "length": 3.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [-2.95, 0, 1.5], "r": [0, 0.7071068, 0, 0.7071068] } },
+            { "type": "wall", "id": "ss-wall-east", "length": 3.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [2.95, 0, 1.5], "r": [0, -0.7071068, 0, 0.7071068] } },
+            { "type": "roof", "id": "ss-roof-main", "span": 3.1, "length": 6.1, "pitch": 15, "sheet": "custom-orb", "transform": { "t": [0, 2.4, 0] } },
+            { "type": "roof-beam", "id": "ss-beam-high", "span": 6.1, "transform": { "t": [0, 3.07, 2.95] } }
+        ] },
+        { "type": "group", "id": "capped-shed", "transform": { "t": [33, 0, 4] }, "children": [
+            { "type": "wall", "id": "cs-wall-south", "length": 6.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [0, 0, 0.05] } },
+            { "type": "wall", "id": "cs-wall-north", "length": 6.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [0, 0, 2.95], "r": [0, 1, 0, 0] } },
+            { "type": "wall", "id": "cs-wall-west", "length": 3.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [-2.95, 0, 1.5], "r": [0, 0.7071068, 0, 0.7071068] } },
+            { "type": "wall", "id": "cs-wall-east", "length": 3.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [2.95, 0, 1.5], "r": [0, -0.7071068, 0, 0.7071068] } },
+            { "type": "roof", "id": "cs-roof-south", "span": 1.6, "length": 6.1, "pitch": 15, "sheet": "custom-orb", "transform": { "t": [0, 2.4, 0] } },
+            { "type": "roof", "id": "cs-roof-north", "span": 1.6, "length": 6.1, "pitch": 15, "sheet": "custom-orb", "transform": { "t": [0, 2.4, 3.2], "r": [0, 1, 0, 0] } }
+        ] },
+        { "type": "group", "id": "arch-walkway", "children": [
+            { "type": "roof-arch", "id": "arch-1", "span": 6.0, "rise": 1.5, "transform": { "t": [7, 0, 24] } },
+            { "type": "roof-arch", "id": "arch-2", "span": 6.0, "rise": 1.5, "transform": { "t": [7, 0, 27] } }
+        ] },
+        { "type": "colorbond", "id": "front-fence", "length": 1.8, "width": 30.0,
+          "transform": { "t": [20, 0, 0.5], "r": [-0.7071068, 0, 0, 0.7071068] } }
+      ]
+    },
+    {
+      "id": "terrain",
+      "kind": "terrain",
+      "params": {
+        "lat": -33.88,
+        "lon": 115.12,
+        "mode": "area",
+        "span_m": 600.0,
+        "zoom": 17
+      },
+      "attribution": "Terrain: Mapzen/AWS Terrain Tiles | Imagery: Esri World Imagery"
+    }
+  ]
+}
