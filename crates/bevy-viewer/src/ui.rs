@@ -39,6 +39,10 @@ pub fn top_bar(
     mut loads: MessageWriter<LoadModel>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
+    // Web: the open/sfm buttons are hidden (rfd is native-only), so app,
+    // api and loads go unused there.
+    #[cfg(target_arch = "wasm32")]
+    let _ = (&mut app, &api, &mut loads);
     let mut root = root_ui(ctx, "root-top");
     egui::Panel::top("top_bar").show_inside(&mut root, |ui| {
         ui.horizontal(|ui| {
@@ -174,7 +178,8 @@ pub fn overview_panel(
                     arrow(ui, &mut open);
                     let edit = persist.data.edit_mode;
                     if ui
-                        .add(egui::Button::selectable(edit, "✎"))
+                        // ✎ has no glyph in egui's default fonts; ✏ does.
+                        .add(egui::Button::selectable(edit, "✏"))
                         .clicked()
                     {
                         persist.data.edit_mode = !edit;
@@ -296,9 +301,28 @@ pub fn overview_panel(
 }
 
 /// The ▾/▸ accordion toggle.
+/// Accordion toggle. Painted triangle (same shape egui's collapsing
+/// headers draw) rather than a glyph: the default egui fonts have no
+/// ▸/▾ — those render as tofu squares.
 fn arrow(ui: &mut egui::Ui, open: &mut bool) {
-    let label = if *open { "▾" } else { "▸" };
-    if ui.small_button(label).clicked() {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+    let visuals = ui.style().interact(&resp);
+    let rect =
+        egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0) * 0.75);
+    let mut points = vec![rect.left_top(), rect.right_top(), rect.center_bottom()];
+    use std::f32::consts::TAU;
+    let openness = if *open { 1.0 } else { 0.0 };
+    let rotation =
+        egui::emath::Rot2::from_angle(egui::remap(openness, 0.0..=1.0, -TAU / 4.0..=0.0));
+    for p in &mut points {
+        *p = rect.center() + rotation * (*p - rect.center());
+    }
+    ui.painter().add(egui::Shape::convex_polygon(
+        points,
+        visuals.fg_stroke.color,
+        egui::Stroke::NONE,
+    ));
+    if resp.clicked() {
         *open = !*open;
     }
 }
@@ -366,7 +390,7 @@ fn project_tree(
                     let _ = api.tx.send(ApiRequest::FetchModel { url: url.clone() });
                     app.status = format!("loading {}…", node.name);
                 }
-                if !disabled && edit_mode && ui.small_button("✕").clicked() {
+                if !disabled && edit_mode && ui.small_button("✖").clicked() {
                     let _ = api.tx.send(ApiRequest::Tombstone { url: url.clone() });
                     app.toasts.push((format!("tombstoned {}", node.name), 2.6));
                 }
@@ -543,7 +567,7 @@ fn photos_ui(ui: &mut egui::Ui, app: &App, api: &Api, debug: bool) {
                 text.push_str(" 📷");
             }
             ui.label(egui::RichText::new(text).color(TEXT));
-            if ui.small_button("✕").clicked() {
+            if ui.small_button("✖").clicked() {
                 let _ = api.tx.send(ApiRequest::DeletePhoto(p.id));
             }
         });
@@ -558,7 +582,7 @@ fn videos_ui(ui: &mut egui::Ui, app: &App, api: &Api) {
     for v in &app.videos {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(&v.name).color(TEXT));
-            if ui.small_button("✕").clicked() {
+            if ui.small_button("✖").clicked() {
                 let _ = api.tx.send(ApiRequest::DeleteVideo(v.id));
             }
         });
@@ -577,9 +601,9 @@ pub fn status_line(mut contexts: EguiContexts, app: Res<App>) {
         .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
             let dot = match app.server_up {
-                Some(true) => egui::RichText::new("●").color(OK),
-                Some(false) => egui::RichText::new("●").color(DANGER),
-                None => egui::RichText::new("●").color(MUTED),
+                Some(true) => egui::RichText::new("■").color(OK),
+                Some(false) => egui::RichText::new("■").color(DANGER),
+                None => egui::RichText::new("■").color(MUTED),
             };
             ui.horizontal(|ui| {
                 ui.label(dot);
