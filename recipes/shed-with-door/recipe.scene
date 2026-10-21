@@ -15,7 +15,7 @@
             { "type": "wall", "id": "wall-front-left", "length": 2.55, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [1.275, 0, 0.05] } },
             { "type": "wall", "id": "wall-front-right", "length": 2.55, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [4.725, 0, 0.05] } },
             { "type": "wall", "id": "wall-header", "length": 1.0, "height": 0.35, "cladding": "custom-orb", "transform": { "t": [3, 2.1, 0.05] } },
-            { "type": "wall", "id": "wall-back", "length": 6.0, "height": 2.95, "cladding": "custom-orb", "transform": { "t": [3, 0, 2.95] } },
+            { "type": "wall", "id": "wall-back", "length": 6.0, "height": 2.95, "cladding": "custom-orb", "transform": { "t": [3, 0, 2.95], "r": [0, 1, 0, 0] } },
             { "type": "wall", "id": "wall-west", "length": 3.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [0.05, 0, 1.5], "r": [0, 0.7071068, 0, 0.7071068] } },
             { "type": "wall", "id": "wall-east", "length": 3.0, "height": 2.4, "cladding": "custom-orb", "transform": { "t": [5.95, 0, 1.5], "r": [0, -0.7071068, 0, 0.7071068] } },
             { "type": "roof", "id": "roof-main", "span": 3.1, "length": 6.1, "pitch": 15, "sheet": "custom-orb", "transform": { "t": [3, 2.4, 0] } },

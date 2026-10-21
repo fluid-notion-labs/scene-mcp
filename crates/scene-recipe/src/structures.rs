@@ -475,15 +475,20 @@ fn expand_roof_arch(mut node: Node, id: &str) -> Result<Node, String> {
     let z_out = |x: f32| rise * (1.0 - (2.0 * x / span).powi(2));
     let mut outline: Vec<[f32; 3]> = Vec::with_capacity(2 * N + 3);
     for i in 0..=N {
-        // inner (bottom) curve, left → right
+        // inner (bottom) curve, left → right. Profile vertices are
+        // [x, z, bulge] (plan-view XZ, bulge = tan(θ/4), 0 = straight).
         let x = -half + span * i as f32 / N as f32;
-        outline.push([x, 0.0, z_out(x) - d]);
+        outline.push([x, z_out(x) - d, 0.0]);
     }
-    outline.push([half, 0.0, 0.0]); // vertical end cut
+    // Vertical end cuts are implied: the inner curve ends at [half, -d]
+    // and the outer curve starts at [half, 0] — the segment between them
+    // is the cut. (An explicit corner point would duplicate the outer
+    // curve's first vertex at the springs, where z_out = 0, and csgrs
+    // rejects zero-length segments.)
     for i in (0..=N).rev() {
         // outer (top) curve, right → left
         let x = -half + span * i as f32 / N as f32;
-        outline.push([x, 0.0, z_out(x)]);
+        outline.push([x, z_out(x), 0.0]);
     }
     let name = format!("{}x{}", (d * 1000.0).round() as u32, (w * 1000.0).round() as u32);
     node.part = Some(merge_part(
@@ -829,8 +834,9 @@ mod tests {
         assert_eq!(a.node_type, NodeType::Extrude);
         let profile = a.params.profile.as_ref().unwrap();
         assert_eq!(profile.height, 0.045); // default section width
-        // Profile stays in XZ with rise on z; the node transform stands it up.
-        let zs: Vec<f32> = profile.outline.iter().map(|p| p[2]).collect();
+        // Profile stays in XZ with rise on z (vertices are [x, z, bulge]);
+        // the node transform stands it up.
+        let zs: Vec<f32> = profile.outline.iter().map(|p| p[1]).collect();
         let max_z = zs.iter().cloned().fold(f32::MIN, f32::max);
         assert!((max_z - 1.5).abs() < 1e-4, "peak at rise, got {max_z}");
         // Rotation is the -90° X stand-up.
