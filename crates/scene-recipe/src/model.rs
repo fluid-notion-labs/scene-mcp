@@ -312,6 +312,11 @@ pub struct Params {
     /// Colorbond profile id: "custom-orb" | "trimdek" | "klip-lok".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet: Option<String>,
+    /// Wall exterior cladding: colorbond profile id. When set, the wall
+    /// expansion adds a vertical-sheet colorbond run against the outer
+    /// face (local −Z, the `attach.ext` side).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cladding: Option<String>,
     /// Colorbond cover width metres (default 0.762 custom-orb).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover: Option<f32>,

@@ -159,9 +159,7 @@ Rules:
 
 ## wall
 
-A timber stud wall frame: bottom and top plates plus studs. **The frame
-is its own thing — cladding is separate and lays on it** via the wall's
-outer-wall feature (planned, see corrections).
+A timber stud wall frame: bottom and top plates plus studs.
 
 | param | default | notes |
 |---|---|---|
@@ -169,6 +167,7 @@ outer-wall feature (planned, see corrections).
 | `height` | required | meters, total including plates |
 | `thickness` | `0.09` | frame depth along local Z |
 | `stud_spacing` | `0.45` | stud centers, meters |
+| `cladding` | — | colorbond profile (`"custom-orb"` etc.): adds a vertical-sheet run against the outer face (local −Z) |
 
 Generates: bottom plate + top plate (90×45 flat), studs (90×45, rotated
 so the 90 mm face takes lining) at `spacing` centers, end studs flush.
@@ -197,6 +196,7 @@ A single-slope roof plane — no ridge, so no ridge cap.
 | `length` | required | meters, along local X (the ridge run) |
 | `pitch` | `22.5` | degrees |
 | `thickness` | `0.02` | sheeting plane thickness |
+| `sheet` | — | colorbond profile: renders the roof as a corrugated deck (sheets lap across the run, corrugations down the slope) instead of a plain slab |
 
 Placement: **the group origin sits at the low eave** (wall-plate height);
 the slope rises toward +Z over `span`. Features: `attach.sheeting` (top

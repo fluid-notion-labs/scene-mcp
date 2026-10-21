@@ -1,0 +1,24 @@
+#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  // Pergola: posts, two beams, battens across — frame only, no sheeting.
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "label": "Lot", "points": [[0,0],[6,0],[6,4],[0,4]] } ] },
+      "structures": [
+        { "type": "post", "id": "post-nw", "height": 2.4, "transform": { "t": [0.3, 1.2, 0.3] } },
+        { "type": "post", "id": "post-ne", "height": 2.4, "transform": { "t": [5.7, 1.2, 0.3] } },
+        { "type": "post", "id": "post-sw", "height": 2.4, "transform": { "t": [0.3, 1.2, 3.2] } },
+        { "type": "post", "id": "post-se", "height": 2.4, "transform": { "t": [5.7, 1.2, 3.2] } },
+        { "type": "roof-beam", "id": "beam-north", "span": 5.5, "transform": { "t": [3, 2.52, 0.3] } },
+        { "type": "roof-beam", "id": "beam-south", "span": 5.5, "transform": { "t": [3, 2.52, 3.2] } },
+        { "type": "roof-beam", "id": "batten-1", "span": 2.9, "section": [0.045, 0.09], "transform": { "t": [1.2, 2.685, 1.75], "r": [0, 0.7071068, 0, 0.7071068] } },
+        { "type": "roof-beam", "id": "batten-2", "span": 2.9, "section": [0.045, 0.09], "transform": { "t": [2.4, 2.685, 1.75], "r": [0, 0.7071068, 0, 0.7071068] } },
+        { "type": "roof-beam", "id": "batten-3", "span": 2.9, "section": [0.045, 0.09], "transform": { "t": [3.6, 2.685, 1.75], "r": [0, 0.7071068, 0, 0.7071068] } },
+        { "type": "roof-beam", "id": "batten-4", "span": 2.9, "section": [0.045, 0.09], "transform": { "t": [4.8, 2.685, 1.75], "r": [0, 0.7071068, 0, 0.7071068] } }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  // Farm shed: 12 m span skillion colorbond roof over two rows of three
+  // posts, roof beams on both post rows, open sides. Scale test.
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "label": "Lot", "points": [[0,0],[13,0],[13,8],[0,8]] } ] },
+      "structures": [
+        { "type": "post", "id": "post-hi-1", "height": 3.5, "transform": { "t": [0.3, 1.75, 0] } },
+        { "type": "post", "id": "post-hi-2", "height": 3.5, "transform": { "t": [6, 1.75, 0] } },
+        { "type": "post", "id": "post-hi-3", "height": 3.5, "transform": { "t": [11.7, 1.75, 0] } },
+        { "type": "post", "id": "post-lo-1", "height": 2.45, "transform": { "t": [0.3, 1.225, 6] } },
+        { "type": "post", "id": "post-lo-2", "height": 2.45, "transform": { "t": [6, 1.225, 6] } },
+        { "type": "post", "id": "post-lo-3", "height": 2.45, "transform": { "t": [11.7, 1.225, 6] } },
+        { "type": "roof-beam", "id": "beam-high", "span": 11.4, "transform": { "t": [6, 3.38, 0] } },
+        { "type": "roof-beam", "id": "beam-low", "span": 11.4, "transform": { "t": [6, 2.33, 6] } },
+        { "type": "roof", "id": "farm-roof", "span": 6.6, "length": 12.4, "pitch": 10, "sheet": "custom-orb", "transform": { "t": [6, 2.4, 6.4], "r": [0, 1, 0, 0] } }
+      ]
+    }
+  ]
+}

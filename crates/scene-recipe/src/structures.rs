@@ -19,11 +19,17 @@ pub fn expand_structures(nodes: &[Node]) -> Result<Vec<Node>, String> {
     for node in nodes {
         let mut node = node.clone();
         node.children = expand_structures(&node.children)?;
-        out.push(if node.node_type.is_structure() {
+        let mut expanded = if node.node_type.is_structure() {
             expand_one(node)?
         } else {
             node
-        });
+        };
+        // Expansions may append semantic children of their own (wall
+        // cladding, roof sheeting) — expand those too, until none left.
+        while expanded.children.iter().any(|c| c.node_type.is_structure()) {
+            expanded.children = expand_structures(&expanded.children)?;
+        }
+        out.push(expanded);
     }
     Ok(out)
 }
@@ -41,6 +47,12 @@ fn quat_axis_angle(axis: [f32; 3], angle: f32) -> [f32; 4] {
 /// stud authored with its 90 mm face normal to local Z stands across a
 /// wall's thickness (thickness along world Z).
 const ROT_Y_90: [f32; 4] = [0.0, std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2];
+
+/// Rotation of +90° about X — stands a sheet up: the corrugated length
+/// axis (local Z) becomes vertical (±Y) and the thickness axis (local Y)
+/// becomes the wall-normal (±Z), so a cladding run covers a wall's
+/// height with corrugations running up the sheet.
+const ROT_X_90: [f32; 4] = [std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2];
 
 /// Rotation of −90° about X — maps profile-space +Z (arch rise) onto +Y
 /// and the extrusion axis +Y onto −Z, standing the arch up.
@@ -264,6 +276,28 @@ fn expand_wall(mut node: Node, id: &str) -> Result<Node, String> {
     ];
     children.append(&mut studs);
 
+    // Exterior cladding: one vertical-sheet colorbond run against the
+    // outer face (local −Z). Sheets stand via ROT_X_90 (corrugations up
+    // the wall); the run is expanded as a normal colorbond node by the
+    // post-expansion pass in `expand_structures`.
+    if let Some(profile) = node.params.cladding.take() {
+        let depth = profile_depth(&profile)
+            .ok_or_else(|| format!("wall {id}: unknown cladding profile {profile:?} (custom-orb | trimdek | klip-lok)"))?;
+        let mut clad = base_node(NodeType::Colorbond, format!("{id}.cladding"), Params {
+            // Sheet length runs vertical (wall height); width is the
+            // covered run, split into `cover`-wide sheets by colorbond.
+            length: Some(height),
+            width: Some(length),
+            sheet: Some(profile),
+            ..Default::default()
+        });
+        clad.transform = transform(
+            Some([0.0, height / 2.0, -(thickness + depth) / 2.0]),
+            Some(ROT_X_90),
+        );
+        children.push(clad);
+    }
+
     // Container keeps the authored id; authored part/features ride the
     // container (e.g. a whole-wall system part), children append.
     node.node_type = NodeType::Group;
@@ -327,6 +361,29 @@ fn expand_roof(mut node: Node, id: &str) -> Result<Node, String> {
     }
     // Single-slope plane: run along X, the slope rises toward +Z.
     let slope = span / pitch.cos();
+    // Sheeted roof: the deck is a colorbond run (sheets lap across the
+    // run, corrugations down the slope) tilted with the pitch — it
+    // replaces the plain slab as the visible surface.
+    if let Some(profile) = node.params.sheet.clone() {
+        if profile_depth(&profile).is_none() {
+            return Err(format!("roof {id}: unknown sheet profile {profile:?} (custom-orb | trimdek | klip-lok)"));
+        }
+        let mut deck = base_node(NodeType::Colorbond, format!("{id}.deck"), Params {
+            // Sheet length runs down the slope; width covers the run.
+            length: Some(slope),
+            width: Some(length),
+            sheet: Some(profile),
+            ..Default::default()
+        });
+        deck.transform = transform(
+            Some([0.0, slope * pitch.sin() / 2.0, slope * pitch.cos() / 2.0]),
+            Some(quat_axis_angle([1.0, 0.0, 0.0], -pitch)),
+        );
+        node.node_type = NodeType::Group;
+        node.params = Params::default();
+        node.children.push(deck);
+        return Ok(node);
+    }
     let mut slab = base_node(NodeType::Box, format!("{id}.slab"), Params {
         size: Some([length, thickness, slope]),
         ..Default::default()

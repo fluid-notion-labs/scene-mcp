@@ -1,0 +1,17 @@
+#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  // Fence run: multi-sheet colorbond, rotated upright (sheets' length
+  // becomes the fence height).
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "label": "Lot", "points": [[0,0],[7,0],[7,4],[0,4]] } ] },
+      "structures": [
+        { "type": "colorbond", "id": "fence", "length": 1.8, "width": 6.0,
+          "transform": { "t": [3, 0, 2], "r": [-0.7071068, 0, 0, 0.7071068] } }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  // Surfaces only: a small AOI terrain patch plus boundary segments.
+  // Exercises the surface layer with no structures. Rendering fetches
+  // tiles from the provider (needs network).
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "terrain",
+      "kind": "terrain",
+      "params": { "mode": "area", "lat": -33.738, "lon": 115.145, "span_m": 400, "zoom": 17 },
+      "attribution": "Terrain: Mapzen/AWS Terrain Tiles | Imagery: Esri World Imagery",
+      "structures": []
+    },
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "label": "Lot", "points": [[0,0],[30,0],[30,20],[0,20]] } ] },
+      "structures": []
+    }
+  ]
+}

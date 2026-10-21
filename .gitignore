@@ -20,3 +20,4 @@ spike/
 .cargo/
 work-backup/
 __pycache__/
+recipes/*/recipe.glb
