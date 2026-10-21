@@ -1192,6 +1192,128 @@ fn import_aoi_into_recipe(
     })
 }
 
+/// `POST /api/projects/envelope` — set (or clear) a recipe-backed
+/// project's build envelope from a voxels-view selection. The selection
+/// is snapped to the voxel grid server-side (min floors, max ceils), so
+/// the built-in `envelope_*` parameters are grid-aligned no matter which
+/// client sent it. The recipe is edited in place and the sibling `.glb`
+/// re-rendered through the same library — the recipe is the state.
+#[derive(Deserialize)]
+struct ProjectEnvelopeReq {
+    /// Recipe url path, e.g. "/work/shed/recipe.scene".
+    url: String,
+    /// The envelope to set; null clears it.
+    envelope: Option<EnvelopeReq>,
+}
+
+#[derive(Deserialize)]
+struct EnvelopeReq {
+    /// Voxel edge length in metres (100/150 mm are the intended sizes).
+    voxel: f64,
+    /// Selection minimum corner, world metres.
+    min: [f64; 3],
+    /// Selection maximum corner, world metres.
+    max: [f64; 3],
+}
+
+async fn post_project_envelope(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<ProjectEnvelopeReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") || !req.url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {}", req.url));
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| set_recipe_envelope(&path, req.envelope.as_ref()))
+    };
+    match result {
+        Ok(outcome) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "envelope": outcome.envelope,
+                "out": outcome.out.display().to_string(),
+                "nodes": outcome.nodes,
+                "bytes": outcome.bytes,
+                "warnings": outcome.warnings,
+                "version": version,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Debug)]
+struct EnvelopeOutcome {
+    envelope: Option<scene_recipe::model::Envelope>,
+    out: std::path::PathBuf,
+    nodes: usize,
+    bytes: usize,
+    warnings: Vec<String>,
+}
+
+/// Apply an envelope change to the recipe on disk, then re-render the
+/// sibling glb (single code path with the plain project render).
+fn set_recipe_envelope(
+    recipe_path: &std::path::Path,
+    envelope: Option<&EnvelopeReq>,
+) -> anyhow::Result<EnvelopeOutcome> {
+    let src = std::fs::read_to_string(recipe_path).unwrap_or_default();
+    let mut recipe = if src.trim().is_empty() {
+        scene_recipe::model::Recipe::new(vec![])
+    } else {
+        scene_recipe::parse::parse_str(&src)?
+    };
+    let snapped = envelope.map(|e| {
+        let v = e.voxel.max(1e-3);
+        let snap_min = |x: f64| (x / v).floor() * v;
+        let snap_max = |x: f64| (x / v).ceil() * v;
+        scene_recipe::model::Envelope {
+            voxel: v as f32,
+            min: [
+                snap_min(e.min[0]) as f32,
+                snap_min(e.min[1]) as f32,
+                snap_min(e.min[2]) as f32,
+            ],
+            max: [
+                snap_max(e.max[0]) as f32,
+                snap_max(e.max[1]) as f32,
+                snap_max(e.max[2]) as f32,
+            ],
+        }
+    });
+    recipe.envelope = snapped.clone();
+
+    let errors = scene_recipe::check::validate(&recipe);
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "recipe validation failed:\n{}",
+            errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    let text = format!(
+        "#!/usr/bin/env -S cargo run -q -p scene-recipe --\n{}",
+        serde_json::to_string_pretty(&recipe)?
+    );
+    let tmp_recipe = recipe_path.with_extension("scene.tmp");
+    std::fs::write(&tmp_recipe, &text)?;
+    std::fs::rename(&tmp_recipe, recipe_path)?;
+
+    // Re-render through the same library and rewrite the sibling glb.
+    let report = render_recipe_to_file(recipe_path)?;
+    Ok(EnvelopeOutcome {
+        envelope: snapped,
+        out: report.out,
+        nodes: report.nodes,
+        bytes: report.bytes,
+        warnings: report.warnings,
+    })
+}
+
 /// `GET /api/geo/providers` — the tile provider registry.
 async fn get_geo_providers() -> Response {
     cors_json(serde_json::json!({ "providers": scene_geo::providers() }))
@@ -1426,6 +1548,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/geo/terrain",
             post(post_project_geo_terrain),
+        )
+        .route(
+            "/api/projects/envelope",
+            post(post_project_envelope),
         )
         .route("/api/geo/providers", get(get_geo_providers))
         .route("/api/geo/attribution", get(get_geo_attribution))
@@ -3456,5 +3582,74 @@ mod transform_tests {
         };
         let err = apply_transform_to_file(file.path(), 1, &t).expect_err("should fail");
         assert!(!err.not_found, "guard failure is a bad request, not 404");
+    }
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+
+    fn temp_recipe() -> tempfile::NamedTempFile {
+        let src = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "points": [[0,0],[10,0],[10,8],[0,8]] } ] }
+    }
+  ]
+}
+"#;
+        let file = tempfile::NamedTempFile::with_suffix(".scene").expect("temp file");
+        std::fs::write(file.path(), src).expect("write");
+        file
+    }
+
+    #[test]
+    fn envelope_snaps_to_voxel_grid_and_writes() {
+        let file = temp_recipe();
+        let req = EnvelopeReq {
+            voxel: 0.1,
+            min: [2.03, 0.0, 3.07],
+            max: [7.96, 2.5, 8.91],
+        };
+        let outcome = set_recipe_envelope(file.path(), Some(&req)).expect("set");
+        let env = outcome.envelope.expect("envelope set");
+        // Min floors, max ceils to the 0.1 grid.
+        assert_eq!(env.min, [2.0, 0.0, 3.0]);
+        assert_eq!(env.max, [8.0, 2.5, 9.0]);
+        // Sibling glb re-rendered.
+        assert!(file.path().with_extension("glb").exists());
+        // On disk, the built-ins are derivable: recipe parses with envelope.
+        let text = std::fs::read_to_string(file.path()).expect("read");
+        let recipe = scene_recipe::parse::parse_str(&text).expect("reparse");
+        assert_eq!(recipe.envelope.as_ref().unwrap().voxel, 0.1);
+    }
+
+    #[test]
+    fn envelope_clear_removes_the_section() {
+        let file = temp_recipe();
+        let req = EnvelopeReq { voxel: 0.15, min: [0.0; 3], max: [1.5, 1.5, 1.5] };
+        set_recipe_envelope(file.path(), Some(&req)).expect("set");
+        let outcome = set_recipe_envelope(file.path(), None).expect("clear");
+        assert!(outcome.envelope.is_none());
+        let text = std::fs::read_to_string(file.path()).expect("read");
+        let recipe = scene_recipe::parse::parse_str(&text).expect("reparse");
+        assert!(recipe.envelope.is_none());
+        assert!(!text.contains("\"envelope\""));
+    }
+
+    #[test]
+    fn envelope_inverted_box_is_rejected_without_writes() {
+        let file = temp_recipe();
+        let before = std::fs::read_to_string(file.path()).unwrap();
+        let req = EnvelopeReq { voxel: 0.1, min: [1.0, 0.0, 0.0], max: [0.0, 1.0, 1.0] };
+        let err = set_recipe_envelope(file.path(), Some(&req)).expect_err("should fail");
+        assert!(err.to_string().contains("min.x"), "err: {err}");
+        // Recipe unchanged on disk.
+        let after = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(before, after);
     }
 }

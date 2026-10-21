@@ -802,7 +802,11 @@ entries #62–#63.
 - **Project wiring**: `POST /api/projects/render {url}` rebuilds a
   `work/<project>/recipe.scene` through the same library and atomically
   rewrites the sibling `.glb`; `GET /api/projects` flags recipe-backed
-  projects with `recipe: true`.
+  projects with `recipe: true`. `POST /api/projects/envelope
+  {url, envelope | null}` sets or clears the recipe's build envelope
+  from a voxels-view selection — snapped to the voxel grid server-side
+  (min floors, max ceils), recipe rewritten canonically, sibling glb
+  re-rendered, SSE version bump; `null` removes the section.
 - **Geo endpoints** (task 3): provider registry in `scene-geo`
   (`PROVIDERS`: id, serves, key_needed, attribution, url template)
   served at `GET /api/geo/providers` / `GET /api/geo/attribution`;
