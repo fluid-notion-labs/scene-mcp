@@ -409,11 +409,98 @@ pub fn resolve_body(body: &mut Value) -> Result<HashMap<String, Value>, RecipeEr
         }
     }
     let resolved = evaluate(&full)?;
+    // Surfaces are held out of the top-level substitution: their `=`
+    // references may name surface-local derive entries, which only exist
+    // once each surface's scope is extended (see resolve_surfaces).
+    let surfaces = body.as_object_mut().and_then(|m| m.remove("surfaces"));
     substitute(body, &resolved)?;
+    if let Some(mut surfaces) = surfaces {
+        resolve_surfaces(&mut surfaces, &resolved)?;
+        if let Some(map) = body.as_object_mut() {
+            map.insert("surfaces".to_string(), surfaces);
+        }
+    }
     if let Some(map) = body.as_object_mut() {
         map.insert("params".to_string(), Value::Object(table));
     }
     Ok(resolved)
+}
+
+/// Surface-scoped derived parameters: each surface may carry a `derive`
+/// table whose entries are evaluated against the outer scope (top-level
+/// params + envelope built-ins) and kept in scope for the surface's whole
+/// subtree. Derive tables extend the scope — shadowing an outer name is
+/// an error. Each table round-trips verbatim (substitution skips it, the
+/// typed model carries it), so canonical form stays a fixed point.
+fn resolve_surfaces(surfaces: &mut Value, parent: &HashMap<String, Value>) -> Result<(), RecipeError> {
+    let Some(arr) = surfaces.as_array_mut() else {
+        return Ok(());
+    };
+    for (i, surface) in arr.iter_mut().enumerate() {
+        let path = format!("$.surfaces[{i}]");
+        let Some(obj) = surface.as_object_mut() else {
+            continue;
+        };
+        // Placement check before pulling the table out: only the surface
+        // object itself may carry `derive` — anything nested would be
+        // silently dropped by the typed model.
+        for (k, v) in obj.iter() {
+            if k != "derive" {
+                reject_nested_derive(v, &format!("{path}.{k}"))?;
+            }
+        }
+        let table = obj.remove("derive").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        // Derive entries extend — never shadow — the outer scope.
+        for name in table.keys() {
+            if parent.contains_key(name) {
+                return Err(RecipeError::ParamShadow { name: name.clone() });
+            }
+        }
+        let mut full = Map::new();
+        for (k, v) in parent {
+            full.insert(k.clone(), v.clone());
+        }
+        for (k, v) in table.clone() {
+            full.insert(k, v);
+        }
+        let resolved = evaluate(&full)?;
+        // Substitute the subtree (derive table held out, like the
+        // top-level params table), then put the verbatim table back.
+        let mut wrapper = Value::Object(std::mem::take(obj));
+        substitute(&mut wrapper, &resolved)?;
+        match wrapper {
+            Value::Object(map) => {
+                *obj = map;
+            }
+            _ => unreachable!("substitute preserves object roots"),
+        }
+        if !table.is_empty() {
+            obj.insert("derive".to_string(), Value::Object(table));
+        }
+    }
+    Ok(())
+}
+
+/// Reject any `derive` key below the surface level (node objects, params
+/// payloads, …) — those would be lost by deserialization.
+fn reject_nested_derive(value: &Value, path: &str) -> Result<(), RecipeError> {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("derive") {
+                return Err(RecipeError::MisplacedDerive { path: path.to_string() });
+            }
+            for (k, v) in map {
+                reject_nested_derive(v, &format!("{path}.{k}"))?;
+            }
+        }
+        Value::Array(items) => {
+            for (i, v) in items.iter().enumerate() {
+                reject_nested_derive(v, &format!("{path}[{i}]"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]

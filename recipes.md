@@ -72,6 +72,39 @@ Use parameters for anything you would tune interactively (heights,
 spacings, profile choice); the viewer's param editing and the voxel
 envelope section build on this table.
 
+## Derived child parameters
+
+A surface may carry its own `derive` table: parameters **scoped to that
+surface**, defined against the outer scope (top-level `params` plus the
+envelope built-ins). This is where per-surface derivation lives — e.g. a
+stud wall's height implying the cladding height it carries:
+
+```json
+{
+  "params": { "wall_height": 2.5, "overhang": 0.3 },
+  "surfaces": [{
+    "id": "lot",
+    "kind": "boundary",
+    "derive": {
+      "cladding_height": "=wall_height + overhang",
+      "stud_pitch": "=cladding_height / 2"
+    },
+    "structures": [
+      { "type": "post", "id": "p1", "height": "=cladding_height" }
+    ]
+  }]
+}
+```
+
+- The same expression rules apply; derived entries may reference each
+  other and chain within the surface.
+- Surface scope **extends** the outer scope: shadowing a top-level
+  parameter or an `envelope_*` built-in is an error.
+- `derive` is only allowed directly on a surface — on anything else it
+  would be dropped by the typed model, so it is rejected at parse time.
+- Like the top-level table, each `derive` table round-trips verbatim in
+  `--print` output; the surface's node fields print resolved.
+
 ---
 
 # Envelope

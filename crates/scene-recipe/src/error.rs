@@ -37,6 +37,18 @@ pub enum RecipeError {
     #[error("parameter name '{name}' is reserved (envelope_* names are built in from the envelope section)")]
     ReservedParam { name: String },
 
+    /// A surface `derive` entry shadows a name from an outer scope
+    /// (top-level params or envelope built-ins). Derive tables extend the
+    /// scope; they never redefine it.
+    #[error("surface derive '{name}' shadows an outer parameter (top-level params are already in scope for derive tables)")]
+    ParamShadow { name: String },
+
+    /// A `derive` table appears somewhere other than directly on a
+    /// surface. Rejected up front — anything else would be silently
+    /// dropped by the typed model.
+    #[error("'derive' is only allowed directly on a surface (found at {path})")]
+    MisplacedDerive { path: String },
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

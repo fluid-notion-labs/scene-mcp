@@ -329,6 +329,7 @@ mod tests {
             id: "s".into(),
             kind: SurfaceKind::Boundary,
             params: Default::default(),
+            derive: Default::default(),
             attribution: None,
             structures: nodes,
             surface_refs: vec![],

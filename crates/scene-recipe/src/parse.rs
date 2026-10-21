@@ -262,6 +262,97 @@ mod tests {
         assert!(schema.contains("\"params\""));
     }
 
+    const DERIVE_SAMPLE: &str = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  "version": 1,
+  "params": {
+    "wall_height": 2.5,
+    "overhang": 0.25
+  },
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "derive": {
+        "cladding_height": "=wall_height + overhang",
+        "post_count": "=4"
+      },
+      "params": { "segments": [ { "id": "lot", "points": [[0,0],[10,0],[10,8]] } ] },
+      "structures": [
+        { "type": "post", "id": "post-corner", "height": "=cladding_height",
+          "transform": { "t": ["=wall_height / 2", 0, "=post_count"] } }
+      ]
+    }
+  ]
+}
+"#;
+
+    #[test]
+    fn surface_derive_flows_to_nodes() {
+        let recipe = parse_str(DERIVE_SAMPLE).expect("parses");
+        // The surface derive table round-trips verbatim on the typed model.
+        let derive = &recipe.surfaces[0].derive;
+        assert_eq!(derive["cladding_height"], "=wall_height + overhang");
+        // Nodes inside the surface resolve against the extended scope.
+        let post = &recipe.surfaces[0].structures[0];
+        assert_eq!(post.params.height, Some(2.75));
+        assert_eq!(post.transform.as_ref().unwrap().t, Some([1.25, 0.0, 4.0]));
+    }
+
+    #[test]
+    fn surface_derive_canonical_fixed_point() {
+        let recipe = parse_str(DERIVE_SAMPLE).unwrap();
+        let canon = canonical(&recipe).unwrap();
+        assert!(canon.contains("=wall_height + overhang"));
+        let again = parse_str(&canon).unwrap();
+        assert_eq!(recipe, again);
+        assert_eq!(canonical(&again).unwrap(), canon);
+    }
+
+    #[test]
+    fn surface_derive_references_envelope_builtins() {
+        let src = r#"{"version":1,
+            "envelope": { "voxel": 0.1, "min": [2.0, 0.0, 3.0], "max": [8.0, 3.0, 9.0] },
+            "surfaces":[{"id":"x","kind":"boundary",
+              "derive":{"w":"=envelope_width / 2"},
+              "structures":[{"type":"post","height":"=w"}]}]}"#;
+        let recipe = parse_str(src).unwrap();
+        assert_eq!(recipe.surfaces[0].structures[0].params.height, Some(3.0));
+    }
+
+    #[test]
+    fn surface_derive_shadowing_rejected() {
+        let src = r#"{"version":1,"params":{"h":2.4},"surfaces":[{"id":"x","kind":"boundary",
+            "derive":{"h":"=2"},"structures":[] }]}"#;
+        match parse_str(src) {
+            Err(RecipeError::ParamShadow { name }) => assert_eq!(name, "h"),
+            other => panic!("expected ParamShadow, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn surface_derive_unknown_outer_reference_rejected() {
+        let src = r#"{"version":1,"surfaces":[{"id":"x","kind":"boundary",
+            "derive":{"h":"=nope"},"structures":[] }]}"#;
+        match parse_str(src) {
+            Err(RecipeError::UnknownParam { name, .. }) => assert_eq!(name, "nope"),
+            other => panic!("expected UnknownParam, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn misplaced_derive_rejected() {
+        // On a node: would be silently dropped by the typed model.
+        let src = r#"{"version":1,"surfaces":[{"id":"x","kind":"boundary",
+            "structures":[{"type":"post","derive":{"h":"=2"}}]}]}"#;
+        match parse_str(src) {
+            Err(RecipeError::MisplacedDerive { path }) => {
+                assert!(path.contains("structures[0]"), "path: {path}")
+            }
+            other => panic!("expected MisplacedDerive, got {other:?}"),
+        }
+    }
+
     const ENVELOPE_SAMPLE: &str = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
 {
   "version": 1,

@@ -88,6 +88,13 @@ pub struct Surface {
     /// builder, not the schema.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub params: Map<String, serde_json::Value>,
+    /// Surface-scoped derived parameters. Expressions may reference the
+    /// top-level params and envelope built-ins; resolved values are in
+    /// scope for the surface's whole subtree (structures included). The
+    /// table round-trips verbatim, like the top-level `params`. See
+    /// `params.rs`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub derive: Map<String, serde_json::Value>,
     /// Attribution string for geo-derived data; travels with the layer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,

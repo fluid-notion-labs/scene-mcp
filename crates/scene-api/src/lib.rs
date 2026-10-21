@@ -1147,6 +1147,7 @@ fn import_aoi_into_recipe(
         id: surface_id.clone(),
         kind: scene_recipe::model::SurfaceKind::Terrain,
         params,
+        derive: Default::default(),
         attribution: Some(attribution.into()),
         structures: vec![],
         surface_refs: vec![],
