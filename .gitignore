@@ -16,7 +16,7 @@ work/
 # local-only MCP override
 .pi/
 spike/
-# machine-local cargo config (r600 profile env, see docs/bevy-viewer.md)
+# machine-local cargo config (r600 profile env, wild linker; see docs/bevy-viewer.md)
 .cargo/
 work-backup/
 __pycache__/
