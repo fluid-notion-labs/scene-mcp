@@ -24,7 +24,10 @@ STAGE=web/viewer3
 echo "==> staging $STAGE"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/build"
-cp target/bevy_web/web-release/bevy-viewer/index.html "$STAGE/"
+# The CLI copies the custom web/index.html but leaves the
+# {% entrypoint %} placeholder unsubstituted in bundle output.
+sed 's|{% entrypoint %}|./build/bevy-viewer|' \
+    target/bevy_web/web-release/bevy-viewer/index.html > "$STAGE/index.html"
 cp "$BUNDLE/bevy-viewer.js" "$STAGE/build/"
 cp "$WASM_OPT" "$STAGE/build/bevy-viewer_bg.wasm"
 
