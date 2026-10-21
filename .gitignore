@@ -21,3 +21,6 @@ spike/
 work-backup/
 __pycache__/
 recipes/*/recipe.glb
+
+# bevy viewer3 staged bundle (wasm too big to commit; tools/build-viewer3.sh)
+web/viewer3/
