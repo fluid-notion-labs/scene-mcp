@@ -2,7 +2,7 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary, toggleSegment } from './store.svelte.js';
+  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary, toggleSegment, fetchEnvelope, saveEnvelope } from './store.svelte.js';
   import { TransformModal, transformOf, isTypingTarget, lastMouse } from './transformModal.js';
 
   let hud = $state(null); // modal status line (null = hidden)
@@ -294,6 +294,14 @@
       if (drawing) {
         if (k === 'escape') cancelDraw();
         else if (k === 'enter') closeDraft();
+        e.preventDefault();
+        return;
+      }
+      if (envelopeSelecting) {
+        if (k === 'escape') {
+          setEnvelopeSelect(false);
+          showHud('envelope select cancelled', true);
+        }
         e.preventDefault();
         return;
       }
@@ -605,6 +613,131 @@
       refreshDraft();
     }
 
+    // --- build envelope (voxel-region selection) --------------------------
+    // Two clicks define the region: first corner, then the opposite
+    // corner. The preview draws the voxel grid at the chosen edge so the
+    // selection reads at voxel resolution; the server snaps min floor /
+    // max ceil, so the preview matches what gets stored. Height comes
+    // from the panel setting (the box spans y 0..height).
+    const envelopeGroup = new THREE.Group();
+    envelopeGroup.name = 'envelopeGroup';
+    scene.add(envelopeGroup);
+    const ENV_COLOR = 0x35d0ff;
+    let envelopeSelecting = false;
+    let envDraft = null; // first clicked corner (terrain-space Vector3)
+    let envPreview = null; // THREE.Group: box wireframe + top grid
+
+    function setEnvelopeSelect(on) {
+      if (envelopeSelecting === on) return;
+      envelopeSelecting = on;
+      if (on) {
+        envDraft = null;
+        showHud('envelope select: click two opposite corners · Esc cancels');
+      } else {
+        clearEnvPreview();
+        envDraft = null;
+        hud = null;
+      }
+    }
+
+    function clearEnvPreview() {
+      if (!envPreview) return;
+      envelopeGroup.remove(envPreview);
+      envPreview.traverse((o) => o.geometry?.dispose());
+      envPreview = null;
+    }
+
+    // Server-side snap rule (min floors, max ceils) mirrored for preview.
+    function envSnapped(p1, p2, v) {
+      const fl = (x) => Math.floor(x / v) * v;
+      const ce = (x) => Math.ceil(x / v) * v;
+      return {
+        min: [fl(Math.min(p1.x, p2.x)), 0, fl(Math.min(p1.z, p2.z))],
+        max: [ce(Math.max(p1.x, p2.x)), 0, ce(Math.max(p1.z, p2.z))],
+      };
+    }
+
+    /** Box wireframe (y 0..height) + voxel-pitch grid on the top face. */
+    function drawEnvBox(min, max, voxel, height, color, opacity) {
+      const g = new THREE.Group();
+      const mat = new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        depthTest: false,
+      });
+      const [x0, , z0] = min;
+      const [x1, , z1] = max;
+      const y0 = 0.02;
+      const y1 = Math.max(height, y0 + voxel);
+      // Box edges (12 lines).
+      const corners = [
+        [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1],
+        [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1],
+      ].map((a) => new THREE.Vector3(...a));
+      const edges = [
+        [0, 1], [1, 2], [2, 3], [3, 0],
+        [4, 5], [5, 6], [6, 7], [7, 4],
+        [0, 4], [1, 5], [2, 6], [3, 7],
+      ];
+      const pts = [];
+      for (const [a, b] of edges) pts.push(corners[a], corners[b]);
+      // Top-face grid at voxel pitch (the "voxels view" affordance).
+      for (let x = x0; x <= x1 + 1e-6; x += voxel) {
+        pts.push(new THREE.Vector3(x, y1, z0), new THREE.Vector3(x, y1, z1));
+      }
+      for (let z = z0; z <= z1 + 1e-6; z += voxel) {
+        pts.push(new THREE.Vector3(x0, y1, z), new THREE.Vector3(x1, y1, z));
+      }
+      const geom = new THREE.BufferGeometry().setFromPoints(pts);
+      const lines = new THREE.LineSegments(geom, mat);
+      lines.renderOrder = 9;
+      g.add(lines);
+      return g;
+    }
+
+    function refreshEnvPreview(cursor) {
+      const v = app.settings.envelopeVoxel;
+      const h = app.settings.envelopeHeight;
+      clearEnvPreview();
+      const base = envDraft ?? cursor;
+      if (!base) return;
+      const { min, max } = envSnapped(base, cursor ?? base, v);
+      envPreview = drawEnvBox(min, max, v, h, ENV_COLOR, 0.9);
+      envelopeGroup.add(envPreview);
+    }
+
+    function envClick(p) {
+      const v = app.settings.envelopeVoxel;
+      if (!envDraft) {
+        envDraft = new THREE.Vector3(p.x, terrainYAt(p.x, p.z), p.z);
+        refreshEnvPreview(envDraft);
+        showHud('envelope select: click the opposite corner');
+        return;
+      }
+      const { min, max } = envSnapped(envDraft, p, v);
+      const height = app.settings.envelopeHeight;
+      envDraft = null;
+      setEnvelopeSelect(false);
+      saveEnvelope({ voxel: v, min, max: [max[0], height, max[2]] })
+        .then(() => showHud(`envelope saved (${(max[0] - min[0]).toFixed(1)}×${(max[2] - min[2]).toFixed(1)}×${height.toFixed(1)} m)`, true))
+        .catch((err) => showHud(`envelope save failed: ${err.message}`, true));
+    }
+
+    /** Ghost box for the saved envelope (from the project recipe). */
+    function renderEnvelope() {
+      for (const o of [...envelopeGroup.children]) {
+        envelopeGroup.remove(o);
+        o.traverse((c) => c.geometry?.dispose());
+      }
+      envPreview = null;
+      const env = app.envelope;
+      if (!env) return;
+      const height = Math.max(env.max[1], env.min[1] + env.voxel);
+      const ghost = drawEnvBox(env.min, env.max, env.voxel, height, ENV_COLOR, 0.45);
+      envelopeGroup.add(ghost);
+    }
+
     function nearestBoundaryPoint(clientX, clientY, maxPx, maxT) {
       const rect = canvas.getBoundingClientRect();
       pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -783,6 +916,7 @@
           lastLoadedUrl = src;
           fetchTree();
           fetchBoundaries();
+          fetchEnvelope();
           // Re-resolve the selection by scene_id — uuids change on reload
           // (transform edits rewrite the file and SSE reloads it).
           const wantedId = app.selection?.sceneId;
@@ -878,6 +1012,12 @@
         else if (hit) addDraftPoint(hit.point);
         return;
       }
+      if (envelopeSelecting) {
+        const tHit = terrainMesh ? ray.intersectObject(terrainMesh, true)[0] : null;
+        const p = tHit ? tHit.point : hit?.point;
+        if (p) envClick(p);
+        return;
+      }
       // Segment selection (for fence excision): a click near a boundary
       // segment toggles it instead of selecting objects — but only when
       // the segment sits at/in front of the mesh hit along the ray, so
@@ -906,6 +1046,15 @@
           ? ray.intersectObject(terrainMesh, true)[0]
           : ray.intersectObjects([model], true)[0];
         if (hit) moveBoundaryPoint(dragPoint.id, dragPoint.index, hit.point);
+        return;
+      }
+      if (envelopeSelecting && envDraft) {
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        ray.setFromCamera(pointer, camera);
+        const hit = terrainMesh ? ray.intersectObject(terrainMesh, true)[0] : null;
+        if (hit) refreshEnvPreview(hit.point);
         return;
       }
       if (modal.active) modal.preview();
@@ -968,7 +1117,7 @@
       }
     });
 
-    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries };
+    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries, setEnvelopeSelect, renderEnvelope };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__THREE = THREE; // test hook
     window.__viewer = { camera, controls, scene, modal, ground: terrainYAt, renderBoundaries }; // automation handle
@@ -1019,6 +1168,19 @@
   $effect(() => {
     if (!sceneApi) return;
     sceneApi.setBoundaryDrawing(app.boundaryDrawing);
+  });
+
+  // Envelope: select-mode switch and ghost-box re-render whenever the
+  // saved envelope changes (fetch on load, save on selection).
+  $effect(() => {
+    if (!sceneApi) return;
+    sceneApi.setEnvelopeSelect(app.envelopeSelect);
+  });
+  $effect(() => {
+    if (!sceneApi) return;
+    app.envelope;
+    app.model.rev;
+    sceneApi.renderEnvelope();
   });
   $effect(() => {
     if (!sceneApi) return;

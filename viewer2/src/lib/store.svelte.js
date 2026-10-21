@@ -66,10 +66,14 @@ function initApp() {
       showBoundaries: true, // block/lot boundary lines over the terrain
       showBoundaryLabels: true, // boundary name sprites
       lastModel: null, // { url, label }
+      envelopeVoxel: 0.1, // voxel edge for envelope selection (m; 0.1 | 0.15)
+      envelopeHeight: 3.0, // envelope top height (m) for two-click selection
     }),
     boundaries: [], // [{id, label, points:[[x,z],...]}] for the loaded model
     boundaryDrawing: false, // click-terrain draw mode
     segmentSelection: {}, // { boundaryId: [segmentIndex,...] } transient
+    envelope: null, // current build envelope {voxel, min:[3], max:[3]} from the project recipe
+    envelopeSelect: false, // two-click voxel-region selection mode
   });
   return app;
 }
@@ -208,6 +212,45 @@ export function selectAllSegments(id, count) {
 
 export function clearSegmentSelection() {
   app.segmentSelection = {};
+}
+
+// --- envelope -----------------------------------------------------------------
+// The build envelope lives in the project recipe (task: envelope section).
+// Selection: two clicks in the viewport define the region; the server
+// snaps it to the voxel grid. Only /work/ recipes support it.
+
+export function envelopeSupported() {
+  return modelPath().startsWith('/work/');
+}
+
+export async function fetchEnvelope() {
+  if (!envelopeSupported()) {
+    app.envelope = null;
+    return;
+  }
+  const url = modelPath();
+  try {
+    const res = await fetch(apiUrl(`/projects/envelope?url=${encodeURIComponent(url)}`));
+    if (!res.ok) throw new Error(`envelope ${res.status}`);
+    const j = await res.json();
+    if (url === modelPath()) app.envelope = j.envelope ?? null;
+  } catch (err) {
+    console.error('fetchEnvelope failed', err);
+  }
+}
+
+/** POST {voxel,min,max} (or null to clear) and keep the server's answer. */
+export async function saveEnvelope(envelope) {
+  const url = modelPath();
+  const res = await fetch(apiUrl('/projects/envelope'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, envelope }),
+  });
+  if (!res.ok) throw new Error(`save envelope ${res.status}: ${await res.text()}`);
+  const j = await res.json();
+  if (url === modelPath()) app.envelope = j.envelope ?? null;
+  return j;
 }
 
 /** POST the selected segments of one boundary to /api/fence. */

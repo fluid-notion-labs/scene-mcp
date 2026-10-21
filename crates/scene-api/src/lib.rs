@@ -1216,6 +1216,27 @@ struct EnvelopeReq {
     max: [f64; 3],
 }
 
+/// `GET /api/projects/envelope?url=…` — the recipe's current envelope
+/// (null when unset), for the viewer to draw the ghost box.
+async fn get_project_envelope(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(url) = q.get("url") else {
+        return bad_request("missing url");
+    };
+    if !url.starts_with("/work/") || !url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {url}"));
+    }
+    let path = static_path(url.trim_start_matches('/'));
+    match std::fs::read_to_string(&path) {
+        Ok(src) => match scene_recipe::parse::parse_str(&src) {
+            Ok(recipe) => cors_json(serde_json::json!({ "envelope": recipe.envelope })),
+            Err(e) => bad_request(e),
+        },
+        Err(_) => cors_json(serde_json::json!({ "envelope": None::<serde_json::Value> })),
+    }
+}
+
 async fn post_project_envelope(
     State(state): State<AppState>,
     axum::Json(req): axum::Json<ProjectEnvelopeReq>,
@@ -1551,7 +1572,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/projects/envelope",
-            post(post_project_envelope),
+            get(get_project_envelope).post(post_project_envelope),
         )
         .route("/api/geo/providers", get(get_geo_providers))
         .route("/api/geo/attribution", get(get_geo_attribution))

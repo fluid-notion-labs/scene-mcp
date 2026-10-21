@@ -5,7 +5,33 @@
   import InfoCard from './lib/InfoCard.svelte';
   import EntityTree from './lib/EntityTree.svelte';
   import PhotoStrip from './lib/PhotoStrip.svelte';
-  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary, totalSelectedSegments, selectAllSegments, clearSegmentSelection, extrudeFence } from './lib/store.svelte.js';
+  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary, totalSelectedSegments, selectAllSegments, clearSegmentSelection, extrudeFence, envelopeSupported, saveEnvelope } from './lib/store.svelte.js';
+
+  // Envelope (voxel-region selection). The selection POSTs to the project
+  // recipe; the server snaps it to the voxel grid and re-renders.
+  let envelopeBusy = $state(false);
+  let envelopeError = $state(null);
+  function toggleEnvelopeSelect() {
+    envelopeError = null;
+    if (app.envelopeSelect) {
+      app.envelopeSelect = false;
+      return;
+    }
+    app.boundaryDrawing = false; // one draw mode at a time
+    app.envelopeSelect = true;
+  }
+  async function onClearEnvelope() {
+    if (envelopeBusy) return;
+    envelopeBusy = true;
+    envelopeError = null;
+    try {
+      await saveEnvelope(null);
+    } catch (err) {
+      envelopeError = err.message;
+    } finally {
+      envelopeBusy = false;
+    }
+  }
 
   // Fence extrusion of selected boundary segments (#61). The profile is a
   // rectangle from height × thickness; /api/fence accepts any closed polygon.
@@ -157,7 +183,14 @@
           <input type="checkbox" bind:checked={app.settings.showBoundaryLabels} />
           labels
         </label>
-        <button class="toggle" class:on={app.boundaryDrawing} onclick={() => (app.boundaryDrawing = !app.boundaryDrawing)}>
+        <button
+          class="toggle"
+          class:on={app.boundaryDrawing}
+          onclick={() => {
+            app.envelopeSelect = false; // one draw mode at a time
+            app.boundaryDrawing = !app.boundaryDrawing;
+          }}
+        >
           ✏️ draw boundary
         </button>
         {#each app.boundaries as b (b.id)}
@@ -205,6 +238,40 @@
         {/if}
         {#if totalSelectedSegments() > 0}
           <button class="mini" onclick={clearSegmentSelection}>clear selection</button>
+        {/if}
+      </div>
+    </details>
+
+    <details open>
+      <summary>Envelope</summary>
+      <div class="section">
+        {#if !envelopeSupported()}
+          <p class="muted">open a /work/ project recipe to set an envelope</p>
+        {:else}
+          <label class="row">
+            voxel
+            <select bind:value={app.settings.envelopeVoxel}>
+              <option value={0.1}>100 mm</option>
+              <option value={0.15}>150 mm</option>
+            </select>
+          </label>
+          <label class="row">H <input type="number" min="0.5" max="20" step="0.5" bind:value={app.settings.envelopeHeight} /></label>
+          <button class="toggle" class:on={app.envelopeSelect} disabled={envelopeBusy} onclick={toggleEnvelopeSelect}>
+            ▦ select envelope
+          </button>
+          {#if app.envelopeSelect}
+            <p class="muted">click two opposite corners · Esc cancels</p>
+          {/if}
+          {#if app.envelope}
+            <p class="muted">
+              {(app.envelope.max[0] - app.envelope.min[0]).toFixed(2)} × {(app.envelope.max[2] - app.envelope.min[2]).toFixed(2)} × {(app.envelope.max[1] - app.envelope.min[1]).toFixed(2)} m
+              @ {Math.round(app.envelope.voxel * 1000)} mm
+            </p>
+            <button class="mini" disabled={envelopeBusy} onclick={onClearEnvelope}>clear envelope</button>
+          {/if}
+          {#if envelopeError}
+            <p class="error">{envelopeError}</p>
+          {/if}
         {/if}
       </div>
     </details>
