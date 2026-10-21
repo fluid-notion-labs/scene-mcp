@@ -34,6 +34,28 @@ Never push scenes to 8787/8788/8789 from this repo — those are the
 siblings' live scenes. From here it's 8790 and never anyone else's. In-memory scenes are lost when a scene-api process dies, and a
 wrong push overwrites whatever the other session had in the viewer.
 
+### Port ownership checks (this actually happened)
+
+Ports get hijacked: a restarted session, a `cargo run` from the wrong
+directory, or a lazy default (`SCENE_API_ADDR` unset → 8787) can put a
+sibling checkout's binary on your port. Symptom: your routes 404 while
+`/health` answers fine — the *other* checkout's server is answering.
+Happened 2026-10-21: a `nursery/scene-mcp` release binary was listening
+on **8790**, so `/viewer3` 404'd with no error anywhere.
+
+Before trusting a port, verify the owner:
+
+```sh
+ss -tlnp | grep 8790                       # PID of the listener
+ls -l /proc/<PID>/exe /proc/<PID>/cwd      # which checkout's binary, where from
+tr '\0' '\n' < /proc/<PID>/environ | grep SCENE_API_ADDR
+```
+
+If it's not your checkout's binary: kill the PID, restart with your
+binary and explicit `SCENE_API_ADDR` (backgrounded with `setsid`, so it
+survives the shell). Don't start a second listener "to be safe" — the
+port conflict just moves the confusion somewhere else.
+
 ## MCP config
 
 Pi reads user-level servers from `~/.pi/agent/mcp.json` and project-level
