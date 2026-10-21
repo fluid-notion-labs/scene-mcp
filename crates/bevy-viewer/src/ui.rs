@@ -838,6 +838,27 @@ struct InfoCard {
     features: Vec<String>,
 }
 
+// --- style ------------------------------------------------------------------
+
+/// Force the dark theme and shade panels to match the 3D viewport.
+/// egui otherwise runs its light theme here, which read as washed-out
+/// gray with low-contrast text. Runs once, first frame the context
+/// exists.
+pub fn apply_style(mut contexts: EguiContexts, mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.global_style_mut(|style| {
+        let v = &mut style.visuals;
+        v.panel_fill = egui::Color32::from_rgb(0x18, 0x18, 0x1a);
+        v.window_fill = egui::Color32::from_rgb(0x20, 0x20, 0x23);
+        v.extreme_bg_color = egui::Color32::from_rgb(0x10, 0x10, 0x12);
+    });
+    *done = true;
+}
+
 // --- viewport --------------------------------------------------------------
 
 /// Drag & drop: .glb loads as a model; images/videos upload as media.

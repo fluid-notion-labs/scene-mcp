@@ -65,9 +65,17 @@
         outline: none;
       }
 
-      /* Avoid the inline-element baseline gap below the canvas. */
+      /* The viewer is a full app: the canvas owns the whole viewport
+         (winit reads the CSS layout size). */
+      html,
+      body {
+        overflow: hidden;
+      }
+
       canvas {
         display: block;
+        width: 100vw;
+        height: 100vh;
       }
     </style>
   <title>scene-mcp viewer3</title></head>
