@@ -33,6 +33,11 @@ pub enum RecipeError {
     #[error("bad parameter expression '{expr}': {reason}")]
     ParamExpression { expr: String, reason: String },
 
+    /// A params entry has malformed metadata (bad shape, missing value,
+    /// non-numeric bounds, non-scalar options…).
+    #[error("bad parameter '{name}': {reason}")]
+    BadParamMeta { name: String, reason: String },
+
     /// Authored parameters may not shadow built-in envelope parameter names.
     #[error("parameter name '{name}' is reserved (envelope_* names are built in from the envelope section)")]
     ReservedParam { name: String },

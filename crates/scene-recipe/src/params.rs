@@ -27,9 +27,29 @@
 
 use std::collections::HashMap;
 
+use serde::Serialize;
 use serde_json::{Map, Number, Value};
 
 use crate::error::RecipeError;
+
+/// One parameter as a consumer UI sees it: the resolved value plus the
+/// authored metadata (slider bounds, chooser options) when present.
+#[derive(Debug, Clone, Serialize)]
+pub struct ParamInfo {
+    pub name: String,
+    /// Resolved value (expressions already evaluated).
+    pub value: Value,
+    /// The authored `"=…"` expression, when the entry is derived.
+    pub expr: Option<String>,
+    /// Slider bounds (numeric entries with metadata).
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    /// Chooser options (enum entries with metadata).
+    pub options: Option<Vec<Value>>,
+    pub label: Option<String>,
+    pub unit: Option<String>,
+}
 
 /// The raw top-level parameter table as authored (expressions intact).
 pub type ParamTable = Map<String, Value>;
@@ -95,12 +115,124 @@ pub fn take_table(body: &mut Value) -> ParamTable {
 /// reference other parameters, including derived ones) into concrete
 /// values. Detects unknown references and cycles.
 pub fn evaluate(table: &ParamTable) -> Result<HashMap<String, Value>, RecipeError> {
+    validate_entries(table)?;
     let mut ev = Evaluator { table, memo: HashMap::new(), visiting: Vec::new() };
     let mut out = HashMap::new();
     for name in table.keys() {
         out.insert(name.clone(), ev.resolve(name)?);
     }
     Ok(out)
+}
+
+/// Describe the table for consumer UIs: resolved values in authored
+/// order, with expression and slider/chooser metadata extracted.
+pub fn describe(table: &ParamTable) -> Result<Vec<ParamInfo>, RecipeError> {
+    let values = evaluate(table)?;
+    let mut out = Vec::new();
+    for (name, raw) in table {
+        let (value_raw, meta) = match raw {
+            Value::Object(m) => (m.get("value"), Some(m)),
+            other => (Some(other), None),
+        };
+        let expr = match value_raw {
+            Some(Value::String(s)) if s.starts_with('=') && s.len() > 1 => Some(s.clone()),
+            _ => None,
+        };
+        let num = |m: &Map<String, Value>, k: &str| m.get(k).and_then(Value::as_f64);
+        let str_field = |m: &Map<String, Value>, k: &str| {
+            m.get(k).and_then(Value::as_str).map(str::to_string)
+        };
+        out.push(ParamInfo {
+            name: name.clone(),
+            value: values[name].clone(),
+            expr,
+            min: meta.and_then(|m| num(m, "min")),
+            max: meta.and_then(|m| num(m, "max")),
+            step: meta.and_then(|m| num(m, "step")),
+            options: meta
+                .and_then(|m| m.get("options"))
+                .and_then(Value::as_array)
+                .cloned(),
+            label: meta.and_then(|m| str_field(m, "label")),
+            unit: meta.and_then(|m| str_field(m, "unit")),
+        });
+    }
+    Ok(out)
+}
+
+/// Structural validation of authored entries: scalars, `="…"` strings,
+/// or metadata objects `{value, min?, max?, step?, options?, label?, unit?}`.
+fn validate_entries(table: &ParamTable) -> Result<(), RecipeError> {
+    for (name, raw) in table {
+        match raw {
+            Value::String(s) if s.starts_with('=') && s.len() > 1 => {}
+            v if v.is_number() || v.is_string() || v.is_boolean() => {}
+            Value::Object(m) => {
+                if !m.contains_key("value") {
+                    return Err(RecipeError::BadParamMeta {
+                        name: name.clone(),
+                        reason: "metadata entries need a 'value'".into(),
+                    });
+                }
+                match m.get("value") {
+                    Some(Value::String(s)) if s.starts_with('=') && s.len() > 1 => {}
+                    Some(v) if v.is_number() || v.is_string() || v.is_boolean() => {}
+                    _ => {
+                        return Err(RecipeError::BadParamMeta {
+                            name: name.clone(),
+                            reason: "'value' must be a scalar or \"=…\" expression".into(),
+                        })
+                    }
+                }
+                for key in ["min", "max", "step"] {
+                    if let Some(v) = m.get(key) {
+                        if !v.is_number() {
+                            return Err(RecipeError::BadParamMeta {
+                                name: name.clone(),
+                                reason: format!("'{key}' must be a number"),
+                            });
+                        }
+                    }
+                }
+                if let Some(step) = m.get("step").and_then(Value::as_f64) {
+                    if step <= 0.0 {
+                        return Err(RecipeError::BadParamMeta {
+                            name: name.clone(),
+                            reason: "'step' must be positive".into(),
+                        });
+                    }
+                }
+                if let Some(opts) = m.get("options") {
+                    let ok = opts
+                        .as_array()
+                        .is_some_and(|a| a.iter().all(|v| v.is_number() || v.is_string() || v.is_boolean()));
+                    if !ok {
+                        return Err(RecipeError::BadParamMeta {
+                            name: name.clone(),
+                            reason: "'options' must be an array of scalars".into(),
+                        });
+                    }
+                }
+                for key in ["label", "unit"] {
+                    if let Some(v) = m.get(key) {
+                        if !v.is_string() {
+                            return Err(RecipeError::BadParamMeta {
+                                name: name.clone(),
+                                reason: format!("'{key}' must be a string"),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err(RecipeError::BadParamMeta {
+                    name: name.clone(),
+                    reason: "params must be scalars, \"=…\" expressions, or {value, ...} metadata".into(),
+                })
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Substitute resolved parameters into the recipe body in place: every
@@ -208,7 +340,10 @@ impl<'a> Evaluator<'a> {
             .ok_or_else(|| RecipeError::UnknownParam { name: name.to_string(), expr: name.to_string() })?
             .clone();
         self.visiting.push(name.to_string());
-        let result = match &raw {
+        // Metadata entries ({value, min, max, ...}) evaluate their inner
+        // value; the surrounding object is presentation, not data.
+        let inner = raw.get("value").unwrap_or(&raw);
+        let result = match inner {
             Value::String(s) if s.starts_with('=') && s.len() > 1 => self.eval_expr(s.as_str()),
             other => Ok(other.clone()),
         };
@@ -554,6 +689,55 @@ mod tests {
     fn bare_ident_passthrough_string() {
         let r = resolved_table(json!({ "profile": "trimdek", "sheet": "=profile" }));
         assert_eq!(r["sheet"].as_str().unwrap(), "trimdek");
+    }
+
+    #[test]
+    fn metadata_entry_resolves_inner_value() {
+        let table = json!({
+            "wall_height": { "value": 2.5, "min": 1.5, "max": 4.0, "step": 0.1, "label": "Wall height" },
+            "cladding": { "value": "=wall_height + 0.3" },
+            "sheet": { "value": "custom-orb", "options": ["custom-orb", "trimdek"] }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let r = evaluate(&table).unwrap();
+        assert_eq!(r["wall_height"].as_f64().unwrap(), 2.5);
+        assert_eq!(r["cladding"].as_f64().unwrap(), 2.8);
+        assert_eq!(r["sheet"].as_str().unwrap(), "custom-orb");
+
+        let infos = describe(&table).unwrap();
+        let wh = infos.iter().find(|p| p.name == "wall_height").unwrap();
+        assert_eq!(wh.min, Some(1.5));
+        assert_eq!(wh.max, Some(4.0));
+        assert_eq!(wh.step, Some(0.1));
+        assert_eq!(wh.label.as_deref(), Some("Wall height"));
+        assert!(wh.expr.is_none());
+        let cl = infos.iter().find(|p| p.name == "cladding").unwrap();
+        assert_eq!(cl.expr.as_deref(), Some("=wall_height + 0.3"));
+        assert_eq!(cl.value.as_f64().unwrap(), 2.8);
+        let sh = infos.iter().find(|p| p.name == "sheet").unwrap();
+        assert_eq!(sh.options.as_ref().unwrap().len(), 2);
+        // Deterministic (sorted) order — matches canonical form.
+        assert_eq!(infos.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+                   vec!["cladding", "sheet", "wall_height"]);
+    }
+
+    #[test]
+    fn bad_metadata_rejected() {
+        for bad in [
+            json!({ "x": { "min": 0.0 } }),                      // missing value
+            json!({ "x": { "value": [1, 2] } }),                // non-scalar value
+            json!({ "x": { "value": 1.0, "min": "a" } }),     // non-numeric bound
+            json!({ "x": { "value": 1.0, "step": 0.0 } }),     // zero step
+            json!({ "x": { "value": 1.0, "options": "a" } }), // options not array
+            json!({ "x": { "value": 1.0, "label": 3 } }),      // non-string label
+            json!({ "x": [1, 2] }),                             // array entry
+        ] {
+            let table = bad.as_object().unwrap().clone();
+            assert!(matches!(evaluate(&table), Err(RecipeError::BadParamMeta { .. })),
+                    "expected BadParamMeta for {bad}");
+        }
     }
 
     #[test]

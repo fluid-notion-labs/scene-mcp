@@ -1118,12 +1118,16 @@ fn import_aoi_into_recipe(
     attribution: &str,
     _fetched_zoom: u32,
 ) -> anyhow::Result<AoiOutcome> {
-    // Parse the existing recipe (or start from a v1 skeleton).
+    // Parse the existing recipe (or start from a v1 skeleton), keeping
+    // the raw body so authored `="…"` references survive the write-back.
     let src = std::fs::read_to_string(recipe_path).unwrap_or_default();
-    let mut recipe = if src.trim().is_empty() {
-        scene_recipe::model::Recipe::new(vec![])
+    let mut doc = if src.trim().is_empty() {
+        scene_recipe::parse::RecipeDoc {
+            recipe: scene_recipe::model::Recipe::new(vec![]),
+            raw: serde_json::json!({ "version": 1, "surfaces": [] }),
+        }
     } else {
-        scene_recipe::parse::parse_str(&src)?
+        scene_recipe::parse::parse_doc(&src)?
     };
 
     let surface_id = req.surface_id.clone().unwrap_or_else(|| "terrain".into());
@@ -1152,33 +1156,42 @@ fn import_aoi_into_recipe(
         structures: vec![],
         surface_refs: vec![],
     };
-    // Replace an existing surface with the same id, else append.
-    match recipe.surfaces.iter_mut().find(|s| s.id == surface_id) {
-        Some(existing) => *existing = surface,
-        None => recipe.surfaces.push(surface),
+    // Replace an existing surface with the same id, else append — in the
+    // typed model (for validation/render) and in the raw body (for the
+    // canonical write-back, keeping other surfaces' `="…"` refs).
+    let raw_surface = serde_json::to_value(&surface)?;
+    match doc.recipe.surfaces.iter_mut().find(|s| s.id == surface_id) {
+        Some(existing) => {
+            *existing = surface;
+            if let Some(arr) = doc.raw.get_mut("surfaces").and_then(|v| v.as_array_mut()) {
+                if let Some(slot) = arr.iter_mut().find(|s| s.get("id").and_then(|v| v.as_str()) == Some(surface_id.as_str())) {
+                    *slot = raw_surface;
+                }
+            }
+        }
+        None => {
+            doc.recipe.surfaces.push(surface);
+            if let Some(arr) = doc.raw.get_mut("surfaces").and_then(|v| v.as_array_mut()) {
+                arr.push(raw_surface);
+            }
+        }
     }
 
-    // Validate, then write the recipe back in canonical pretty JSON under
-    // the shebang (comments don't survive — the canonical form is the
-    // diff-friendly form).
-    let errors = scene_recipe::check::validate(&recipe);
+    // Validate, then write the recipe back canonically under the shebang
+    // (comments don't survive — the canonical form is the diff-friendly
+    // form; node references do).
+    let errors = scene_recipe::check::validate(&doc.recipe);
     if !errors.is_empty() {
         return Err(anyhow::anyhow!(
             "recipe validation failed:\n{}",
             errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
         ));
     }
-    let text = format!(
-        "#!/usr/bin/env -S cargo run -q -p scene-recipe --\n{}",
-        serde_json::to_string_pretty(&recipe)?
-    );
-    let tmp_recipe = recipe_path.with_extension("scene.tmp");
-    std::fs::write(&tmp_recipe, &text)?;
-    std::fs::rename(&tmp_recipe, recipe_path)?;
+    write_recipe_doc(recipe_path, &doc)?;
 
     // Re-render through the same library and rewrite the sibling glb.
     let mut scene = scene_core::Scene::new();
-    let report = scene_recipe::render::render(&recipe, &mut scene)?;
+    let report = scene_recipe::render::render(&doc.recipe, &mut scene)?;
     let bytes = scene_gltf::export_glb_bytes(&scene)?;
     let out = recipe_path.with_extension("glb");
     let tmp = out.with_extension("glb.tmp");
@@ -1285,10 +1298,13 @@ fn set_recipe_envelope(
     envelope: Option<&EnvelopeReq>,
 ) -> anyhow::Result<EnvelopeOutcome> {
     let src = std::fs::read_to_string(recipe_path).unwrap_or_default();
-    let mut recipe = if src.trim().is_empty() {
-        scene_recipe::model::Recipe::new(vec![])
+    let mut doc = if src.trim().is_empty() {
+        scene_recipe::parse::RecipeDoc {
+            recipe: scene_recipe::model::Recipe::new(vec![]),
+            raw: serde_json::json!({ "version": 1, "surfaces": [] }),
+        }
     } else {
-        scene_recipe::parse::parse_str(&src)?
+        scene_recipe::parse::parse_doc(&src)?
     };
     let snapped = envelope.map(|e| {
         let v = e.voxel.max(1e-3);
@@ -1308,22 +1324,29 @@ fn set_recipe_envelope(
             ],
         }
     });
-    recipe.envelope = snapped.clone();
+    doc.recipe.envelope = snapped.clone();
+    // Keep the raw body in sync so the canonical write-back (which
+    // normalizes the params table from the typed model but otherwise
+    // preserves authored references) carries the new envelope.
+    if let Some(map) = doc.raw.as_object_mut() {
+        match &snapped {
+            Some(env) => {
+                map.insert("envelope".to_string(), serde_json::to_value(env)?);
+            }
+            None => {
+                map.remove("envelope");
+            }
+        }
+    }
 
-    let errors = scene_recipe::check::validate(&recipe);
+    let errors = scene_recipe::check::validate(&doc.recipe);
     if !errors.is_empty() {
         return Err(anyhow::anyhow!(
             "recipe validation failed:\n{}",
             errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
         ));
     }
-    let text = format!(
-        "#!/usr/bin/env -S cargo run -q -p scene-recipe --\n{}",
-        serde_json::to_string_pretty(&recipe)?
-    );
-    let tmp_recipe = recipe_path.with_extension("scene.tmp");
-    std::fs::write(&tmp_recipe, &text)?;
-    std::fs::rename(&tmp_recipe, recipe_path)?;
+    write_recipe_doc(recipe_path, &doc)?;
 
     // Re-render through the same library and rewrite the sibling glb.
     let report = render_recipe_to_file(recipe_path)?;
@@ -1334,6 +1357,227 @@ fn set_recipe_envelope(
         bytes: report.bytes,
         warnings: report.warnings,
     })
+}
+
+/// `GET /api/projects/params?url=…` — a project recipe's parameters as a
+/// UI would consume them: resolved values plus the authored metadata
+/// (slider bounds, chooser options) and derived expressions.
+async fn get_project_params(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(url) = q.get("url") else {
+        return bad_request("missing url");
+    };
+    if !url.starts_with("/work/") || !url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {url}"));
+    }
+    let path = static_path(url.trim_start_matches('/'));
+    match std::fs::read_to_string(&path) {
+        Ok(src) => match scene_recipe::parse::parse_str(&src) {
+            Ok(recipe) => match scene_recipe::describe(&recipe.params) {
+                Ok(infos) => cors_json(serde_json::json!({ "params": infos })),
+                Err(e) => bad_request(e),
+            },
+            Err(e) => bad_request(e),
+        },
+        Err(e) => bad_request(format!("cannot read recipe: {e}")),
+    }
+}
+
+/// `POST /api/projects/params` — set one parameter's value. The recipe is
+/// the source of truth: the entry is updated in place (metadata like
+/// bounds and options is preserved), the recipe rewritten canonically,
+/// and the sibling glb re-rendered. Derived entries (`="…"`) are
+/// read-only; values are checked against the entry's own constraints.
+#[derive(Deserialize)]
+struct ProjectParamReq {
+    /// Recipe url path, e.g. "/work/shed/recipe.scene".
+    url: String,
+    /// Parameter name (top-level params table).
+    name: String,
+    /// New value: number, string, or boolean.
+    value: serde_json::Value,
+}
+
+async fn post_project_params(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<ProjectParamReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") || !req.url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {}", req.url));
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| set_recipe_param(&path, &req.name, &req.value))
+    };
+    match result {
+        Ok(outcome) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "name": outcome.name,
+                "value": outcome.value,
+                "out": outcome.out.display().to_string(),
+                "nodes": outcome.nodes,
+                "bytes": outcome.bytes,
+                "warnings": outcome.warnings,
+                "version": version,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Debug)]
+struct ParamOutcome {
+    name: String,
+    value: serde_json::Value,
+    out: std::path::PathBuf,
+    nodes: usize,
+    bytes: usize,
+    warnings: Vec<String>,
+}
+
+/// Apply one parameter change to the recipe on disk, then re-render the
+/// sibling glb. Mirrors `set_recipe_envelope`.
+fn set_recipe_param(
+    recipe_path: &std::path::Path,
+    name: &str,
+    value: &serde_json::Value,
+) -> anyhow::Result<ParamOutcome> {
+    let src = std::fs::read_to_string(recipe_path).unwrap_or_default();
+    let mut doc = if src.trim().is_empty() {
+        scene_recipe::parse::RecipeDoc {
+            recipe: scene_recipe::model::Recipe::new(vec![]),
+            raw: serde_json::json!({ "version": 1, "surfaces": [] }),
+        }
+    } else {
+        scene_recipe::parse::parse_doc(&src)?
+    };
+    let Some(entry) = doc.recipe.params.get_mut(name) else {
+        return Err(anyhow::anyhow!("no parameter named '{name}'"));
+    };
+    // Extract constraints from the entry (metadata object or bare value).
+    let (current, meta) = match &*entry {
+        serde_json::Value::Object(m) => (m.get("value").cloned().unwrap_or_default(), Some(m.clone())),
+        other => (other.clone(), None),
+    };
+    // Derived entries are read-only: the expression is the truth.
+    if let serde_json::Value::String(s) = &current {
+        if s.starts_with('=') && s.len() > 1 {
+            return Err(anyhow::anyhow!(
+                "'{name}' is derived ({}); edit its expression in the recipe, not the value",
+                s
+            ));
+        }
+    }
+    if !value.is_number() && !value.is_string() && !value.is_boolean() {
+        return Err(anyhow::anyhow!("parameter values must be scalars"));
+    }
+    // Keep the value's type stable: a number parameter doesn't become a
+    // string by accident.
+    let same_type = (current.is_number() && value.is_number())
+        || (current.is_string() && value.is_string())
+        || (current.is_boolean() && value.is_boolean());
+    if !same_type {
+        return Err(anyhow::anyhow!(
+            "'{name}' is a {} parameter; got {}",
+            type_name_of(&current),
+            type_name_of(value)
+        ));
+    }
+    if let Some(nv) = value.as_f64() {
+        if let (Some(min), Some(max)) = (
+            meta.as_ref().and_then(|m| m.get("min")).and_then(|v| v.as_f64()),
+            meta.as_ref().and_then(|m| m.get("max")).and_then(|v| v.as_f64()),
+        ) {
+            if nv < min || nv > max {
+                return Err(anyhow::anyhow!(
+                    "'{name}' must be between {min} and {max}; got {nv}"
+                ));
+            }
+        }
+    }
+    if let Some(opts) = meta.as_ref().and_then(|m| m.get("options")).and_then(|v| v.as_array()) {
+        let member = opts
+            .iter()
+            .any(|o| scalar_eq(o, value));
+        if !member {
+            return Err(anyhow::anyhow!(
+                "'{name}' must be one of {}; got {}",
+                serde_json::to_string(opts)?,
+                value
+            ));
+        }
+    }
+    // Write the new value: into the metadata object if present, else
+    // replace the bare entry.
+    match entry {
+        serde_json::Value::Object(m) => {
+            m.insert("value".to_string(), value.clone());
+        }
+        slot => {
+            *slot = value.clone();
+        }
+    }
+    let new_value = value.clone();
+
+    let errors = scene_recipe::check::validate(&doc.recipe);
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "recipe validation failed:\n{}",
+            errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    write_recipe_doc(recipe_path, &doc)?;
+
+    // Re-render through the same library and rewrite the sibling glb.
+    let report = render_recipe_to_file(recipe_path)?;
+    Ok(ParamOutcome {
+        name: name.to_string(),
+        value: new_value,
+        out: report.out,
+        nodes: report.nodes,
+        bytes: report.bytes,
+        warnings: report.warnings,
+    })
+}
+
+/// Write a recipe document back canonically under the shebang (atomic
+/// rename). The canonical form preserves authored `="…"` references;
+/// only the params table is normalized from the typed model.
+fn write_recipe_doc(
+    recipe_path: &std::path::Path,
+    doc: &scene_recipe::parse::RecipeDoc,
+) -> anyhow::Result<()> {
+    let text = scene_recipe::parse::canonical_doc(doc)?;
+    let tmp_recipe = recipe_path.with_extension("scene.tmp");
+    std::fs::write(&tmp_recipe, &text)?;
+    std::fs::rename(&tmp_recipe, recipe_path)?;
+    Ok(())
+}
+
+fn type_name_of(v: &serde_json::Value) -> &'static str {
+    if v.is_number() {
+        "number"
+    } else if v.is_string() {
+        "string"
+    } else if v.is_boolean() {
+        "boolean"
+    } else {
+        "other"
+    }
+}
+
+/// Scalar equality that ignores number representation (2 vs 2.0).
+fn scalar_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    if let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) {
+        return x == y;
+    }
+    a == b
 }
 
 /// `GET /api/geo/providers` — the tile provider registry.
@@ -1574,6 +1818,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/envelope",
             get(get_project_envelope).post(post_project_envelope),
+        )
+        .route(
+            "/api/projects/params",
+            get(get_project_params).post(post_project_params),
         )
         .route("/api/geo/providers", get(get_geo_providers))
         .route("/api/geo/attribution", get(get_geo_attribution))
@@ -3673,5 +3921,109 @@ mod envelope_tests {
         // Recipe unchanged on disk.
         let after = std::fs::read_to_string(file.path()).unwrap();
         assert_eq!(before, after);
+    }
+}
+
+#[cfg(test)]
+mod params_tests {
+    use super::*;
+
+    fn temp_recipe() -> tempfile::NamedTempFile {
+        let src = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  "version": 1,
+  "params": {
+    "wall_height": { "value": 2.5, "min": 1.5, "max": 4.0, "step": 0.1, "label": "Wall height" },
+    "overhang": 0.3,
+    "cladding_height": "=wall_height + overhang",
+    "sheet": { "value": "custom-orb", "options": ["custom-orb", "trimdek"] }
+  },
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "points": [[0,0],[10,0],[10,8],[0,8]] } ] },
+      "structures": [
+        { "type": "post", "id": "p1", "height": "=cladding_height", "transform": { "t": [1, 0, 1] } }
+      ]
+    }
+  ]
+}
+"#;
+        let file = tempfile::NamedTempFile::with_suffix(".scene").expect("temp file");
+        std::fs::write(file.path(), src).expect("write");
+        file
+    }
+
+    #[test]
+    fn param_set_updates_value_and_rerenders() {
+        let file = temp_recipe();
+        let outcome = set_recipe_param(file.path(), "wall_height", &serde_json::json!(3.0))
+            .expect("set");
+        assert_eq!(outcome.value, serde_json::json!(3.0));
+        assert!(file.path().with_extension("glb").exists());
+        // Metadata preserved, value replaced, node field re-resolved.
+        let text = std::fs::read_to_string(file.path()).expect("read");
+        let recipe = scene_recipe::parse::parse_str(&text).expect("reparse");
+        let entry = recipe.params.get("wall_height").unwrap();
+        assert_eq!(entry.get("min"), Some(&serde_json::json!(1.5)));
+        assert_eq!(entry.get("value"), Some(&serde_json::json!(3.0)));
+        let post = &recipe.surfaces[0].structures[0];
+        assert_eq!(post.params.height, Some(3.3));
+        // The node keeps its reference in the written file — a second
+        // edit re-resolves (the params table is the only place values
+        // live).
+        assert!(text.contains("\"height\": \"=cladding_height\""));
+        set_recipe_param(file.path(), "wall_height", &serde_json::json!(2.0))
+            .expect("second set");
+        let text2 = std::fs::read_to_string(file.path()).expect("read");
+        let recipe2 = scene_recipe::parse::parse_str(&text2).expect("reparse");
+        assert_eq!(
+            recipe2.surfaces[0].structures[0].params.height,
+            Some(2.3)
+        );
+    }
+
+    #[test]
+    fn derived_param_is_read_only() {
+        let file = temp_recipe();
+        let err = set_recipe_param(file.path(), "cladding_height", &serde_json::json!(9.0))
+            .expect_err("derived must be read-only");
+        assert!(err.to_string().contains("derived"), "err: {err}");
+    }
+
+    #[test]
+    fn out_of_range_and_off_menu_values_rejected() {
+        let file = temp_recipe();
+        let err = set_recipe_param(file.path(), "wall_height", &serde_json::json!(9.0))
+            .expect_err("out of range");
+        assert!(err.to_string().contains("between"), "err: {err}");
+        let err = set_recipe_param(file.path(), "sheet", &serde_json::json!("kliplok"))
+            .expect_err("off menu");
+        assert!(err.to_string().contains("must be one of"), "err: {err}");
+    }
+
+    #[test]
+    fn type_changes_rejected_without_writes() {
+        let file = temp_recipe();
+        let before = std::fs::read_to_string(file.path()).unwrap();
+        let err = set_recipe_param(file.path(), "overhang", &serde_json::json!("wide"))
+            .expect_err("type change");
+        assert!(err.to_string().contains("number parameter"), "err: {err}");
+        let after = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn chooser_member_accepted_and_metadata_kept() {
+        let file = temp_recipe();
+        let outcome =
+            set_recipe_param(file.path(), "sheet", &serde_json::json!("trimdek")).expect("set");
+        assert_eq!(outcome.value, serde_json::json!("trimdek"));
+        let text = std::fs::read_to_string(file.path()).expect("read");
+        let recipe = scene_recipe::parse::parse_str(&text).expect("reparse");
+        let entry = recipe.params.get("sheet").unwrap();
+        assert_eq!(entry.get("value"), Some(&serde_json::json!("trimdek")));
+        assert!(entry.get("options").is_some());
     }
 }

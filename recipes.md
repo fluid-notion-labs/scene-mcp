@@ -64,9 +64,19 @@ Rules:
   - expression (`"=wall_height / 2"`) → computed number.
 - Derived parameters may reference other derived parameters; resolution
   is lazy and cycles are reported with the chain (`a → b → a`).
-- The `params` table is the source of truth: `--print` keeps the
-  expressions you wrote, while node fields print as resolved numbers,
-  so canonical output round-trips unchanged.
+- The `params` tables are the source of truth: canonical output (`--print`)
+  keeps **all** `="…"` references — node fields included — and normalizes
+  only the params tables. Editing a parameter value (in the file or via
+  the API) re-resolves the whole tree on the next load.
+- Parameter values may be **self-describing** for editors: a metadata
+  object `{value, min, max, step, options, label, unit}` — numeric
+  `min/max/step` give sliders, `options` gives a chooser (the value must
+  be one of them). Plain scalars and `="…"` expressions work as before;
+  metadata entries evaluate their inner `value`.
+- The API exposes editable parameters at `GET /api/projects/params`
+  (resolved values + metadata, derived entries flagged) and updates one
+  value at `POST /api/projects/params` (derived entries are read-only;
+  range and options are enforced server-side).
 
 Use parameters for anything you would tune interactively (heights,
 spacings, profile choice); the viewer's param editing and the voxel
@@ -136,7 +146,8 @@ Rules:
 - `envelope_*` names are reserved: the authored `params` table may not
   shadow them.
 - `--print` keeps the envelope verbatim; built-ins are recomputed on
-  every load, so canonical form stays a fixed point.
+  every load, so canonical form stays a fixed point (node references
+  preserved — see Parameters).
 - `--check` validates the box (positive voxel, min below max per axis).
 - The renderer does not clip structures to the envelope (yet) — it is
   a parameter source and record of intent; the viewer draws it as a

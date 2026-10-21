@@ -16,6 +16,22 @@ pub const SHEBANG: &str = "#!/usr/bin/env -S cargo run -q -p scene-recipe --";
 /// throughout the body are substituted with resolved values, so the typed
 /// model and every consumer see plain numbers/strings/booleans.
 pub fn parse_str(src: &str) -> Result<Recipe, RecipeError> {
+    parse_doc(src).map(|doc| doc.recipe)
+}
+
+/// A parsed recipe plus its raw, pre-substitution JSON body. Rendering and
+/// validation use the typed recipe; write-backs mutate the raw body and
+/// print via `canonical_doc`, so `="…"` references in node fields and
+/// surface `derive` tables survive round-trips — the params tables stay
+/// the single place where values live.
+pub struct RecipeDoc {
+    pub recipe: Recipe,
+    /// Pre-substitution body (comments stripped; not normalized).
+    pub raw: serde_json::Value,
+}
+
+/// Parse a recipe, keeping both the typed model and the raw body.
+pub fn parse_doc(src: &str) -> Result<RecipeDoc, RecipeError> {
     let json = strip(src);
     let mut body: serde_json::Value = serde_json::from_str(&json)?;
     // Version check before the param pass (missing version defaults to
@@ -28,9 +44,10 @@ pub fn parse_str(src: &str) -> Result<Recipe, RecipeError> {
             });
         }
     }
+    let raw = body.clone();
     params::resolve_body(&mut body)?;
     let recipe: Recipe = serde_json::from_value(body)?;
-    Ok(recipe)
+    Ok(RecipeDoc { recipe, raw })
 }
 
 /// Parse a recipe from bytes (file or stdin).
@@ -99,10 +116,30 @@ pub fn canonical(recipe: &Recipe) -> Result<String, RecipeError> {
     Ok(format!("{SHEBANG}\n{body}\n"))
 }
 
+/// Canonical form preserving references: the raw body (node `="…"` refs
+/// and surface `derive` tables stay authored) with the `params` table
+/// normalized from the typed model. Empty params tables are dropped, like
+/// the typed model's serialization. Round-trips through `parse_doc`
+/// unchanged, and re-rendering after any params edit resolves the same
+/// nodes — the tables are the only place values live.
+pub fn canonical_doc(doc: &RecipeDoc) -> Result<String, RecipeError> {
+    let mut body = doc.raw.clone();
+    if let Some(map) = body.as_object_mut() {
+        if doc.recipe.params.is_empty() {
+            map.remove("params");
+        } else {
+            map.insert("params".to_string(), serde_json::to_value(&doc.recipe.params)?);
+        }
+    }
+    let text = serde_json::to_string_pretty(&body)?;
+    Ok(format!("{SHEBANG}\n{text}\n"))
+}
+
 /// Convenience: parse then canonicalize (parse → print → parse identical).
+/// Reference-preserving: see `canonical_doc`.
 pub fn canonicalize(src: &str) -> Result<String, RecipeError> {
-    let recipe = parse_str(src)?;
-    canonical(&recipe)
+    let doc = parse_doc(src)?;
+    canonical_doc(&doc)
 }
 
 /// Generate the JSON Schema for recipe v1 (for editors and `--check`
@@ -155,11 +192,11 @@ mod tests {
     #[test]
     fn canonical_round_trip() {
         let recipe = parse_str(SAMPLE).unwrap();
-        let canon = canonical(&recipe).unwrap();
+        let canon = canonicalize(SAMPLE).unwrap();
         let again = parse_str(&canon).unwrap();
         assert_eq!(recipe, again);
         // Canonical form is a fixed point.
-        let canon2 = canonical(&again).unwrap();
+        let canon2 = canonicalize(&canon).unwrap();
         assert_eq!(canon, canon2);
         assert!(canon.starts_with("#!/usr/bin/env -S cargo run -q -p scene-recipe --\n"));
     }
@@ -233,15 +270,29 @@ mod tests {
     #[test]
     fn params_canonical_fixed_point() {
         let recipe = parse_str(PARAM_SAMPLE).unwrap();
-        let canon = canonical(&recipe).unwrap();
+        let canon = canonicalize(PARAM_SAMPLE).unwrap();
         let again = parse_str(&canon).unwrap();
         assert_eq!(recipe, again);
-        let canon2 = canonical(&again).unwrap();
+        let canon2 = canonicalize(&canon).unwrap();
         assert_eq!(canon, canon2);
-        // The table keeps its expressions; nodes carry resolved numbers.
+        // Node fields keep their references — the params table is the
+        // single place values live, so edits re-resolve the tree.
         assert!(canon.contains("=wall_height + overhang"));
-        // 2.5 + 0.25 is exactly representable in f32, so it prints clean.
-        assert!(canon.contains("\"height\": 2.75"));
+        assert!(canon.contains("\"height\": \"=cladding_height\""));
+    }
+
+    #[test]
+    fn canonical_writeback_keeps_refs_live() {
+        // Simulates a params edit: mutate the typed table (as the API
+        // does), print canonical, reparse — the changed value must
+        // re-resolve the node fields.
+        let mut doc = parse_doc(PARAM_SAMPLE).unwrap();
+        doc.recipe.params["wall_height"] = serde_json::json!(3.0);
+        let canon = canonical_doc(&doc).unwrap();
+        let again = parse_str(&canon).unwrap();
+        let post = &again.surfaces[0].structures[0];
+        assert_eq!(post.params.height, Some(3.25));
+        assert_eq!(post.transform.as_ref().unwrap().t, Some([1.5, 0.0, 2.0]));
     }
 
     #[test]
@@ -302,11 +353,11 @@ mod tests {
     #[test]
     fn surface_derive_canonical_fixed_point() {
         let recipe = parse_str(DERIVE_SAMPLE).unwrap();
-        let canon = canonical(&recipe).unwrap();
+        let canon = canonicalize(DERIVE_SAMPLE).unwrap();
         assert!(canon.contains("=wall_height + overhang"));
         let again = parse_str(&canon).unwrap();
         assert_eq!(recipe, again);
-        assert_eq!(canonical(&again).unwrap(), canon);
+        assert_eq!(canonicalize(&canon).unwrap(), canon);
     }
 
     #[test]
@@ -402,10 +453,10 @@ mod tests {
     #[test]
     fn envelope_canonical_fixed_point() {
         let recipe = parse_str(ENVELOPE_SAMPLE).unwrap();
-        let canon = canonical(&recipe).unwrap();
+        let canon = canonicalize(ENVELOPE_SAMPLE).unwrap();
         let again = parse_str(&canon).unwrap();
         assert_eq!(recipe, again);
-        assert_eq!(canon, canonical(&again).unwrap());
+        assert_eq!(canon, canonicalize(&canon).unwrap());
         assert!(canon.contains("\"voxel\": 0.1"));
         assert!(canon.contains("=envelope_width"));
     }

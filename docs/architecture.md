@@ -757,9 +757,19 @@ entries #62–#63.
   (node params, transforms, surface params, arrays) is a reference; the
   parser evaluates the table (lazy dependency resolution, cycle and
   unknown-name errors) and substitutes resolved values before typed
-  deserialization, so every consumer sees plain numbers. The table itself
-  round-trips verbatim — expressions survive `--print`, and once node
-  refs are substituted the canonical form is a fixed point. Identifiers
+  deserialization, so every consumer sees plain numbers. Canonical
+  output preserves the references — `parse_doc` keeps the pre-substitution
+  body alongside the typed model, and `canonical_doc` writes it back with
+  only the params tables normalized, so the tables are the single place
+  values live: editing a parameter re-resolves the tree on the next load
+  (the earlier design of substituting node refs into the canonical form
+  froze parametric edits on first write-back — fixed). Entries may also
+  be self-describing metadata objects `{value, min, max, step, options,
+  label, unit}`; `describe` exposes resolved values + metadata for UIs,
+  and the scene-api `GET/POST /api/projects/params` endpoints read and
+  update single values server-side (derived entries read-only, range and
+  options enforced; write-backs go through `write_recipe_doc` so node
+  references survive). Identifiers
   are snake_case (`[A-Za-z_][A-Za-z0-9_]*`; kebab would collide with
   minus), and bare-identifier references pass non-numeric values through
   (e.g. `"sheet": "=profile"`). Each surface may also carry a `derive`
@@ -767,7 +777,8 @@ entries #62–#63.
   top-level scope (params + envelope built-ins), in effect for the
   surface's whole subtree, extending it (shadowing is an error,
   `derive` elsewhere in the tree is rejected at parse time) and
-  round-tripping verbatim like the top-level table.
+  round-tripping verbatim like the top-level table (all preserved in the
+  reference-keeping canonical form).
 - **Envelope** (optional top-level section): a voxel-aligned build
   envelope `{voxel, min, max}` selected in the viewer's voxels view
   (100/150 mm voxels, world-metre corners). It injects the built-in
