@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      /* Styles for the loading screen */
+      :root {
+        --web-bg-color: #2b2c2f;
+        --web-color: white;
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        border: 0;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+      }
+
+      .center {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        flex-direction: column;
+      }
+
+      body {
+        background-color: var(--web-bg-color);
+        color: var(--web-color);
+      }
+
+      .spinner {
+        width: 128px;
+        height: 128px;
+        border: 64px solid transparent;
+        border-bottom-color: #ececec;
+        border-right-color: #b2b2b2;
+        border-top-color: #787878;
+        border-radius: 50%;
+        box-sizing: border-box;
+        animation: spin 1.2s linear infinite;
+      }
+
+      @keyframes spin {
+        0% {
+          transform: rotate(0deg);
+        }
+
+        100% {
+          transform: rotate(360deg);
+        }
+      }
+
+      /* The canvas takes keyboard focus for bevy input handling; without
+         this the browser paints the OS focus ring (orange in Yaru) around
+         the whole viewport. */
+      canvas:focus,
+      canvas:focus-visible {
+        outline: none;
+      }
+
+      /* Avoid the inline-element baseline gap below the canvas. */
+      canvas {
+        display: block;
+      }
+    </style>
+  <title>scene-mcp viewer3</title></head>
+
+  <body class="center">
+    <noscript>JavaScript support is required to run this app</noscript>
+    <div id="loading-screen" class="center">
+      <span class="spinner"></span>
+    </div>
+
+    <script type="module">
+      // Automatically restart the audio context after user interaction
+      // Needs to be executed _before_ the game is loaded
+      // Taken from https://developer.chrome.com/blog/web-audio-autoplay/#moving-forward
+      (function () {
+        // An array of all contexts to resume on the page
+        const audioContextList = [];
+
+        // An array of various user interaction events we should listen for
+        const userInputEventNames = [
+          "click",
+          "contextmenu",
+          "auxclick",
+          "mousedown",
+          "keydown",
+          "touchstart"
+        ];
+
+        // A proxy function to ensure the context is only resumed if the
+        // audio context state is 'suspended'.
+        function resumeContext(ctx) {
+          if (ctx.state === "suspended") {
+            ctx.resume();
+          }
+        }
+
+        // We bind the resume function for each user interaction
+        // event on the page
+        userInputEventNames.forEach((eventName) => {
+          document.addEventListener(eventName, resumeAllContexts);
+        });
+
+        function resumeAllContexts() {
+          audioContextList.forEach(resumeContext);
+
+          // We only need to resume the contexts once
+          userInputEventNames.forEach((eventName) => {
+            document.removeEventListener(eventName, resumeAllContexts);
+          });
+        }
+
+        // We need to be notified when new audio contexts are created,
+        // since the game may create them at any time
+        const originalCreateAudioContext = window.AudioContext;
+        const originalCreateOfflineAudioContext = window.OfflineAudioContext;
+
+        function trackAudioContextCreation(contextConstructor) {
+          return function (...args) {
+            const audioContext = new contextConstructor(...args);
+            audioContextList.push(audioContext);
+            return audioContext;
+          };
+        }
+
+        window.AudioContext = trackAudioContextCreation(
+          originalCreateAudioContext,
+        );
+        window.OfflineAudioContext = trackAudioContextCreation(
+          originalCreateOfflineAudioContext,
+        );
+      })();
+    </script>
+
+    <script type="module">
+      // Starting the game
+      import init from "{% entrypoint %}.js";
+      init().catch((error) => {
+        if (
+          !error.message.startsWith(
+            "Using exceptions for control flow, don't mind me. This isn't actually an error!"
+          )
+        ) {
+          throw error;
+        }
+      });
+    </script>
+
+    <script type="module">
+      // Hide loading screen when the game starts.
+      const loading_screen = document.getElementById("loading-screen");
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const addedNode of record.addedNodes) {
+            if (addedNode instanceof HTMLCanvasElement) {
+              if (addedNode.innerText.trim().length === 0) {
+                // Add compatibility note
+                addedNode.innerText =
+                  "Canvas support is required to run this app";
+              }
+
+              // A new canvas has been created, which means that the game has been loaded
+              // Hide the loading screen!
+              loading_screen.style.display = "none";
+              observer.disconnect();
+              return;
+            }
+          }
+        }
+      });
+
+      observer.observe(document.body, {
+        subtree: false,
+        childList: true,
+        attributes: false,
+        characterData: false,
+      });
+    </script>
+  </body>
+</html>
