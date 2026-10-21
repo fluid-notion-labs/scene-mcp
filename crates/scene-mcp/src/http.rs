@@ -8,9 +8,11 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(4);
 
-/// Base URL of scene-api, e.g. `http://127.0.0.1:8787`. `None` = relay
-/// disabled (no env vars set). `SCENE_API_BASE` wins; otherwise derived
-/// from `SCENE_API_URL` by stripping its `/api/scene` suffix.
+/// Base URL of scene-api, e.g. `http://127.0.0.1:8790`. `None` = relay
+/// disabled (no env vars set). `SCENE_API_BASE` wins; then `SCENE_API_URL`
+/// (stripping its `/api/scene` suffix); then discovery: the port that a
+/// scene-api in this checkout actually bound, recorded in
+/// `.scene-api-port` by the `scene-ports` crate.
 pub fn api_base() -> Option<String> {
     if let Ok(base) = std::env::var("SCENE_API_BASE") {
         let base = base.trim().trim_end_matches('/').to_string();
@@ -18,13 +20,13 @@ pub fn api_base() -> Option<String> {
             return Some(base);
         }
     }
-    std::env::var("SCENE_API_URL")
-        .ok()
-        .and_then(|url| {
-            url.trim()
-                .strip_suffix("/api/scene")
-                .map(|s| s.trim_end_matches('/').to_string())
-        })
+    if let Ok(url) = std::env::var("SCENE_API_URL") {
+        if let Some(base) = url.trim().strip_suffix("/api/scene") {
+            return Some(base.trim_end_matches('/').to_string());
+        }
+    }
+    scene_ports::read_saved_port()
+        .map(|port| format!("http://127.0.0.1:{port}"))
 }
 
 /// GET, body as lossy UTF-8 text (JSON endpoints).

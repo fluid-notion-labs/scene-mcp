@@ -22,3 +22,6 @@ work-backup/
 
 # bevy viewer3 staged bundle (wasm too big to commit; tools/build-viewer3.sh)
 web/viewer3/
+
+# port scene-api bound in this checkout (derived from path; scene-ports)
+.scene-api-port

@@ -91,8 +91,15 @@ fn main() {
     // Web: same-origin by default — the viewer is served by scene-api
     // itself, so /api/... needs no host override. (A ?api= query param
     // could override later.)
+    // Native: discover the port scene-api in this checkout actually
+    // bound (.scene-api-port, written by the scene-ports crate), so the
+    // viewer follows the derived port without a --api flag.
     #[cfg(not(target_arch = "wasm32"))]
-    let api_base = api_base.unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
+    let api_base = api_base.unwrap_or_else(|| {
+        scene_ports::read_saved_port()
+            .map(|port| format!("http://127.0.0.1:{port}"))
+            .unwrap_or_else(|| "http://127.0.0.1:8790".to_string())
+    });
     #[cfg(target_arch = "wasm32")]
     let api_base = api_base.unwrap_or_else(|| {
         web_sys::window()

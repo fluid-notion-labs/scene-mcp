@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 scene-core.workspace = true
+scene-ports.workspace = true
 scene-gltf.workspace = true
 glam.workspace = true
 serde.workspace = true

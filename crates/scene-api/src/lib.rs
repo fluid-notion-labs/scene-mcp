@@ -23,8 +23,6 @@ use std::sync::{Arc, Mutex};
 use tokio_stream::StreamExt;
 use tower_http::services::ServeDir;
 
-pub const DEFAULT_ADDR: &str = "0.0.0.0:8787";
-
 /// Shared scene state (clonable handle; handlers share one scene).
 /// `photo_rev` increments on every photo-list or photo-camera change, so
 /// SSE clients can refresh their photo overlays (e.g. camera gizmos).
