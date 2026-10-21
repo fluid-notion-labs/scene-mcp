@@ -7,10 +7,21 @@
   let expanded = $state(depth < 1);
   const hasKids = $derived(node.children && node.children.length > 0);
   const label = $derived(node.userData?.part?.label);
+  const isHidden = $derived(!!app.hidden[node.uuid]);
 
   function toggle(e) {
     e.stopPropagation();
     expanded = !expanded;
+  }
+
+  // Hide/show this node in the 3D scene. node.visible is the three.js
+  // source of truth (subtree hides with the parent); app.hidden mirrors it
+  // so the eye state renders reactively.
+  function toggleVisible(e) {
+    e.stopPropagation();
+    const hidden = !isHidden;
+    app.hidden[node.uuid] = hidden;
+    node.visible = !hidden;
   }
 
   function click() {
@@ -23,6 +34,7 @@
 </script>
 
 <button type="button" class="row" class:selected={app.selection?.uuid === node.uuid}
+  class:hidden={isHidden}
   style="padding-left: {depth * 14}px" onclick={click} aria-label={node.name || 'node'}>
   <span class="caret" role="button" tabindex="0" onclick={toggle} aria-label="toggle">
     {hasKids ? (expanded ? '▾' : '▸') : ''}
@@ -32,6 +44,10 @@
   </span>
   <span class="kind">
     {node.isMesh ? (node.userData?.part ? 'part' : 'mesh') : hasKids ? 'group' : ''}
+  </span>
+  <span class="eye" role="button" tabindex="0" class:off={isHidden}
+    onclick={toggleVisible} aria-label={isHidden ? 'show' : 'hide'} title={isHidden ? 'show in scene' : 'hide from scene'}>
+    👁
   </span>
 </button>
 
@@ -65,6 +81,24 @@
   }
   .row.selected {
     background: #3a4a5a;
+  }
+  .row.hidden .name {
+    opacity: 0.4;
+    text-decoration: line-through;
+  }
+  .eye {
+    flex-shrink: 0;
+    font-size: 11px;
+    opacity: 0.45;
+    cursor: pointer;
+    padding: 0 2px;
+  }
+  .eye:hover {
+    opacity: 1;
+  }
+  .eye.off {
+    opacity: 0.2;
+    filter: grayscale(1);
   }
   .caret {
     display: inline-block;

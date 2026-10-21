@@ -142,33 +142,15 @@
     </details>
 
     <details open>
-      <summary>Settings</summary>
+      <summary>Scene</summary>
       <div class="section">
-        <label>
-          ambient
-          <input type="range" min="0" max="2" step="0.05" bind:value={app.settings.ambient} />
-          {app.settings.ambient.toFixed(2)}
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.directional} />
-          directional
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.axesWidget} />
-          axes widget
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.northWidget} />
-          north widget
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.grid} />
-          grid
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.doubleSided} />
-          double-sided
-        </label>
+        {#if app.model.loading}
+          <p class="muted">loading…</p>
+        {:else if app.model.error}
+          <p class="error">{app.model.error}</p>
+        {:else}
+          <SceneTree />
+        {/if}
       </div>
     </details>
 
@@ -277,15 +259,33 @@
     </details>
 
     <details open>
-      <summary>Scene</summary>
+      <summary>Settings</summary>
       <div class="section">
-        {#if app.model.loading}
-          <p class="muted">loading…</p>
-        {:else if app.model.error}
-          <p class="error">{app.model.error}</p>
-        {:else}
-          <SceneTree />
-        {/if}
+        <label>
+          ambient
+          <input type="range" min="0" max="2" step="0.05" bind:value={app.settings.ambient} />
+          {app.settings.ambient.toFixed(2)}
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.directional} />
+          directional
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.axesWidget} />
+          axes widget
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.northWidget} />
+          north widget
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.grid} />
+          grid
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.doubleSided} />
+          double-sided
+        </label>
       </div>
     </details>
 

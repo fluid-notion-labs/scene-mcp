@@ -37,6 +37,7 @@ export function getModelRoot() {
 
 export function setModelRoot(root) {
   modelRoot = root;
+  app.hidden = {}; // new model: fresh visibility state
 }
 
 function initApp() {
@@ -54,6 +55,7 @@ function initApp() {
     entities: null, // /api/entities tree: project → model → scan
     soloKey: null, // "show only this" entity key (transient)
     selection: null,
+    hidden: {}, // { uuid: true } nodes hidden from the scene via the tree panel (transient)
     settings: persisted('viewer2.settings', {
       ambient: 0.6,
       directional: true,
