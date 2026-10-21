@@ -24,6 +24,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 crossbeam-channel = "0.5.17"
 scene-core = { path = "../scene-core" }
+scene-ports = { path = "../scene-ports" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # webgl2 renderer for browsers (webgpu is bevy's default wasm renderer;

@@ -191,15 +191,19 @@ def _match_dim_line(segs: list[Seg], val: float, cx: float, cy: float,
             dist = abs((x1 + x2) / 2 - cx)
             if length < 50 or max(y1, y2) < cy - 20 or min(y1, y2) > cy + 20:
                 continue
-        cands.append((length, dist, s))
+        axial = abs((x1 + x2) / 2 - cx) if horizontal else abs((y1 + y2) / 2 - cy)
+        cands.append((length, dist, axial, s))
     if not cands:
         return None
-    # prefer: fully arrowheaded lines, then closest to the text, then longest
+    # prefer: text at the line's midpoint (dimension labels are centred on
+    # their line — the strongest signal), then perpendicular distance, then
+    # arrowheads, then length. Nested dimension lines make longer-but-farther
+    # lines a real trap.
     def rank(item):
-        length, dist, s = item
-        return (-_arrowhead_count(s, segs), dist, -length)
+        length, dist, axial, s = item
+        return (round(axial, 1), round(dist, 1), -_arrowhead_count(s, segs), -length)
     cands.sort(key=rank)
-    length, dist, s = cands[0]
+    length, dist, axial, s = cands[0]
     return length, s
 
 
@@ -223,6 +227,22 @@ def cmd_dims(args):
         ratios.append(ratio)
         print(f"  {val:>12,.2f} mm  ->  {length:8.2f}pt  {ratio:7.4f} mm/pt  "
               f"line ({seg[0]:.1f},{seg[1]:.1f})-({seg[2]:.1f},{seg[3]:.1f})")
+    if len(ratios) > 1 and max(ratios) / min(ratios) > 1.05:
+        # estimates disagree: a match grabbed a neighbouring dimension line.
+        # Vote by roundness — the true scale maps wall lengths to round mm.
+        black = [s for s in segs if s[5] == "(0.000,0.000,0.000)"]
+        widths = collections.Counter(round(s[4], 2) for s in black)
+        wc = widths.most_common(1)[0][0]
+        lens = [abs(s[2] - s[0]) or abs(s[3] - s[1]) for s in black
+                if round(s[4], 2) == wc]
+        lens = [l for l in lens if l > 10]
+        def roundness(r):
+            hits = sum(1 for l in lens
+                       if abs(l * r / 100 - round(l * r / 100)) < 0.02)
+            return hits
+        best = max(ratios, key=roundness)
+        print(f"  estimates disagree; roundness vote -> {best:.4f} mm/pt")
+        ratios = [best]
     if ratios:
         med = statistics.median(ratios)
         print(f"  proposed scale: {med:.4f} mm/pt "

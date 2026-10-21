@@ -1,0 +1,11 @@
+[package]
+name = "scene-ports"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic per-checkout dev ports for the scene-mcp workspace"
+
+[dependencies]
+# The scheme (repo ranges + checkout hashing + registry) lives in the
+# standalone project-ports project; path works for any checkout under
+# explorations/.
+project-ports = { path = "../../../../nursery/project-ports" }

@@ -13,6 +13,12 @@
     {#if app.selection.sceneId !== undefined}
       <span class="meta">scene_id: {app.selection.sceneId}</span>
     {/if}
+    {#if app.selection.verts !== null}
+      <span class="meta"
+        >verts: {app.selection.verts.toLocaleString()} · faces:
+        {app.selection.faces.toLocaleString()}</span
+      >
+    {/if}
     {#if app.selection.part}
       <span class="meta">part: {app.selection.part.part_id}</span>
       {#if app.selection.part.label}

@@ -417,11 +417,32 @@ export function selectObject(obj) {
       break;
     }
   }
+  // Mesh stats for the info card: sum over every mesh under the selected node.
+  let verts = null;
+  let faces = null;
+  if (node.isMesh || node.children?.length) {
+    let v = 0;
+    let f = 0;
+    let any = false;
+    node.traverse((o) => {
+      const pos = o.isMesh && o.geometry?.attributes?.position;
+      if (!pos) return;
+      any = true;
+      v += pos.count;
+      f += o.geometry.index ? o.geometry.index.count / 3 : pos.count / 3;
+    });
+    if (any) {
+      verts = v;
+      faces = Math.round(f);
+    }
+  }
   app.selection = {
     uuid: node.uuid,
     name: node.name || '(unnamed)',
     sceneId: node.userData?.scene_id,
     part: node.userData?.part,
+    verts,
+    faces,
   };
 }
 
