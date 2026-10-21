@@ -1672,10 +1672,70 @@ fn render_recipe_to_file(recipe_path: &std::path::Path) -> anyhow::Result<Render
                 .join("\n")
         ));
     }
-    let mut scene = scene_core::Scene::new();
-    let report = scene_recipe::render::render(&recipe, &mut scene)?;
-    let bytes = scene_gltf::export_glb_bytes(&scene)?;
+    // Reconciliation: when the sibling artifact exists, adopt it as the
+    // base, clear the recipe-owned scope, and render into what remains —
+    // hand-built content (imports, fences, anything not recipe-owned)
+    // survives. A file without the ownership marker has no owned scope
+    // yet: its whole content is preserved on the first render.
     let out = recipe_path.with_extension("glb");
+    let mut scene = scene_core::Scene::new();
+    if out.exists() {
+        let bytes = std::fs::read(&out)
+            .map_err(|e| anyhow::anyhow!("reading existing artifact {}: {e}", out.display()))?;
+        let mut old = scene_gltf::import_glb_bytes(&bytes)
+            .map_err(|e| anyhow::anyhow!("parsing existing artifact {}: {e}", out.display()))?;
+        // The marker holds stable ids (`extras.scene_id`, which survive
+        // export/import), not arena slots — arena ids shift with DFS
+        // reindexing and free-list reuse.
+        let owned: std::collections::HashSet<u32> = old.recipe_owned.iter().copied().collect();
+        let doomed: Vec<u32> = old
+            .arena
+            .root()
+            .children
+            .iter()
+            .copied()
+            .filter(|id| {
+                old.arena
+                    .get(*id)
+                    .and_then(|n| n.scene_id)
+                    .is_some_and(|sid| owned.contains(&sid))
+            })
+            .collect();
+        for id in doomed {
+            let _ = old.delete(id); // gone by hand? fine, the slot frees
+        }
+        // A recipe declaring a boundary surface owns the boundary data:
+        // start clean so re-renders don't accumulate duplicates.
+        if recipe
+            .surfaces
+            .iter()
+            .any(|s| s.kind == scene_recipe::model::SurfaceKind::Boundary)
+        {
+            old.boundaries.clear();
+        }
+        scene = old;
+    }
+    let prior_roots: std::collections::HashSet<u32> =
+        scene.arena.root().children.iter().copied().collect();
+    let report = scene_recipe::render::render(&recipe, &mut scene)?;
+    scene.recipe_owned = scene
+        .arena
+        .root()
+        .children
+        .iter()
+        .copied()
+        .filter(|id| !prior_roots.contains(id))
+        // Record the stable id exactly as it will be exported
+        // (`extras.scene_id` = scene_id when set, else the arena slot).
+        .map(|id| {
+            scene
+                .arena
+                .get(id)
+                .and_then(|n| n.scene_id)
+                .unwrap_or(id)
+        })
+        .collect();
+    let bytes = scene_gltf::export_glb_bytes(&scene)?;
     // Atomic rename so a crash never leaves a half-written artifact.
     let tmp = out.with_extension("glb.tmp");
     std::fs::write(&tmp, &bytes)?;

@@ -16,6 +16,13 @@ pub struct Scene {
     /// files and fresh scenes.
     #[serde(default)]
     pub boundaries: Vec<Boundary>,
+    /// Root node ids of the recipe-owned generation scope: content a
+    /// recipe render created and may clear on the next run. Persisted in
+    /// glTF scene extras so a later render clears exactly these and
+    /// preserves hand-built content. Empty for fresh scenes, foreign
+    /// files, and artifacts not (yet) recipe-backed.
+    #[serde(default)]
+    pub recipe_owned: Vec<NodeId>,
 }
 
 /// One settable boundary line: a closed polygon on the ground plane
@@ -61,7 +68,7 @@ pub struct BomEntry {
 
 impl Scene {
     pub fn new() -> Self {
-        Scene { arena: NodeArena::new(), boundaries: Vec::new() }
+        Scene { arena: NodeArena::new(), boundaries: Vec::new(), recipe_owned: Vec::new() }
     }
 
     /// Replace all boundaries; returns the previous count.

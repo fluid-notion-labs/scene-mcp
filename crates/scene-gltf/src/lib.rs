@@ -22,7 +22,23 @@ const GLB_MAGIC: u32 = 0x46546C67; // "glTF"
 pub fn export_glb_bytes(scene: &scene_core::Scene) -> anyhow::Result<Vec<u8>> {
     let (root, bin) = build_gltf_root(scene)?;
     let mut json_bytes = Vec::new();
-    root.to_writer(&mut json_bytes)?;
+    if root.nodes.is_empty() {
+        // gltf-json skips an empty `nodes` (root and per-scene) when
+        // serializing, but its own deserializer requires the key — patch it
+        // back in so mesh-less artifacts (boundaries-only recipe renders)
+        // round-trip through import.
+        let mut value = serde_json::to_value(&root)?;
+        let obj = value.as_object_mut().ok_or_else(|| anyhow::anyhow!("gltf root is not an object"))?;
+        obj.entry("nodes").or_insert_with(|| json!([]));
+        if let Some(scenes) = obj.get_mut("scenes").and_then(|s| s.as_array_mut()) {
+            for sc in scenes.iter_mut().filter_map(|s| s.as_object_mut()) {
+                sc.entry("nodes").or_insert_with(|| json!([]));
+            }
+        }
+        serde_json::to_writer(&mut json_bytes, &value)?;
+    } else {
+        root.to_writer(&mut json_bytes)?;
+    }
     write_glb(&json_bytes, &bin)
 }
 
@@ -49,7 +65,11 @@ pub fn import_glb(path: &Path) -> anyhow::Result<scene_core::Scene> {
 
 pub fn import_glb_bytes(bytes: &[u8]) -> anyhow::Result<scene_core::Scene> {
     let gltf = gltf::Gltf::from_slice(bytes).context("parsing GLB")?;
-    if gltf.blob.is_none() {
+    // A blob-less GLB is accepted when it carries no mesh data — our own
+    // boundaries-only artifacts export with an empty buffer and no BIN
+    // chunk. Anything with meshes but no binary chunk is an external-buffer
+    // .gltf, which stays unsupported in v0.
+    if gltf.blob.is_none() && gltf.document.meshes().next().is_some() {
         bail!("GLB has no binary chunk; external-buffer .gltf files are not supported in v0");
     }
     let document = &gltf.document;
@@ -70,6 +90,10 @@ pub fn import_glb_bytes(bytes: &[u8]) -> anyhow::Result<scene_core::Scene> {
         if let Some(list) = parsed.get("boundaries") {
             out.boundaries =
                 serde_json::from_value(list.clone()).context("parsing scene boundaries")?;
+        }
+        if let Some(list) = parsed.get("recipe_owned") {
+            out.recipe_owned =
+                serde_json::from_value(list.clone()).context("parsing recipe_owned scope")?;
         }
     }
     Ok(out)
@@ -447,11 +471,17 @@ fn build_gltf_root(scene: &scene_core::Scene) -> anyhow::Result<(GltfRoot, Vec<u
         extras: None,
     };
     root.scene = Some(Index::new(0));
-    // Scene-level extras: boundaries (empty vec stays absent, so foreign
-    // files and simple scenes keep a clean extras map).
-    let scene_extras = (!scene.boundaries.is_empty())
+    // Scene-level extras: boundaries + recipe-owned scope (empty ones stay
+    // absent, so foreign files and simple scenes keep a clean extras map).
+    let scene_extras = (!scene.boundaries.is_empty() || !scene.recipe_owned.is_empty())
         .then(|| {
-            let extras = json!({ "boundaries": scene.boundaries });
+            let mut extras = serde_json::Map::new();
+            if !scene.boundaries.is_empty() {
+                extras.insert("boundaries".into(), json!(scene.boundaries));
+            }
+            if !scene.recipe_owned.is_empty() {
+                extras.insert("recipe_owned".into(), json!(scene.recipe_owned));
+            }
             serde_json::value::RawValue::from_string(serde_json::to_string(&extras)?)
         })
         .transpose()?;
