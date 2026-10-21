@@ -1034,6 +1034,7 @@ pub fn router(state: AppState) -> Router {
         .nest_service("/viewer3", static_dir("web/viewer3"))
         .nest_service("/fixtures", static_dir("fixtures"))
         .nest_service("/work", static_dir("work"))
+        .layer(middleware::from_fn(viewer3_no_cache))
         .layer(middleware::from_fn(cors))
         .with_state(state)
 }
@@ -2895,6 +2896,24 @@ fn cors_json<T: serde::Serialize>(value: T) -> Response {
 
 fn internal(e: impl std::fmt::Display) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")).into_response()
+}
+
+/// Cache busting for /viewer3 (bevy wasm bundle): the staged files keep
+/// fixed names (the wasm-bindgen glue hardcodes bevy-viewer_bg.wasm, so
+/// renaming for cache-bust hashes would mean patching generated JS).
+/// no-cache forces revalidation each load — ServeDir answers 304 via
+/// Last-Modified when unchanged, and the browser re-downloads only when
+/// a rebuild actually changed the file.
+async fn viewer3_no_cache(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_owned();
+    let mut res = next.run(req).await;
+    if path.starts_with("/viewer3") {
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        );
+    }
+    res
 }
 
 async fn cors(req: Request, next: Next) -> Response {
