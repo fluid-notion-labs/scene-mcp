@@ -2,7 +2,7 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary, toggleSegment, fetchEnvelope, saveEnvelope } from './store.svelte.js';
+  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary, toggleSegment, fetchEnvelope, saveEnvelope, annotationPrefix, ANNOTATION_GROUPS } from './store.svelte.js';
   import { TransformModal, transformOf, isTypingTarget, lastMouse } from './transformModal.js';
 
   let hud = $state(null); // modal status line (null = hidden)
@@ -622,6 +622,50 @@
     const envelopeGroup = new THREE.Group();
     envelopeGroup.name = 'envelopeGroup';
     scene.add(envelopeGroup);
+
+    // --- scan/annotation overlay ---------------------------------------
+    // Each group (a pass of the current scan, or a loaded past scan)
+    // renders as one InstancedMesh of translucent boxes with per-instance
+    // colors. Annotations are in raw model coordinates, same space the
+    // GLB loads in, and picking ignores this group entirely.
+    const scansGroup = new THREE.Group();
+    scansGroup.name = 'scansGroup';
+    scene.add(scansGroup);
+
+    function renderScans(groups) {
+      for (const o of [...scansGroup.children]) {
+        scansGroup.remove(o);
+        o.geometry?.dispose();
+        o.material?.dispose();
+        o.dispose?.();
+      }
+      for (const g of groups) {
+        if (!g.annotations?.length) continue;
+        const geo = new THREE.BoxGeometry(1, 1, 1);
+        const mat = new THREE.MeshBasicMaterial({
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
+        });
+        const mesh = new THREE.InstancedMesh(geo, mat, g.annotations.length);
+        mesh.name = g.label || g.key;
+        const m = new THREE.Matrix4();
+        const col = new THREE.Color();
+        g.annotations.forEach((a, i) => {
+          const [cx, cy, cz] = a.center;
+          const [sx, sy, sz] = a.size;
+          m.makeScale(Math.max(sx, 0.002), Math.max(sy, 0.002), Math.max(sz, 0.002));
+          m.setPosition(cx, cy, cz);
+          mesh.setMatrixAt(i, m);
+          mesh.setColorAt(i, col.set(a.color || '#ffd94f'));
+        });
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.visible = g.visible !== false;
+        mesh.renderOrder = 2;
+        scansGroup.add(mesh);
+      }
+    }
     const ENV_COLOR = 0x35d0ff;
     let envelopeSelecting = false;
     let envDraft = null; // first clicked corner (terrain-space Vector3)
@@ -1117,7 +1161,7 @@
       }
     });
 
-    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries, setEnvelopeSelect, renderEnvelope };
+    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries, setEnvelopeSelect, renderEnvelope, renderScans };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__THREE = THREE; // test hook
     window.__viewer = { camera, controls, scene, modal, ground: terrainYAt, renderBoundaries }; // automation handle
@@ -1190,6 +1234,33 @@
     app.model.rev;
     app.segmentSelection;
     sceneApi.renderBoundaries();
+  });
+
+  // Scan/annotation overlay: live annotations (grouped per pass by id
+  // prefix) plus loaded past scans, each independently visible/hidden.
+  $effect(() => {
+    if (!sceneApi) return;
+    app.annotations;
+    app.scanGroups;
+    app.liveGroupsHidden;
+    const groups = [];
+    const byPrefix = new Map();
+    for (const a of app.annotations) {
+      const p = annotationPrefix(a.id);
+      if (p === 'other') continue;
+      if (!byPrefix.has(p)) byPrefix.set(p, []);
+      byPrefix.get(p).push(a);
+    }
+    for (const [p, list] of byPrefix) {
+      groups.push({
+        key: `live:${p}`,
+        label: `${ANNOTATION_GROUPS[p] || p} (${list.length})`,
+        visible: !app.liveGroupsHidden[p],
+        annotations: list,
+      });
+    }
+    for (const g of app.scanGroups) groups.push(g);
+    sceneApi.renderScans(groups);
   });
 
   // Two-sided rendering: re-applies when the toggle changes or a new model

@@ -56,6 +56,11 @@ function initApp() {
     soloKey: null, // "show only this" entity key (transient)
     selection: null,
     hidden: {}, // { uuid: true } nodes hidden from the scene via the tree panel (transient)
+    annotations: [], // live overlay boxes from /api/annotations (last scan's result + seeds)
+    scanStatus: null, // GET /api/scan: {running, mode, progress, voxels?, fit}
+    scanHistory: [], // GET /api/scans metas: {id, ts_ms, mode, path, footprint, report}
+    scanGroups: [], // loaded past-scan overlays: {key, label, visible, annotations}
+    liveGroupsHidden: {}, // {prefix: true} hides one live annotation group (vox/fit/sheet/...)
     settings: persisted('viewer2.settings', {
       ambient: 0.6,
       directional: true,
@@ -429,6 +434,109 @@ export function selectTreeNode(treeNode) {
   };
 }
 
+// --- scans and annotation overlays -----------------------------------------
+
+/** Annotation id prefixes -> display group. The server tags every box id
+ * with its source ("vox-i-j-k", "fit-x-", "sheet-..."), so grouping the
+ * live list by prefix gives per-pass visibility without server changes. */
+export const ANNOTATION_GROUPS = {
+  vox: 'voxels',
+  fit: 'fit planes',
+  sheet: 'sheets',
+  wall: 'wall segments',
+  open: 'openings',
+  plane: 'wall planes',
+  hit: 'probe hits',
+  seed: 'seeds',
+};
+
+export function annotationPrefix(id) {
+  const m = /^(vox|fit|sheet|wall|open|plane|hit|seed)-/.exec(id || '');
+  return m ? m[1] : 'other';
+}
+
+export async function fetchAnnotations() {
+  try {
+    const res = await fetch(apiUrl('/annotations'));
+    if (!res.ok) throw new Error(`annotations ${res.status}`);
+    app.annotations = await res.json();
+  } catch (err) {
+    console.error('fetchAnnotations failed', err);
+  }
+}
+
+export async function fetchScanStatus() {
+  try {
+    const res = await fetch(apiUrl('/scan'));
+    if (!res.ok) throw new Error(`scan ${res.status}`);
+    app.scanStatus = await res.json();
+  } catch (err) {
+    console.error('fetchScanStatus failed', err);
+  }
+}
+
+export async function fetchScanHistory() {
+  try {
+    const res = await fetch(apiUrl('/scans'));
+    if (!res.ok) throw new Error(`scans ${res.status}`);
+    app.scanHistory = await res.json();
+  } catch (err) {
+    console.error('fetchScanHistory failed', err);
+  }
+}
+
+export async function startScan(body) {
+  const res = await fetch(apiUrl('/scan'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error((await res.text()) || `scan ${res.status}`);
+  fetchScanStatus();
+}
+
+export async function stopScan() {
+  await fetch(apiUrl('/scan'), { method: 'DELETE' });
+}
+
+export async function deleteScan(id) {
+  await fetch(apiUrl(`/scans/${id}`), { method: 'DELETE' });
+  fetchScanHistory();
+}
+
+/** Load a past scan's full record and add its boxes as an overlay group.
+ * Multiple past scans can be loaded at once; each is independently
+ * toggleable in the Scans panel. */
+export async function showScan(id) {
+  const res = await fetch(apiUrl(`/scans/${id}`));
+  if (!res.ok) throw new Error(`scan ${id}: ${res.status}`);
+  const rec = await res.json();
+  const key = `scan:${rec.id}`;
+  app.scanGroups = [
+    ...app.scanGroups.filter((g) => g.key !== key),
+    {
+      key,
+      label: `#${rec.id} ${rec.mode}${rec.footprint ? ' ' + rec.footprint : ''}`,
+      visible: true,
+      annotations: rec.annotations || [],
+    },
+  ];
+}
+
+export function removeScanGroup(key) {
+  app.scanGroups = app.scanGroups.filter((g) => g.key !== key);
+}
+
+export function toggleScanGroup(key) {
+  app.scanGroups = app.scanGroups.map((g) =>
+    g.key === key ? { ...g, visible: !g.visible } : g,
+  );
+}
+
+export function toggleLiveGroup(prefix) {
+  app.liveGroupsHidden = { ...app.liveGroupsHidden, [prefix]: !app.liveGroupsHidden[prefix] };
+}
+
 export function connectEvents() {
   if (typeof EventSource === 'undefined') return () => {};
 
@@ -455,6 +563,8 @@ export function connectEvents() {
       }
     } else if (ev.type === 'photos') {
       fetchPhotos();
+    } else if (ev.type === 'annotations') {
+      fetchAnnotations();
     }
   }
 

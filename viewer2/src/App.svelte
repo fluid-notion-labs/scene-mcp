@@ -5,7 +5,83 @@
   import InfoCard from './lib/InfoCard.svelte';
   import EntityTree from './lib/EntityTree.svelte';
   import PhotoStrip from './lib/PhotoStrip.svelte';
-  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary, totalSelectedSegments, selectAllSegments, clearSegmentSelection, extrudeFence, envelopeSupported, saveEnvelope } from './lib/store.svelte.js';
+  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary, totalSelectedSegments, selectAllSegments, clearSegmentSelection, extrudeFence, envelopeSupported, saveEnvelope, modelPath, fetchAnnotations, fetchScanStatus, fetchScanHistory, startScan, stopScan, deleteScan, showScan, removeScanGroup, toggleScanGroup, toggleLiveGroup, ANNOTATION_GROUPS } from './lib/store.svelte.js';
+
+  // --- scans -------------------------------------------------------------
+  // Run one of the server's scan modes against a model file; results
+  // arrive as annotations (SSE 'annotations' bump) and in the history.
+  let scanPath = $state('');
+  let scanMode = $state('voxels');
+  let scanVoxel = $state(0.5);
+  let scanAnimate = $state(false);
+  let scanTargetStep = $state(0.09);
+  let scanRoofH = $state(3.0);
+  let scanMinLen = $state(1.0);
+  let scanBusy = $state(false);
+  let scanError = $state(null);
+  let statusTimer = null;
+
+  /** Prefill from the loaded model: /work/x/y.glb -> work/x/y.glb. */
+  function prefillScanPath() {
+    const p = modelPath();
+    return p.startsWith('/') ? p.slice(1) : p;
+  }
+
+  async function onRunScan() {
+    if (scanBusy) return;
+    scanBusy = true;
+    scanError = null;
+    try {
+      const body = { path: scanPath || prefillScanPath(), mode: scanMode };
+      if (scanMode === 'voxels') {
+        body.voxel = scanVoxel;
+        body.animate = scanAnimate;
+      } else if (scanMode === 'layout') {
+        body.roof_h = scanRoofH;
+        body.min_len = scanMinLen;
+      } else if (scanMode === 'fit' || scanMode === 'sheets') {
+        body.target_step = scanTargetStep;
+      }
+      await startScan(body);
+      pollScanStatus();
+    } catch (err) {
+      scanError = err.message;
+    } finally {
+      scanBusy = false;
+    }
+  }
+
+  async function onStopScan() {
+    await stopScan();
+    pollScanStatus();
+  }
+
+  /** Poll 1s while a scan runs; refresh history + annotations on finish. */
+  function pollScanStatus() {
+    fetchScanStatus();
+    if (statusTimer) return;
+    statusTimer = setInterval(() => {
+      fetchScanStatus();
+      if (app.scanStatus?.running) fetchAnnotations(); // animate reveal
+      if (!app.scanStatus?.running) {
+        clearInterval(statusTimer);
+        statusTimer = null;
+        fetchAnnotations();
+        fetchScanHistory();
+      }
+    }, 1000);
+  }
+
+  /** Grouped live annotation counts for the panel rows. */
+  function liveAnnotationGroups() {
+    const counts = new Map();
+    for (const a of app.annotations) {
+      const m = /^(vox|fit|sheet|wall|open|plane|hit|seed)-/.exec(a.id || '');
+      if (!m) continue;
+      counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+    }
+    return [...counts.entries()].map(([prefix, count]) => ({ prefix, count }));
+  }
 
   // Envelope (voxel-region selection). The selection POSTs to the project
   // recipe; the server snaps it to the voxel grid and re-renders.
@@ -89,6 +165,9 @@
   onMount(async () => {
     connectEvents();
     fetchPhotos();
+    fetchAnnotations();
+    fetchScanStatus();
+    fetchScanHistory();
     await fetchEntities();
     if (app.settings.lastModel?.url) {
       loadModelUrl(app.settings.lastModel.url);
@@ -254,6 +333,99 @@
           {#if envelopeError}
             <p class="error">{envelopeError}</p>
           {/if}
+        {/if}
+      </div>
+    </details>
+
+    <details open>
+      <summary>Scans</summary>
+      <div class="section">
+        <label class="row">
+          model
+          <input type="text" bind:value={scanPath} placeholder={prefillScanPath()} />
+        </label>
+        <label class="row">
+          mode
+          <select bind:value={scanMode}>
+            <option value="voxels">voxels</option>
+            <option value="walls">walls</option>
+            <option value="fit">fit</option>
+            <option value="sheets">sheets</option>
+            <option value="layout">layout</option>
+          </select>
+        </label>
+        {#if scanMode === 'voxels'}
+          <label class="row">voxel m <input type="number" min="0.05" max="2" step="0.05" bind:value={scanVoxel} /></label>
+          <label class="row">
+            <input type="checkbox" bind:checked={scanAnimate} />
+            animate reveal
+          </label>
+        {:else if scanMode === 'layout'}
+          <label class="row">roof h m <input type="number" min="1" max="12" step="0.5" bind:value={scanRoofH} /></label>
+          <label class="row">min wall m <input type="number" min="0.1" max="10" step="0.1" bind:value={scanMinLen} /></label>
+        {:else if scanMode === 'fit' || scanMode === 'sheets'}
+          <label class="row">target step m <input type="number" min="0.05" max="0.3" step="0.01" bind:value={scanTargetStep} /></label>
+        {/if}
+        <p class="muted">
+          {#if scanMode === 'voxels'}
+            independent · fills the voxel cache layout reuses
+          {:else if scanMode === 'walls'}
+            independent
+          {:else if scanMode === 'fit'}
+            independent · stores the wall-grid fit that sheets uses
+          {:else if scanMode === 'sheets'}
+            depends on fit — {app.scanStatus?.fit ? '✓ fit stored' : 'no fit stored: auto-fits first'}
+          {:else if scanMode === 'layout'}
+            depends on voxels — {app.scanStatus?.voxels ? `✓ cache ${app.scanStatus.voxels.dims.join('×')} @ ${app.scanStatus.voxels.voxel}m` : 'no cache: rescans voxels first'} (reuses cache only when voxel + footprint match)
+          {/if}
+        </p>
+        <div class="fence-row">
+          <button class="toggle" disabled={scanBusy || app.scanStatus?.running} onclick={onRunScan}>▶ run scan</button>
+          <button class="toggle" disabled={!app.scanStatus?.running} onclick={onStopScan}>■ stop</button>
+        </div>
+        {#if app.scanStatus?.running}
+          <p class="muted">{app.scanStatus.mode}: {app.scanStatus.progress}</p>
+        {:else if app.scanStatus?.progress}
+          <p class="muted">{app.scanStatus.progress}</p>
+        {/if}
+        {#if scanError}
+          <p class="error">{scanError}</p>
+        {/if}
+
+        {#if liveAnnotationGroups().length}
+          <p class="muted">current result:</p>
+          {#each liveAnnotationGroups() as g (g.prefix)}
+            <div class="scan-row">
+              <span class="scan-label">{ANNOTATION_GROUPS[g.prefix] || g.prefix} ({g.count})</span>
+              <button class="mini eye-btn" class:off={app.liveGroupsHidden[g.prefix]}
+                onclick={() => toggleLiveGroup(g.prefix)}
+                title={app.liveGroupsHidden[g.prefix] ? 'show' : 'hide'}>👁</button>
+            </div>
+          {/each}
+        {/if}
+
+        {#if app.scanGroups.length}
+          <p class="muted">loaded past scans:</p>
+          {#each app.scanGroups as g (g.key)}
+            <div class="scan-row">
+              <span class="scan-label" class:dimmed={!g.visible}>{g.label} ({g.annotations.length})</span>
+              <button class="mini eye-btn" class:off={!g.visible}
+                onclick={() => toggleScanGroup(g.key)}
+                title={g.visible ? 'hide' : 'show'}>👁</button>
+              <button class="mini" onclick={() => removeScanGroup(g.key)} title="remove from view">✕</button>
+            </div>
+          {/each}
+        {/if}
+
+        {#if app.scanHistory.length}
+          <p class="muted">history:</p>
+          {#each app.scanHistory.slice(-8).reverse() as h (h.id)}
+            <div class="scan-row">
+              <span class="scan-label">#{h.id} {h.mode}{h.footprint ? ' ' + h.footprint : ''}</span>
+              <button class="mini" onclick={() => showScan(h.id)} title="show in 3D">show</button>
+              <button class="mini" onclick={() => deleteScan(h.id)} title="delete">✕</button>
+            </div>
+          {/each}
         {/if}
       </div>
     </details>
@@ -475,5 +647,28 @@
     color: #888;
     font-size: 12px;
     margin: 0;
+  }
+  .scan-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 2px 0;
+  }
+  .scan-label {
+    flex: 1;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scan-label.dimmed {
+    opacity: 0.4;
+  }
+  .eye-btn {
+    font-size: 11px;
+  }
+  .eye-btn.off {
+    opacity: 0.3;
+    filter: grayscale(1);
   }
 </style>

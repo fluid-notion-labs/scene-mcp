@@ -2616,6 +2616,9 @@ async fn scan_status(State(state): State<AppState>) -> Response {
         "mode": *state.scan.mode.lock().expect("scan mode"),
         "progress": *state.scan.progress.lock().expect("scan progress"),
         "voxels": cached,
+        // sheets reuses the stored fit (auto-fits when absent); surfaced so
+        // the viewer can show which prerequisite is already satisfied.
+        "fit": state.scan.fit.lock().expect("scan fit").is_some(),
     });
     ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
