@@ -29,14 +29,19 @@ project-ports get --json     # -> {"id": "scene-mcp", "base": 8800, "size": 10, 
 - **Discovery:** anything that needs the server (scene-mcp, curl, the
   viewer) reads `.scene-api-port`. `SCENE_API_URL` is no longer used.
 - If `.scene-api-port` is missing or `/health` fails, start the server —
-  it self-registers its port:
+  it self-registers its port. From an **agent shell**, use a transient
+  systemd user unit — agent commands run in their own cgroup scope that
+  systemd tears down (KillMode=control-group) when the command returns,
+  and `setsid`/`nohup` cannot escape a cgroup (this killed several
+  servers before the cause was found):
 
   ```
-  setsid nohup cargo run -q -p scene-api > tmp/scene-api.log 2>&1 < /dev/null &
+  systemd-run --user --unit=scene-api-geo --working-directory="$PWD" \
+      "$PWD/target/release/scene-api"
   ```
 
-  (Plain `nohup ... &` from an agent shell gets killed when the call
-  returns; `setsid` survives.)
+  Stop with `systemctl --user stop scene-api-geo`. From a plain
+  interactive shell, `nohup ... &` is fine.
 
 To find the URL programmatically: `port=$(cat .scene-api-port)` →
 `http://127.0.0.1:$port/viewer/`. Bind to `0.0.0.0` via
@@ -73,12 +78,15 @@ needed — MCP tool changes are picked up automatically, no manual step.
 - **scene-api is not auto-started.** Pi spawns only `scene-mcp`; scene-api
   is started by hand in each repo (see above). Nothing in the code launches
   it, and no pi session will start it for you.
-- **Agent shells kill background children.** A process launched with plain
-  `nohup ... &` from an agent bash call is killed when that call returns.
-  Use `setsid` so it survives:
+- **Agent shells kill background children — even `setsid` ones.** Each
+  agent command runs in its own transient systemd scope; when the command
+  returns, systemd kills the whole cgroup. `setsid` escapes the process
+  group but not the cgroup. Launch long-lived processes as user units
+  instead:
 
   ```
-  setsid nohup cargo run -q -p scene-api > tmp/scene-api.log 2>&1 < /dev/null &
+  systemd-run --user --unit=scene-api-geo --working-directory="$PWD" \
+      "$PWD/target/release/scene-api"
   ```
 
 - **Scenes are in-memory.** scene-api holds the current scene in RAM

@@ -34,8 +34,10 @@ scripts — read them from `project-ports`:
 and `/work/` are reachable — no extra static server needed. Only if
 scene-api is not running, serve the repo root with `serve-directory`
 (Rust, already in `~/.cargo/bin`) — not `python3 -m http.server`.
-Background processes started from an agent shell must use `setsid` or
-they are killed when the shell exits.
+Background processes started from an agent shell must run as transient
+systemd user units (`systemd-run --user --unit=<name> ...`) — agent
+commands run in a cgroup scope that systemd kills when the command
+returns, and even `setsid` cannot escape a cgroup.
 
 ```
 cargo test --workspace
