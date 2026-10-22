@@ -2599,6 +2599,11 @@ struct ScanRequest {
     target_step: Option<f64>,
     /// Walls mode: visualize every probe first-hit as a cell box.
     debug: Option<bool>,
+    /// Only scan nodes whose name matches one of these (case-insensitive
+    /// substring); blank/absent scans the whole model. Whole subtrees
+    /// containing no matching node are pruned.
+    #[serde(default)]
+    nodes: Option<Vec<String>>,
 }
 
 async fn scan_status(State(state): State<AppState>) -> Response {
@@ -2937,6 +2942,32 @@ fn bump_annotation_rev(state: &AppState) {
     let _ = state.annotation_rev.send(rev);
 }
 
+/// Prune subtrees containing no node whose name matches any filter
+/// (case-insensitive substring). Applied to a clone so the source file
+/// is untouched; the root is always kept.
+fn filter_scene(scene: &mut scene_core::Scene, names: &[String]) {
+    fn keep(node: &scene_core::TreeNode, scene: &mut scene_core::Scene, names: &[String]) -> bool {
+        let lower = node.name.to_lowercase();
+        if names.iter().any(|n| lower.contains(&n.to_lowercase())) {
+            return true;
+        }
+        let children: Vec<_> = node.children.iter().cloned().collect();
+        let any_child = children.iter().any(|c| keep(c, scene, names));
+        if !any_child {
+            let _ = scene.arena.remove_subtree(node.id);
+        }
+        any_child
+    }
+    let root = match scene.get_tree(None, None) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    let children: Vec<_> = root.children.iter().cloned().collect();
+    for child in children {
+        keep(&child, scene, names);
+    }
+}
+
 fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
     use std::sync::atomic::Ordering;
     let publish = |list: &[Annotation]| {
@@ -2948,10 +2979,15 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
     let cancelled = || state.scan.cancel.load(Ordering::Relaxed);
     let set_progress = |s: &str| *state.scan.progress.lock().expect("scan progress") = s.to_string();
 
-    let scene = scene_gltf::import_glb(std::path::Path::new(&req.path))?;
+    let mut scene = scene_gltf::import_glb(std::path::Path::new(&req.path))?;
+    if let Some(names) = &req.nodes {
+        if !names.is_empty() {
+            filter_scene(&mut scene, names);
+        }
+    }
     let tris = scene_core::sweep::triangles(&scene)?;
     if tris.is_empty() {
-        anyhow::bail!("no mesh triangles");
+        anyhow::bail!("no mesh triangles{}", if req.nodes.is_some() { " after node filter" } else { "" });
     }
     let scale: [f64; 3] = match &req.footprint {
         Some(fp) => {

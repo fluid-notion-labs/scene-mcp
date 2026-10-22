@@ -11,6 +11,7 @@
   // Run one of the server's scan modes against a model file; results
   // arrive as annotations (SSE 'annotations' bump) and in the history.
   let scanPath = $state('');
+  let scanNodes = $state('');
   let scanMode = $state('voxels');
   let scanVoxel = $state(0.5);
   let scanAnimate = $state(false);
@@ -33,6 +34,8 @@
     scanError = null;
     try {
       const body = { path: scanPath || prefillScanPath(), mode: scanMode };
+      const nodes = scanNodes.split(',').map((s) => s.trim()).filter(Boolean);
+      if (nodes.length) body.nodes = nodes;
       if (scanMode === 'voxels') {
         body.voxel = scanVoxel;
         body.animate = scanAnimate;
@@ -343,6 +346,10 @@
         <label class="row">
           model
           <input type="text" bind:value={scanPath} placeholder={prefillScanPath()} />
+        </label>
+        <label class="row">
+          nodes
+          <input type="text" bind:value={scanNodes} placeholder="blank = whole model, e.g. house" />
         </label>
         <label class="row">
           mode
