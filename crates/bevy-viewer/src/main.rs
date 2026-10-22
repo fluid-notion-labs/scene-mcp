@@ -30,6 +30,7 @@ pub mod headless {
     #[derive(Resource)]
     pub struct Headless(pub bool);
 }
+pub mod nav;
 pub mod scene;
 pub mod state;
 pub mod ui;
@@ -135,6 +136,11 @@ fn main() {
                         // is the one mode GL always supports, so set it
                         // explicitly instead of AutoVsync's fallback dance.
                         present_mode: bevy::window::PresentMode::Fifo,
+                        // Web: winit stamps inline px styles on the canvas
+                        // (default resolution), which beats the stylesheet's
+                        // 100vw/100vh. fit_canvas_to_parent re-stamps inline
+                        // 100%/100% afterwards, so the canvas fills the page.
+                        fit_canvas_to_parent: true,
                         ..default()
                     })
                     },
@@ -225,6 +231,9 @@ fn main() {
         .insert_resource(state::PendingUploads::default())
         .add_message::<scene::LoadModel>()
         .add_plugins(EguiPlugin::default())
+        // Navigation: NavAction bindings + NavMode switching (N2). The rig
+        // (LookTransform/Smoother) replaces orbit_camera in N3.
+        .add_plugins(nav::NavPlugin)
         // Dev aid for the UI port: shared bevy_egui 0.40 (pinned in Cargo.toml).
         .init_resource::<InspectorOpen>()
         .add_plugins(

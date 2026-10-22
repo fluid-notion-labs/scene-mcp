@@ -16,6 +16,13 @@ bevy_egui = "0.40"
 # inspector and our UI share one bevy_egui/egui (two copies = two render
 # passes, inspector windows would never draw).
 bevy-inspector-egui = "0.37"
+# Navigation rig: LookTransform (eye/target) + Smoother (exponential
+# damping). Our fork, ported 0.17->0.19 (branch bevy-0.19); see
+# docs.viewer3-nav. Path dep on the vendored checkout.
+smooth-bevy-cameras = { path = "../../vendor/smooth-bevy-cameras" }
+# Action-based input for the nav modes (Leafwing; 0.21 = bevy 0.19,
+# 0.22 needs 0.20). NavAction enum + per-mode input gating.
+leafwing-input-manager = "0.21"
 rfd = { version = "0.15", optional = true }	# native file dialogs (open model, sfm uploads)
 # HTTP + SSE client to scene-api. Plain http:// to localhost; no TLS needed.
 ureq = { version = "3", default-features = false, features = ["json"], optional = true }
