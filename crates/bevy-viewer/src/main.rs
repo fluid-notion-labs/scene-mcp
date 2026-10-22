@@ -14,6 +14,7 @@
 
 use bevy::app::AppExit;
 use bevy_egui::EguiPlugin;
+use smooth_bevy_cameras::Smoother;
 
 pub mod api;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,7 +47,6 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::{
     asset::AssetPlugin,
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
     render::renderer::RenderDevice,
     window::WindowPlugin,
@@ -247,7 +247,7 @@ fn main() {
         .add_systems(
             Update,
             (
-                orbit_camera,
+                // orbit_camera replaced by the nav rig (nav::orbit_global).
                 #[cfg(not(target_arch = "wasm32"))]
                 screenshot_on_f12,
                 #[cfg(not(target_arch = "wasm32"))]
@@ -316,14 +316,9 @@ fn toggle_inspector(
     }
 }
 
-/// Marker for the orbit-controlled camera.
-#[derive(Component)]
-pub struct OrbitCamera {
-    pub target: Vec3,
-    pub distance: f32,
-    pub yaw: f32,
-    pub pitch: f32,
-}
+// (The old OrbitCamera yaw/pitch component was replaced by the
+// navigation rig in N3: nav::NavCamera marker + LookTransform + Smoother.
+// Spherical orbit math degenerating at the poles is gone with it.)
 
 fn setup(
     mut commands: Commands,
@@ -356,7 +351,9 @@ fn setup(
         Transform::from_xyz(4.0, 8.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    // Camera orbiting the origin.
+    // Navigation-rig camera orbiting the origin (LookTransform + Smoother;
+    // controls in nav::orbit_global).
+    let (look, tfm) = nav::initial_look_transform();
     if headless.0 {
         // Render into the offscreen target instead of a window.
         #[cfg(not(target_arch = "wasm32"))]
@@ -364,7 +361,10 @@ fn setup(
             let (target, copier) = headless::make_render_target(&mut images, &render_device);
             commands.spawn((
                 Camera3d::default(),
-                OrbitCamera { target: Vec3::ZERO, distance: 4.0, yaw: 0.8, pitch: 0.5 },
+                nav::NavCamera,
+                look,
+                tfm,
+                Smoother::new(0.85),
                 target,
                 Tonemapping::None, // bypass (this fork has no Linear variant)
             ));
@@ -373,7 +373,10 @@ fn setup(
     } else {
         commands.spawn((
             Camera3d::default(),
-            OrbitCamera { target: Vec3::ZERO, distance: 4.0, yaw: 0.8, pitch: 0.5 },
+            nav::NavCamera,
+            look,
+            tfm,
+            Smoother::new(0.85),
         ));
     }
 
@@ -386,32 +389,7 @@ fn setup(
     }
 }
 
-fn orbit_camera(
-    mouse: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
-    scroll: Res<AccumulatedMouseScroll>,
-    mut query: Query<(&mut Transform, &mut OrbitCamera)>,
-) {
-    for (mut transform, mut cam) in &mut query {
-        // Right-drag orbits; wheel zooms.
-        if mouse.pressed(MouseButton::Right) {
-            cam.yaw -= motion.delta.x * 0.005;
-            cam.pitch = (cam.pitch + motion.delta.y * 0.005).clamp(-1.4, 1.4);
-        }
-        if scroll.delta.y != 0.0 {
-            cam.distance = (cam.distance * (1.0 - 0.1 * scroll.delta.y)).clamp(0.3, 100.0);
-        }
-        let (pitch_sin, pitch_cos) = cam.pitch.sin_cos();
-        let (yaw_sin, yaw_cos) = cam.yaw.sin_cos();
-        let offset = Vec3::new(
-            pitch_cos * yaw_sin,
-            pitch_sin,
-            pitch_cos * yaw_cos,
-        ) * cam.distance;
-        transform.translation = cam.target + offset;
-        transform.look_at(cam.target, Vec3::Y);
-    }
-}
+// (orbit_camera removed — nav::orbit_global drives the rig.)
 
 /// Take one screenshot ~1s after startup, once the scene has loaded.
 /// Verification for the screenshot pipeline (later: relay to the agent).
@@ -484,7 +462,7 @@ fn screenshot_on_f12(
 fn pick_entity(
     mouse: Res<ButtonInput<MouseButton>>,
     q_window: Query<&Window>,
-    camera_q: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    camera_q: Query<(&Camera, &GlobalTransform), With<nav::NavCamera>>,
     targets: Query<(Entity, &Aabb, &GlobalTransform)>,
     nodes: Query<(Entity, &scene::SceneNodeId)>,
     parents: Query<&ChildOf>,
