@@ -107,7 +107,7 @@ pub fn await_scene(
     extras: Query<&GltfExtras>,
     transforms: Query<&GlobalTransform>,
     aabbs: Query<&Aabb>,
-    mut camera: Query<(&mut crate::OrbitCamera, &GlobalTransform)>,
+    mut camera: Query<&mut smooth_bevy_cameras::LookTransform, With<crate::nav::NavCamera>>,
 ) {
     let Some(pending) = root.pending else { return };
     let Ok(kids) = children.get(pending) else { return };
@@ -137,13 +137,16 @@ pub fn await_scene(
         attach_extras_components(child, &children, &extras, &mut commands);
     }
 
-    // Frame the camera on the model bounds.
+    // Frame the camera on the model bounds: keep the current view
+    // direction, move the look target to the bounds center and set the
+    // eye distance from the bounding-sphere diagonal.
     if let Some((min, max)) = scene_bounds(pending, &children, &transforms, &aabbs) {
         let center = (min + max) * 0.5;
-        let diag = (max - min).length();
-        if let Ok((mut cam, _)) = camera.single_mut() {
-            cam.target = center;
-            cam.distance = (diag * 1.6).clamp(1.0, 200.0);
+        let dist = ((max - min).length() * 1.6).clamp(1.0, 200.0);
+        if let Ok(mut look) = camera.single_mut() {
+            let dir = (look.eye - look.target).normalize_or(Vec3::NEG_Z);
+            look.target = center;
+            look.eye = center + dir * dist;
         }
     }
 }

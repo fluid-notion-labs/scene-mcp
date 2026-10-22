@@ -13,6 +13,90 @@
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
 use leafwing_input_manager::prelude::*;
+use smooth_bevy_cameras::{LookTransform, LookTransformPlugin};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+
+/// Marker for the navigation-rig camera (replaces the old OrbitCamera
+/// yaw/pitch component, whose spherical math degenerates near the poles).
+/// The camera carries `LookTransform` (eye/target look-at — no gimbal
+/// lock with a clamped pitch) plus `Smoother` for exponential damping.
+#[derive(Component)]
+pub struct NavCamera;
+
+/// Initial camera pose shared by spawn sites.
+pub fn initial_look_transform() -> (LookTransform, Transform) {
+    let (yaw, pitch, distance): (f32, f32, f32) = (0.8, 0.5, 4.0);
+    let offset = Vec3::new(pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos()) * distance;
+    (
+        LookTransform::new(Vec3::ZERO + offset, Vec3::ZERO, Vec3::Y),
+        Transform::from_translation(offset).looking_at(Vec3::ZERO, Vec3::Y),
+    )
+}
+
+/// Orbit-global control: right-drag orbits around the LookTransform target
+/// (pitch clamped to ±89° — the gimbal-lock fix), middle-drag pans both eye
+/// and target in the camera plane, wheel zooms along the view axis.
+/// The Smoother component turns each jump into an exponential glide.
+pub fn orbit_global(
+    actions: Query<&ActionState<NavAction>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    mut cameras: Query<&mut LookTransform, With<NavCamera>>,
+    mut egui: EguiContexts,
+) {
+    let egui_wants_pointer = egui
+        .ctx_mut()
+        .map(|ctx| ctx.egui_wants_pointer_input() || ctx.egui_wants_keyboard_input())
+        .unwrap_or(false);
+    if egui_wants_pointer {
+        return;
+    }
+    let Ok(actions) = actions.single() else { return };
+    let orbiting = actions.pressed(&NavAction::Orbit);
+    let panning = actions.pressed(&NavAction::Pan);
+    if !orbiting && !panning && scroll.delta.y == 0.0 {
+        return;
+    }
+    for mut look in &mut cameras {
+        if panning {
+            // Pan in the camera plane, scaled by distance so speed feels
+            // constant across zoom levels.
+            let offset = look.eye - look.target;
+            let dist = offset.length().max(0.001);
+            let fwd = -offset / dist;
+            let right = fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+            let up = right.cross(fwd);
+            let speed = dist * 0.0015;
+            let shift = -right * (motion.delta.x * speed) + up * (motion.delta.y * speed);
+            look.target += shift;
+            look.eye += shift;
+        }
+        if orbiting {
+            let offset = look.eye - look.target;
+            let dist = offset.length().max(0.001);
+            let dir = offset / dist;
+            // Spherical decompose → adjust → recompose. atan2 keeps yaw
+            // unbounded; pitch clamps just short of ±90°, where look-at
+            // with an up vector degenerates (the old camera's gimbal lock).
+            let yaw = dir.z.atan2(dir.x) - motion.delta.x * 0.005;
+            let pitch = (dir
+                .y
+                .asin() + motion.delta.y * 0.005)
+                .clamp(-1.5533, 1.5533); // ±89°
+            look.eye = look.target
+                + Vec3::new(
+                    pitch.cos() * yaw.cos(),
+                    pitch.sin(),
+                    pitch.cos() * yaw.sin(),
+                ) * dist;
+        }
+        if scroll.delta.y != 0.0 {
+            let offset = look.eye - look.target;
+            let dist = (offset.length() * (1.0 - 0.1 * scroll.delta.y)).clamp(0.3, 200.0);
+            look.eye = look.target + offset.normalize_or(Vec3::Z) * dist;
+        }
+    }
+}
 
 /// All navigation actions. Bindings live in [`input_map`]; per-mode action
 /// gating comes with the rig (N3+).
@@ -78,8 +162,10 @@ impl Plugin for NavPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<NavMode>()
             .add_plugins(InputManagerPlugin::<NavAction>::default())
+            // LookTransform → Transform sync + Smoother damping.
+            .add_plugins(LookTransformPlugin)
             .add_systems(Startup, spawn_action_entity)
-            .add_systems(Update, switch_mode);
+            .add_systems(Update, (switch_mode, orbit_global));
     }
 }
 
