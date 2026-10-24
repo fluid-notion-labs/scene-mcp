@@ -9,6 +9,7 @@
 mod http;
 mod logs;
 mod photos;
+mod picks;
 mod prep;
 mod push;
 mod server;

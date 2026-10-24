@@ -40,6 +40,7 @@ pub struct AppState {
     /// Bumped when videos are uploaded or removed.
     video_rev: Arc<tokio::sync::watch::Sender<u64>>,
     logs: Arc<Mutex<LogBuffer>>,
+    picks: Arc<Mutex<PickBuffer>>,
     photos: Arc<Mutex<PhotoStore>>,
     videos: Arc<Mutex<VideoStore>>,
     /// Transient overlay boxes (e.g. wall-scan probe/plane visualization).
@@ -725,6 +726,58 @@ struct LogIn {
     message: String,
 }
 
+/// A user pick recorded by a viewer (Shift+click on the model): the
+/// world-space hit point and face normal. The guided segmentation flow
+/// consumes picks via scene-mcp's get_picks tool (same relay pattern as
+/// the viewer logs).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pick {
+    pub id: u64,
+    pub ts_ms: u64,
+    /// Model URL the pick was made on.
+    pub url: String,
+    /// World-space hit point.
+    pub point: [f64; 3],
+    /// World-space face normal (unit).
+    pub normal: [f64; 3],
+    /// Name of the hit node, when known.
+    #[serde(default)]
+    pub node: Option<String>,
+    /// Which viewer recorded it.
+    #[serde(default)]
+    pub origin: Option<String>,
+}
+
+/// Bounded buffer of picks with a monotonic id cursor, like LogBuffer.
+#[derive(Default)]
+struct PickBuffer {
+    picks: Vec<Pick>,
+    next_id: u64,
+}
+
+impl PickBuffer {
+    const CAP: usize = 200;
+
+    fn push(&mut self, mut pick: Pick) {
+        pick.id = self.next_id + 1; // ids start at 1: poll cursor 0, filter id > cursor
+        self.next_id += 1;
+        self.next_id += 1;
+        self.picks.push(pick);
+        if self.picks.len() > Self::CAP {
+            let drop = self.picks.len() - Self::CAP;
+            self.picks.drain(..drop);
+        }
+    }
+
+    fn after(&self, cursor: u64) -> Vec<Pick> {
+        self.picks.iter().filter(|p| p.id > cursor).cloned().collect()
+    }
+
+    fn clear(&mut self) {
+        self.picks.clear();
+    }
+}
+
 impl LogBuffer {
     fn push(&mut self, post: LogPost) -> usize {
         for e in post.entries {
@@ -753,6 +806,7 @@ impl Default for AppState {
     fn default() -> Self {
         let (version, _) = tokio::sync::watch::channel(0);
         let logs: Arc<Mutex<LogBuffer>> = Default::default();
+        let picks: Arc<Mutex<PickBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         let (photo_rev, _) = tokio::sync::watch::channel(0);
         let (video_rev, _) = tokio::sync::watch::channel(0);
@@ -764,6 +818,7 @@ impl Default for AppState {
             video_rev: Arc::new(video_rev),
             annotation_rev: Arc::new(annotation_rev),
             logs,
+            picks,
             photos: Default::default(),
             videos: Default::default(),
             annotations: Default::default(),
@@ -777,6 +832,7 @@ impl Default for AppState {
 impl AppState {
     pub fn new(scene: Scene) -> Self {
         let logs: Arc<Mutex<LogBuffer>> = Default::default();
+        let picks: Arc<Mutex<PickBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         let (version_tx, _) = tokio::sync::watch::channel(0);
         let (photo_tx, _) = tokio::sync::watch::channel(0);
@@ -789,6 +845,7 @@ impl AppState {
             video_rev: Arc::new(video_tx),
             annotation_rev: Arc::new(annotation_tx),
             logs,
+            picks,
             photos: Default::default(),
             videos: Default::default(),
             annotations: Default::default(),
@@ -1887,6 +1944,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/geo/attribution", get(get_geo_attribution))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
+        .route("/api/picks", get(get_picks).post(post_pick).delete(clear_picks))
         .route(
             "/api/annotations",
             get(list_annotations).post(put_annotations).delete(clear_annotations),
@@ -2486,6 +2544,63 @@ async fn post_logs(State(state): State<AppState>, req: Request) -> Response {
 #[derive(Deserialize)]
 struct LogsQuery {
     after: Option<u64>,
+}
+
+// --- picks (viewer → agent relay for the guided segmentation flow) -------
+// Same pattern as the log feed: viewer POSTs, scene-mcp polls with a cursor.
+
+#[derive(Deserialize)]
+struct PickPost {
+    url: String,
+    point: [f64; 3],
+    normal: [f64; 3],
+    #[serde(default)]
+    node: Option<String>,
+    #[serde(default)]
+    origin: Option<String>,
+}
+
+async fn post_pick(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let post: PickPost = match serde_json::from_slice(&body) {
+        Ok(post) => post,
+        Err(e) => return bad_request(e),
+    };
+    let pick = Pick {
+        id: 0, // assigned by the buffer
+        ts_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        url: post.url,
+        point: post.point,
+        normal: post.normal,
+        node: post.node,
+        origin: post.origin,
+    };
+    state.picks.lock().expect("pick lock").push(pick);
+    ([(header::CONTENT_TYPE, "application/json")], "\"pick recorded\"".to_string()).into_response()
+}
+
+#[derive(Deserialize)]
+struct PicksQuery {
+    after: Option<u64>,
+}
+
+async fn get_picks(State(state): State<AppState>, axum::extract::Query(q): axum::extract::Query<PicksQuery>) -> Response {
+    let (picks, next_id) = {
+        let buf = state.picks.lock().expect("pick lock");
+        (buf.after(q.after.unwrap_or(0)), buf.next_id)
+    };
+    axum::Json(serde_json::json!({ "picks": picks, "next_id": next_id })).into_response()
+}
+
+async fn clear_picks(State(state): State<AppState>) -> Response {
+    state.picks.lock().expect("pick lock").clear();
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
 }
 
 async fn get_logs(State(state): State<AppState>, axum::extract::Query(q): axum::extract::Query<LogsQuery>) -> Response {

@@ -983,6 +983,36 @@
       );
     }
 
+    async function recordPick(hit) {
+      const p = hit.point;
+      // Face normal is in local space; transformDirection maps it to world
+      // space (rotation only, normalization included).
+      const n = hit.face
+        ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld)
+        : new THREE.Vector3(0, 1, 0);
+      let nodeName = hit.object.name;
+      if (!nodeName && hit.object.parent) nodeName = hit.object.parent.name;
+      try {
+        await fetch(`${location.origin}/api/picks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: app.model.url,
+            point: [p.x, p.y, p.z],
+            normal: [n.x, n.y, n.z],
+            node: nodeName || null,
+            origin: 'viewer2',
+          }),
+        });
+        showHud(
+          `pick: (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}) n=(${n.x.toFixed(2)}, ${n.y.toFixed(2)}, ${n.z.toFixed(2)})`,
+          true
+        );
+      } catch (err) {
+        console.error('pick relay failed', err);
+      }
+    }
+
     function findByUuid(uuid) {
       if (!model) return null;
       let found = null;
@@ -1060,6 +1090,14 @@
         const tHit = terrainMesh ? ray.intersectObject(terrainMesh, true)[0] : null;
         const p = tHit ? tHit.point : hit?.point;
         if (p) envClick(p);
+        return;
+      }
+      // Pick relay: Shift+click sends the hit point + world face normal to
+      // scene-api (/api/picks) for the agent — triangle-accurate picking,
+      // consumed by the guided segmentation flow via scene-mcp get_picks.
+      // After the drawing/envelope modes so it never hijacks their clicks.
+      if (hit && e.shiftKey) {
+        recordPick(hit);
         return;
       }
       // Segment selection (for fence excision): a click near a boundary

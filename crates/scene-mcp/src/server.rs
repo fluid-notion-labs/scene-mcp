@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{logs, photos, prep, push};
+use crate::{logs, photos, picks, prep, push};
 use scene_core::mesh::MeshData;
 use scene_core::primitive::SketchProfile;
 use scene_core::{
@@ -435,6 +435,7 @@ fn tree_summary(node: &TreeNode) -> String {
 impl SceneServer {
     pub fn new() -> Self {
         logs::start_poller();
+        picks::start_poller();
         Self {
             tool_router: Self::tool_router(),
             state: std::sync::Arc::new(Mutex::new(SessionState {
@@ -1558,6 +1559,23 @@ impl SceneServer {
     ) -> Result<CallToolResult, McpError> {
         let text = logs::render(p.limit.map(|n| n as usize));
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    #[tool(description = "Get the user's picks: spots they Shift+clicked on the model in the viewer, each with the exact hit point and face normal. This is the guided-annotation channel — e.g. the user marks a wall (1 click), a roof plane (2 clicks), or junk to exclude (fence/bikes/aircon). Poll it after asking the user to click. Empty result means no picks yet.")]
+    fn get_picks(
+        &self,
+        Parameters(p): Parameters<ViewerLogsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let text = picks::render(p.limit.map(|n| n as usize));
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    #[tool(description = "Clear the server-side pick list so a fresh guided session starts empty. Does not erase history already shown to you.")]
+    fn clear_picks(&self) -> Result<CallToolResult, McpError> {
+        picks::clear_remote().map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            "pick list cleared".to_string(),
+        )]))
     }
 
     #[tool(description = "List the reference photos the user uploaded in the viewer (\u{1f4f7} Picture button). Use get_viewer_photo to view one. Photos are the user's reference images of the real-world scene being recreated.")]
