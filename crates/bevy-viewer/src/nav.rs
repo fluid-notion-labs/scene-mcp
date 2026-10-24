@@ -117,8 +117,10 @@ pub fn free_move(
     // the view (pitch clamped ±89° so look-at never degenerates).
     if locked && motion.delta != Vec2::ZERO {
         let mut dir = (look.target - look.eye).normalize_or(Vec3::NEG_Z);
-        let yaw = dir.z.atan2(dir.x) - motion.delta.x * 0.005;
-        let pitch = (dir.y.asin() + motion.delta.y * 0.005).clamp(-1.5533, 1.5533);
+        // With atan2(z,x) yaw, increasing yaw turns the view right and
+        // increasing pitch looks up — so mouse right/down map to +yaw/-pitch.
+        let yaw = dir.z.atan2(dir.x) + motion.delta.x * 0.005;
+        let pitch = (dir.y.asin() - motion.delta.y * 0.005).clamp(-1.5533, 1.5533);
         dir = Vec3::new(
             pitch.cos() * yaw.cos(),
             pitch.sin(),
@@ -320,6 +322,9 @@ pub fn orbit_global(
             // Spherical decompose → adjust → recompose. atan2 keeps yaw
             // unbounded; pitch clamps just short of ±90°, where look-at
             // with an up vector degenerates (the old camera's gimbal lock).
+            // Orbit uses three.js' grab-the-scene metaphor: drag right and
+            // the scene follows your hand (camera turns left). FPS modes use
+            // the opposite (see free_move).
             let yaw = dir.z.atan2(dir.x) - motion.delta.x * 0.005;
             let pitch = (dir
                 .y
