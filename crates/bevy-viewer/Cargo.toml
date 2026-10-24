@@ -46,6 +46,8 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = [
   "Window", "Location", "Request", "RequestInit", "RequestMode", "Response",
   "Headers", "EventSource",
+  # Pointer lock for FPS-style cursor grab (nav.rs free_move).
+  "Document", "Element",
 ] }
 console_error_panic_hook = "0.1"
 

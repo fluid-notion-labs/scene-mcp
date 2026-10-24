@@ -55,35 +55,67 @@ fn mode_enter(
     look.target = look.eye + dir * LOOK_AHEAD;
 }
 
-/// Free-mode movement (Fly / Walk): right-drag mouse look, WASD
-/// translation. Fly moves along the view direction with QE vertical;
-/// Walk is horizontal only with the eye clamped to standing height.
+/// Pointer lock (cursor grab) for the free modes: click the canvas to
+/// grab, mouse movement then looks around (no button held), Esc releases
+/// (native: we handle Esc; web: the browser exits lock itself and we
+/// follow its reported state). Mode switch to orbit also releases.
 pub fn free_move(
     mode: Res<NavMode>,
     ground: Res<GroundY>,
     time: Res<Time>,
+    persist: Res<crate::state::Persist>,
     actions: Query<&ActionState<NavAction>>,
     motion: Res<AccumulatedMouseMotion>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    // Esc-to-release is native-only (web: the browser handles Esc itself).
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    keys: Res<ButtonInput<KeyCode>>,
+    mut cursor: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     mut cameras: Query<&mut LookTransform, With<NavCamera>>,
     mut egui: EguiContexts,
+    mut native_locked: Local<bool>,
 ) {
     if *mode == NavMode::OrbitGlobal {
+        // Leaving free modes: always release the grab.
+        if *native_locked {
+            *native_locked = false;
+            release_grab(&mut cursor);
+        }
         return;
     }
+    let locked = locked_now(&cursor, &mut native_locked);
     let egui_wants = egui
         .ctx_mut()
         .map(|ctx| ctx.egui_wants_pointer_input() || ctx.egui_wants_keyboard_input())
         .unwrap_or(false);
-    if egui_wants {
-        return;
+
+    // Grab on click (not over UI); Esc releases on native.
+    if !locked && mouse.just_pressed(MouseButton::Left) && !egui_wants {
+        request_grab(&mut cursor);
+        *native_locked = true;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if keys.just_pressed(KeyCode::Escape) {
+        *native_locked = false;
+        release_grab(&mut cursor);
+    }
+    // Web: the browser can exit lock at any time (Esc); resync cursor
+    // visibility from the reported state.
+    #[cfg(target_arch = "wasm32")]
+    if let Ok(mut c) = cursor.single_mut() {
+        if c.visible == locked {
+            c.visible = !locked;
+        }
+    }
+
     let Ok(actions) = actions.single() else { return };
     let Ok(mut look) = cameras.single_mut() else { return };
     let fly = *mode == NavMode::Fly;
+    let boost = if actions.pressed(&NavAction::Boost) { 10.0 } else { 1.0 };
 
-    // --- mouse look (right-drag): rotate the view direction, pitch clamped
-    // ±89° so the look-at never degenerates.
-    if actions.pressed(&NavAction::Orbit) {
+    // --- mouse look: only while the cursor is grabbed; movement rotates
+    // the view (pitch clamped ±89° so look-at never degenerates).
+    if locked && motion.delta != Vec2::ZERO {
         let mut dir = (look.target - look.eye).normalize_or(Vec3::NEG_Z);
         let yaw = dir.z.atan2(dir.x) - motion.delta.x * 0.005;
         let pitch = (dir.y.asin() + motion.delta.y * 0.005).clamp(-1.5533, 1.5533);
@@ -128,7 +160,7 @@ pub fn free_move(
         Vec3::new(dir.x, 0.0, dir.z).normalize_or(Vec3::NEG_Z)
     };
     let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
-    let speed = if fly { 6.0 } else { 2.5 };
+    let speed = (if fly { persist.data.fly_speed } else { persist.data.walk_speed }) * boost;
     let dt = speed * time.delta_secs();
     // wish.z: -1 forward, +1 back; wish.x: ±strafe; wish.y: ±vertical (fly).
     let mut step = forward * (-wish.z) + right * wish.x;
@@ -149,6 +181,79 @@ pub fn free_move(
     }
 }
 
+/// Baseline speed adjustment: Ctrl+scroll (Boost pressed + wheel) scales
+/// the current mode's speed multiplicatively; persisted with settings.
+fn adjust_speeds(
+    mode: Res<NavMode>,
+    mut persist: ResMut<crate::state::Persist>,
+    actions: Query<&ActionState<NavAction>>,
+    scroll: Res<AccumulatedMouseScroll>,
+) {
+    if scroll.delta.y == 0.0 {
+        return;
+    }
+    let Ok(actions) = actions.single() else { return };
+    if !actions.pressed(&NavAction::Boost) {
+        return;
+    }
+    let factor = 1.1f32.powf(scroll.delta.y);
+    let is_walk = *mode == NavMode::Walk;
+    let field = if is_walk {
+        &mut persist.data.walk_speed
+    } else {
+        &mut persist.data.fly_speed
+    };
+    *field = (*field * factor).clamp(0.25, 100.0);
+    let new_speed = *field;
+    persist.mark_dirty();
+    info!("[nav] {} speed -> {:.1} m/s", if is_walk { "walk" } else { "fly" }, new_speed);
+}
+
+// --- pointer lock helpers -------------------------------------------------
+
+/// Whether the cursor is currently grabbed. Web: the browser is the source
+/// of truth (it exits lock on Esc). Native: we track it.
+fn locked_now(
+    _cursor: &Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+    native_locked: &mut Local<bool>,
+) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let locked = web_sys::window()
+            .and_then(|w| w.document())
+            .map(|d| d.pointer_lock_element().is_some())
+            .unwrap_or(false);
+        **native_locked = locked;
+        return locked;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    **native_locked
+}
+
+fn request_grab(cursor: &mut Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>) {
+    if let Ok(mut c) = cursor.single_mut() {
+        c.grab_mode = bevy::window::CursorGrabMode::Locked;
+        c.visible = false;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        if let Ok(Some(canvas)) = doc.query_selector("canvas") {
+            let _ = canvas.request_pointer_lock();
+        }
+    }
+}
+
+fn release_grab(cursor: &mut Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>) {
+    if let Ok(mut c) = cursor.single_mut() {
+        c.grab_mode = bevy::window::CursorGrabMode::None;
+        c.visible = true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        doc.exit_pointer_lock();
+    }
+}
+
 /// Orbit-global control: right-drag orbits around the LookTransform target
 /// (pitch clamped to ±89° — the gimbal-lock fix), middle-drag pans both eye
 /// and target in the camera plane, wheel zooms along the view axis.
@@ -160,6 +265,7 @@ pub fn orbit_global(
     scroll: Res<AccumulatedMouseScroll>,
     mut cameras: Query<&mut LookTransform, With<NavCamera>>,
     mut egui: EguiContexts,
+    mut dragging: Local<bool>,
 ) {
     if *mode != NavMode::OrbitGlobal {
         return;
@@ -168,13 +274,29 @@ pub fn orbit_global(
         .ctx_mut()
         .map(|ctx| ctx.egui_wants_pointer_input() || ctx.egui_wants_keyboard_input())
         .unwrap_or(false);
-    if egui_wants_pointer {
-        return;
-    }
     let Ok(actions) = actions.single() else { return };
     let orbiting = actions.pressed(&NavAction::Orbit);
     let panning = actions.pressed(&NavAction::Pan);
-    if !orbiting && !panning && scroll.delta.y == 0.0 {
+    let starting = actions.just_pressed(&NavAction::Orbit) || actions.just_pressed(&NavAction::Pan);
+    let any_drag = orbiting || panning;
+
+    // Drag latch: once a drag has started over the canvas, keep going even
+    // if the pointer crosses an egui panel mid-drag (that was the
+    // "orbit sometimes stops working" bug). A drag can only START when the
+    // pointer is over the canvas.
+    if starting {
+        if egui_wants_pointer {
+            return;
+        }
+        *dragging = true;
+    }
+    if !any_drag {
+        *dragging = false;
+    }
+    if !*dragging && egui_wants_pointer {
+        return;
+    }
+    if !any_drag && scroll.delta.y == 0.0 {
         return;
     }
     for mut look in &mut cameras {
@@ -239,6 +361,10 @@ pub enum NavAction {
     // --- misc ---
     /// Frame the current selection (N5).
     FocusSelected,
+    /// Sprint modifier: Shift or Ctrl held → 10× movement speed. Ctrl is
+    /// bound as asked, but browsers reserve Ctrl+W (close tab) — on web
+    /// Shift is the safe habitual boost.
+    Boost,
 }
 
 /// Default key/mouse bindings. One place to change them (later: leafwing's
@@ -257,10 +383,16 @@ fn input_map() -> InputMap<NavAction> {
         (NavAction::Up, KeyCode::KeyE),
         (NavAction::Down, KeyCode::KeyQ),
     ]);
-    // Mouse: orbit = right-drag (matches today's orbit_camera), pan =
-    // middle-drag. Scroll zoom is handled by the rig via MouseWheel.
-    map.insert(NavAction::Orbit, MouseButton::Right);
-    map.insert(NavAction::Pan, MouseButton::Middle);
+    // Mouse: match viewer2's three.js OrbitControls — left-drag orbit,
+    // right-drag pan (the browser context menu is suppressed in
+    // web/index.html). Wheel zoom is handled by the rig via MouseWheel.
+    // Left-click (press+release without movement) still picks — see
+    // pick_entity's movement threshold.
+    map.insert(NavAction::Orbit, MouseButton::Left);
+    map.insert(NavAction::Pan, MouseButton::Right);
+    // Sprint modifier (both, so either works; see Boost doc).
+    map.insert(NavAction::Boost, KeyCode::ShiftLeft);
+    map.insert(NavAction::Boost, KeyCode::ControlLeft);
     map
 }
 
@@ -317,7 +449,8 @@ impl Plugin for NavPlugin {
             .add_systems(Startup, spawn_action_entity)
             .add_systems(
                 Update,
-                (update_ground, switch_mode, mode_enter, free_move, orbit_global).chain(),
+                (update_ground, switch_mode, mode_enter, adjust_speeds, free_move, orbit_global)
+                    .chain(),
             );
     }
 }
