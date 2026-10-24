@@ -9,8 +9,12 @@
 //! The GLB is the only contract: this binary talks to no server yet; it
 //! loads whatever GLB it is pointed at (the same files scene-api serves).
 //!
-//! Controls: right-drag orbit, mouse wheel zoom, F12 screenshot to
-//! `work/screenshots/`.
+//! Controls (nav module; matches viewer2's three.js feel):
+//!   orbit mode (1): left-drag orbit, right-drag pan, wheel zoom
+//!   fly (2) / walk (3): click grabs cursor (pointer lock), mouse looks,
+//!     WASD + QE move (Shift/Ctrl = 10x boost, Ctrl+scroll = set speed),
+//!     Esc releases the cursor
+//!   F: focus selection (planned), F12: screenshot to `work/screenshots/`
 
 use bevy::app::AppExit;
 use bevy_egui::EguiPlugin;
