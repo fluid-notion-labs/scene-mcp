@@ -334,7 +334,9 @@ pub fn orbit_global(
         }
         if scroll.delta.y != 0.0 {
             let offset = look.eye - look.target;
-            let dist = (offset.length() * (1.0 - 0.1 * scroll.delta.y)).clamp(0.3, 200.0);
+            // Wide scenes (farms, terrain) need real distance; keep a sane
+            // floor so you can't zoom into the camera.
+            let dist = (offset.length() * (1.0 - 0.1 * scroll.delta.y)).clamp(0.3, 5000.0);
             look.eye = look.target + offset.normalize_or(Vec3::Z) * dist;
         }
     }
