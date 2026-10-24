@@ -467,13 +467,37 @@ fn pick_entity(
     nodes: Query<(Entity, &scene::SceneNodeId)>,
     parents: Query<&ChildOf>,
     headless: Res<headless::Headless>,
+    mut egui: bevy_egui::EguiContexts,
     mut app: ResMut<state::App>,
+    // Click-vs-drag disambiguation: left-drag orbits (like viewer2), so
+    // only a press+release that barely moved selects. Also don't pick when
+    // the press started over egui UI.
+    mut press: Local<Option<(Vec2, bool)>>,
 ) {
-    if headless.0 || !mouse.just_pressed(MouseButton::Left) {
+    if headless.0 {
         return;
     }
     let Ok(window) = q_window.single() else { return };
+    if mouse.just_pressed(MouseButton::Left) {
+        let over_ui = egui
+            .ctx_mut()
+            .map(|ctx| ctx.egui_wants_pointer_input())
+            .unwrap_or(false);
+        *press = window.cursor_position().map(|p| (p, over_ui));
+        return;
+    }
+    if !mouse.just_released(MouseButton::Left) {
+        return;
+    }
+    let Some((start, over_ui)) = *press else { return };
+    *press = None;
+    if over_ui {
+        return;
+    }
     let Some(cursor) = window.cursor_position() else { return };
+    if (cursor - start).length() > 6.0 {
+        return; // it was a drag (orbit), not a click
+    }
     let Ok((camera, cam_transform)) = camera_q.single() else { return };
     let Ok(ray) = camera.viewport_to_world(cam_transform, cursor) else { return };
     let ray_origin = ray.origin;

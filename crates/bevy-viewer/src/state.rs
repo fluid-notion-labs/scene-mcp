@@ -40,6 +40,9 @@ pub struct Persisted {
     pub directional: bool,
     pub photo_cams: bool,
     pub last_model: Option<LastModel>,
+    /// Baseline movement speeds, m/s (Ctrl+scroll adjusts, per mode).
+    pub fly_speed: f32,
+    pub walk_speed: f32,
 }
 
 impl Default for Persisted {
@@ -58,6 +61,8 @@ impl Default for Persisted {
             directional: true,
             photo_cams: true,
             last_model: None,
+            fly_speed: 6.0,
+            walk_speed: 2.5,
         }
     }
 }

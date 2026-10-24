@@ -150,6 +150,30 @@
     </script>
 
     <script type="module">
+      // winit's web backend calls preventDefault() on keydown (so game keys
+      // don't scroll/trigger browser UI), which also eats browser shortcuts
+      // like F5 / Ctrl+R / Ctrl+Shift+R. Intercept those in the capture
+      // phase before winit's canvas handlers run: stopPropagation keeps
+      // winit unaware; we perform the action ourselves.
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'F12') {
+          // DevTools: let the browser have it.
+          e.stopPropagation();
+          return;
+        }
+        if (e.key === 'F5' || (e.ctrlKey && (e.key === 'r' || e.key === 'R'))) {
+          e.stopPropagation();
+          e.preventDefault();
+          location.reload();
+        }
+      }, true);
+
+      // Right-drag is pan (like viewer2's OrbitControls); without this the
+      // browser's context menu interrupts the drag.
+      document.addEventListener('contextmenu', (e) => e.preventDefault());
+    </script>
+
+    <script type="module">
       // Starting the game
       import init from "{% entrypoint %}.js";
       init().catch((error) => {
