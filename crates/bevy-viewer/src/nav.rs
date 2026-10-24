@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiContexts;
 use leafwing_input_manager::prelude::*;
 use smooth_bevy_cameras::{LookTransform, LookTransformPlugin};
+use bevy::camera::primitives::Aabb;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 
 /// Marker for the navigation-rig camera (replaces the old OrbitCamera
@@ -33,17 +34,136 @@ pub fn initial_look_transform() -> (LookTransform, Transform) {
     )
 }
 
+/// One-time fixes when the mode changes: normalise the look-ahead distance
+/// (orbit leaves an arbitrary eye↔target distance) and snap the walk eye
+/// to standing height.
+fn mode_enter(
+    mode: Res<NavMode>,
+    ground: Res<GroundY>,
+    mut cameras: Query<&mut LookTransform, With<NavCamera>>,
+    mut prev: Local<Option<NavMode>>,
+) {
+    if *prev == Some(*mode) {
+        return;
+    }
+    *prev = Some(*mode);
+    let Ok(mut look) = cameras.single_mut() else { return };
+    let dir = (look.target - look.eye).normalize_or(Vec3::NEG_Z);
+    if *mode == NavMode::Walk {
+        look.eye.y = ground.0 + WALK_EYE_HEIGHT;
+    }
+    look.target = look.eye + dir * LOOK_AHEAD;
+}
+
+/// Free-mode movement (Fly / Walk): right-drag mouse look, WASD
+/// translation. Fly moves along the view direction with QE vertical;
+/// Walk is horizontal only with the eye clamped to standing height.
+pub fn free_move(
+    mode: Res<NavMode>,
+    ground: Res<GroundY>,
+    time: Res<Time>,
+    actions: Query<&ActionState<NavAction>>,
+    motion: Res<AccumulatedMouseMotion>,
+    mut cameras: Query<&mut LookTransform, With<NavCamera>>,
+    mut egui: EguiContexts,
+) {
+    if *mode == NavMode::OrbitGlobal {
+        return;
+    }
+    let egui_wants = egui
+        .ctx_mut()
+        .map(|ctx| ctx.egui_wants_pointer_input() || ctx.egui_wants_keyboard_input())
+        .unwrap_or(false);
+    if egui_wants {
+        return;
+    }
+    let Ok(actions) = actions.single() else { return };
+    let Ok(mut look) = cameras.single_mut() else { return };
+    let fly = *mode == NavMode::Fly;
+
+    // --- mouse look (right-drag): rotate the view direction, pitch clamped
+    // ±89° so the look-at never degenerates.
+    if actions.pressed(&NavAction::Orbit) {
+        let mut dir = (look.target - look.eye).normalize_or(Vec3::NEG_Z);
+        let yaw = dir.z.atan2(dir.x) - motion.delta.x * 0.005;
+        let pitch = (dir.y.asin() + motion.delta.y * 0.005).clamp(-1.5533, 1.5533);
+        dir = Vec3::new(
+            pitch.cos() * yaw.cos(),
+            pitch.sin(),
+            pitch.cos() * yaw.sin(),
+        );
+        look.target = look.eye + dir * LOOK_AHEAD;
+    }
+
+    // --- translation
+    let mut wish = Vec3::ZERO;
+    if actions.pressed(&NavAction::Forward) {
+        wish += Vec3::NEG_Z;
+    }
+    if actions.pressed(&NavAction::Backward) {
+        wish += Vec3::Z;
+    }
+    if actions.pressed(&NavAction::Left) {
+        wish += Vec3::NEG_X;
+    }
+    if actions.pressed(&NavAction::Right) {
+        wish += Vec3::X;
+    }
+    if fly {
+        if actions.pressed(&NavAction::Up) {
+            wish += Vec3::Y;
+        }
+        if actions.pressed(&NavAction::Down) {
+            wish += Vec3::NEG_Y;
+        }
+    }
+    if wish == Vec3::ZERO {
+        return;
+    }
+    let dir = (look.target - look.eye).normalize_or(Vec3::NEG_Z);
+    // Fly: move along the full view direction; Walk: flatten to horizontal.
+    let forward = if fly {
+        dir
+    } else {
+        Vec3::new(dir.x, 0.0, dir.z).normalize_or(Vec3::NEG_Z)
+    };
+    let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+    let speed = if fly { 6.0 } else { 2.5 };
+    let dt = speed * time.delta_secs();
+    // wish.z: -1 forward, +1 back; wish.x: ±strafe; wish.y: ±vertical (fly).
+    let mut step = forward * (-wish.z) + right * wish.x;
+    if fly {
+        step += Vec3::Y * wish.y;
+    }
+    let step = step * dt;
+    look.eye += step;
+    look.target += step;
+
+    // --- walk constraints
+    if !fly {
+        look.eye.y = ground.0 + WALK_EYE_HEIGHT;
+        // Keep the target at LOOK_AHEAD along the view direction after the
+        // height clamp so the view direction doesn't distort over time.
+        let dir = (look.target - look.eye).normalize_or(Vec3::NEG_Z);
+        look.target = look.eye + dir * LOOK_AHEAD;
+    }
+}
+
 /// Orbit-global control: right-drag orbits around the LookTransform target
 /// (pitch clamped to ±89° — the gimbal-lock fix), middle-drag pans both eye
 /// and target in the camera plane, wheel zooms along the view axis.
 /// The Smoother component turns each jump into an exponential glide.
 pub fn orbit_global(
+    mode: Res<NavMode>,
     actions: Query<&ActionState<NavAction>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     mut cameras: Query<&mut LookTransform, With<NavCamera>>,
     mut egui: EguiContexts,
 ) {
+    if *mode != NavMode::OrbitGlobal {
+        return;
+    }
     let egui_wants_pointer = egui
         .ctx_mut()
         .map(|ctx| ctx.egui_wants_pointer_input() || ctx.egui_wants_keyboard_input())
@@ -150,10 +270,39 @@ pub enum NavMode {
     /// Orbit around the scene focus point (default).
     #[default]
     OrbitGlobal,
-    /// Free 6-DoF flight (WASD + QE + mouse look).
+    /// Free 6-DoF flight (WASD moves along the view, QE vertical,
+    /// right-drag mouse look).
     Fly,
-    /// Ground-constrained walking (N4).
+    /// Ground-constrained walking: horizontal WASD, fixed eye height,
+    /// right-drag mouse look with clamped pitch.
     Walk,
+}
+
+/// Distance from eye to the LookTransform target in free modes (fly/walk
+/// use the target purely as a look-direction carrier).
+const LOOK_AHEAD: f32 = 5.0;
+/// Walk eye height above the ground plane, metres.
+const WALK_EYE_HEIGHT: f32 = 1.7;
+
+/// Highest solid surface under the scene (min y across all scene AABBs,
+/// world space). Walk clamps the eye to this + WALK_EYE_HEIGHT.
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct GroundY(pub f32);
+
+/// Track the lowest world-space surface y across loaded scene AABBs.
+/// (Aabb is local-space; lifted by the entity's GlobalTransform.)
+pub fn update_ground(
+    mut ground: ResMut<GroundY>,
+    pieces: Query<(&Aabb, &GlobalTransform)>,
+) {
+    let mut best = f32::MAX;
+    for (aabb, tf) in &pieces {
+        let y = tf.translation().y + aabb.min().y * tf.scale().max_element().max(0.0);
+        best = best.min(y);
+    }
+    if best.is_finite() {
+        ground.0 = best;
+    }
 }
 
 pub struct NavPlugin;
@@ -161,11 +310,15 @@ pub struct NavPlugin;
 impl Plugin for NavPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<NavMode>()
+            .init_resource::<GroundY>()
             .add_plugins(InputManagerPlugin::<NavAction>::default())
             // LookTransform → Transform sync + Smoother damping.
             .add_plugins(LookTransformPlugin)
             .add_systems(Startup, spawn_action_entity)
-            .add_systems(Update, (switch_mode, orbit_global));
+            .add_systems(
+                Update,
+                (update_ground, switch_mode, mode_enter, free_move, orbit_global).chain(),
+            );
     }
 }
 
