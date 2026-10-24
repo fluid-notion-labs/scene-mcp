@@ -138,6 +138,16 @@ mod http {
     }
 }
 
+/// Find a pick: the one with the given id, or the most recent when
+/// `id` is None. `None` result = no picks yet (or unknown id).
+pub fn find(id: Option<u64>) -> Option<Pick> {
+    let buf = buffer().lock().ok()?;
+    match id {
+        Some(id) => buf.iter().rev().find(|p| p.id == id).cloned(),
+        None => buf.last().cloned(),
+    }
+}
+
 /// Render buffered picks for the `get_picks` tool: one block per pick.
 pub fn render(limit: Option<usize>) -> String {
     let buf = buffer().lock().expect("pick buffer");

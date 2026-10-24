@@ -51,6 +51,63 @@ pub struct ViewerLogsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct InferWallParams {
+    /// Id of the pick to infer from (see get_picks). Omit for the most
+    /// recent pick.
+    pub pick_id: Option<u64>,
+}
+
+/// Run the guided wall inference on a pick: POST /api/guided/wall.
+fn call_infer_wall(pick: &picks::Pick) -> Result<String, String> {
+    let base = crate::http::api_base().ok_or("scene-api url not configured")?;
+    // The viewer may send an absolute url; the server wants a cwd-relative path.
+    let path = if let Some(rest) = pick.url.strip_prefix("http://") {
+        rest.find('/').map(|i| &rest[i..]).unwrap_or(&pick.url).to_string()
+    } else {
+        pick.url.clone()
+    };
+    let path = path.trim_start_matches('/').to_string();
+    let body = serde_json::json!({
+        "url": path,
+        "point": pick.point,
+        "normal": pick.normal,
+    });
+    let resp = crate::http::http_post_json(&format!("{base}/api/guided/wall"), body.to_string().as_bytes())
+        .map_err(|e| format!("infer request failed: {e}"))?;
+    let text = String::from_utf8_lossy(&resp).into_owned();
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("bad infer response: {e} ({text})"))?;
+    if let Some(err) = v.get("error") {
+        return Err(format!("inference rejected: {err}"));
+    }
+    let has_t = v["has_thickness"].as_bool().unwrap_or(true);
+    let thickness_line = if has_t {
+        format!(
+            "  thickness t = {:.1} mm, k = {} voxels, step = {:.1} mm",
+            v["t"].as_f64().unwrap_or(0.0) * 1000.0,
+            v["k"].as_u64().unwrap_or(0),
+            v["step"].as_f64().unwrap_or(0.0) * 1000.0,
+        )
+    } else {
+        "  thickness: NONE — single-surface wall (typical Meshy mesh); ask the user for the\n  construction thickness (e.g. double brick ~300 mm, brick veneer ~270 mm)".to_string()
+    };
+    Ok(format!(
+        "Wall inferred from pick #{} ({}):\n  plane normal ({:.3}, {:.3}, {:.3}), offset {:.3}\n{}\n  {} samples, quality {:.0}%\n  extent (u0,u1,v0,v1) = {:.2}, {:.2}, {:.2}, {:.2} m around the pick\n  visible in the viewer as orange sample dots (toggle 'guided walls')",
+        pick.id,
+        pick.node.as_deref().unwrap_or("?"),
+        v["normal"][0], v["normal"][1], v["normal"][2],
+        v["offset"].as_f64().unwrap_or(0.0),
+        thickness_line,
+        v["samples"].as_u64().unwrap_or(0),
+        v["quality"].as_f64().unwrap_or(0.0) * 100.0,
+        v["extent"][0].as_f64().unwrap_or(0.0),
+        v["extent"][1].as_f64().unwrap_or(0.0),
+        v["extent"][2].as_f64().unwrap_or(0.0),
+        v["extent"][3].as_f64().unwrap_or(0.0),
+    ))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct PhotoParams {
     /// Photo id, as listed by get_viewer_photos.
     pub id: u32,
@@ -1575,6 +1632,63 @@ impl SceneServer {
         picks::clear_remote().map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e))?;
         Ok(CallToolResult::success(vec![ContentBlock::text(
             "pick list cleared".to_string(),
+        )]))
+    }
+
+    #[tool(description = "Infer a wall from a user pick (Shift+click): plane orientation from local triangle normals around the pick, thickness from inward rays, extent from where the thickness holds. This replaces the auto pipeline's dominant-plane guess as the anchor for the wall grid. Ask the user to click on a wall face, then call get_picks to find the pick, then this tool. The result is stored in the guided session and shown in the viewer as orange dots.")]
+    fn infer_wall(
+        &self,
+        Parameters(p): Parameters<InferWallParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let pick = picks::find(p.pick_id)
+            .ok_or_else(|| tool_err(ErrorCode::INVALID_PARAMS, "no such pick — call get_picks first"))?;
+        let text = call_infer_wall(&pick).map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    #[tool(description = "Show the guided segmentation session: every wall inferred so far (normal, thickness t, k, step, samples, quality). Walls accumulate across clicks; several clicks refine or add facades.")]
+    fn get_guided(&self) -> Result<CallToolResult, McpError> {
+        let base = crate::http::api_base()
+            .ok_or_else(|| tool_err(ErrorCode::INTERNAL_ERROR, "scene-api url not configured"))?;
+        let resp = crate::http::http_get_text(&format!("{base}/api/guided"))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e))?;
+        let v: serde_json::Value = serde_json::from_str(&resp)
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e.to_string()))?;
+        let walls = v["walls"].as_array().cloned().unwrap_or_default();
+        if walls.is_empty() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                "no walls inferred yet — the user clicks a wall, then you call infer_wall".to_string(),
+            )]));
+        }
+        let mut out = format!("guided session: {} wall(s), model {}\n", walls.len(), v["url"].as_str().unwrap_or("?"));
+        for (i, w) in walls.iter().enumerate() {
+            out.push_str(&format!(
+                "  [{}] t = {:.0} mm, k = {}, step = {:.1} mm, {} samples, quality {:.0}%\n      normal ({:.3}, {:.3}, {:.3}) through ({:.2}, {:.2}, {:.2})\n",
+                i + 1,
+                w["t"].as_f64().unwrap_or(0.0) * 1000.0,
+                w["k"].as_u64().unwrap_or(0),
+                w["step"].as_f64().unwrap_or(0.0) * 1000.0,
+                w["samples"].as_u64().unwrap_or(0),
+                w["quality"].as_f64().unwrap_or(0.0) * 100.0,
+                w["normal"][0].as_f64().unwrap_or(0.0),
+                w["normal"][1].as_f64().unwrap_or(0.0),
+                w["normal"][2].as_f64().unwrap_or(0.0),
+                w["point"][0].as_f64().unwrap_or(0.0),
+                w["point"][1].as_f64().unwrap_or(0.0),
+                w["point"][2].as_f64().unwrap_or(0.0),
+            ));
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
+    }
+
+    #[tool(description = "Clear the guided segmentation session (all inferred walls). Use before starting a fresh guided run.")]
+    fn clear_guided(&self) -> Result<CallToolResult, McpError> {
+        let base = crate::http::api_base()
+            .ok_or_else(|| tool_err(ErrorCode::INTERNAL_ERROR, "scene-api url not configured"))?;
+        crate::http::http_delete(&format!("{base}/api/guided"))
+            .map_err(|e| tool_err(ErrorCode::INTERNAL_ERROR, e))?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            "guided session cleared".to_string(),
         )]))
     }
 

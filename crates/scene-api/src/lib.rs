@@ -41,6 +41,8 @@ pub struct AppState {
     video_rev: Arc<tokio::sync::watch::Sender<u64>>,
     logs: Arc<Mutex<LogBuffer>>,
     picks: Arc<Mutex<PickBuffer>>,
+    /// Guided segmentation session: walls inferred from user picks.
+    guided: Arc<Mutex<GuidedSession>>,
     photos: Arc<Mutex<PhotoStore>>,
     videos: Arc<Mutex<VideoStore>>,
     /// Transient overlay boxes (e.g. wall-scan probe/plane visualization).
@@ -778,6 +780,29 @@ impl PickBuffer {
     }
 }
 
+/// Guided segmentation session: walls the user has picked and that were
+/// inferred from their picks. Accumulates across clicks — several clicks
+/// refine or add facades. Consumed later by the wall-grid fit.
+#[derive(Default)]
+struct GuidedSession {
+    /// Model the session applies to (url as the viewer sent it).
+    url: Option<String>,
+    walls: Vec<GuidedWall>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct GuidedWall {
+    normal: [f64; 3],
+    point: [f64; 3],
+    offset: f64,
+    t: f64,
+    k: u32,
+    step: f64,
+    samples: usize,
+    quality: f64,
+    extent: [f64; 4],
+}
+
 impl LogBuffer {
     fn push(&mut self, post: LogPost) -> usize {
         for e in post.entries {
@@ -809,6 +834,7 @@ impl Default for AppState {
         let picks: Arc<Mutex<PickBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         let (photo_rev, _) = tokio::sync::watch::channel(0);
+        let guided: Arc<Mutex<GuidedSession>> = Default::default();
         let (video_rev, _) = tokio::sync::watch::channel(0);
         let (annotation_rev, _) = tokio::sync::watch::channel(0);
         AppState {
@@ -819,6 +845,7 @@ impl Default for AppState {
             annotation_rev: Arc::new(annotation_rev),
             logs,
             picks,
+            guided,
             photos: Default::default(),
             videos: Default::default(),
             annotations: Default::default(),
@@ -834,6 +861,7 @@ impl AppState {
         let logs: Arc<Mutex<LogBuffer>> = Default::default();
         let picks: Arc<Mutex<PickBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
+        let guided: Arc<Mutex<GuidedSession>> = Default::default();
         let (version_tx, _) = tokio::sync::watch::channel(0);
         let (photo_tx, _) = tokio::sync::watch::channel(0);
         let (video_tx, _) = tokio::sync::watch::channel(0);
@@ -846,6 +874,7 @@ impl AppState {
             annotation_rev: Arc::new(annotation_tx),
             logs,
             picks,
+            guided,
             photos: Default::default(),
             videos: Default::default(),
             annotations: Default::default(),
@@ -1945,6 +1974,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
         .route("/api/picks", get(get_picks).post(post_pick).delete(clear_picks))
+        .route("/api/guided", get(get_guided).delete(clear_guided))
+        .route("/api/guided/wall", post(guided_wall))
         .route(
             "/api/annotations",
             get(list_annotations).post(put_annotations).delete(clear_annotations),
@@ -2600,6 +2631,112 @@ async fn get_picks(State(state): State<AppState>, axum::extract::Query(q): axum:
 
 async fn clear_picks(State(state): State<AppState>) -> Response {
     state.picks.lock().expect("pick lock").clear();
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+// --- guided segmentation session ------------------------------------------
+
+#[derive(Deserialize)]
+struct GuidedWallRequest {
+    url: String,
+    point: [f64; 3],
+    normal: [f64; 3],
+}
+
+/// Infer a wall from a picked point + face normal. Stores the result in
+/// the guided session and publishes the accepted thickness samples as
+/// annotations (prefix "gw-", orange) so the user sees what was inferred.
+async fn guided_wall(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let req: GuidedWallRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(e),
+    };
+    let path = req.url.trim_start_matches('/');
+    let scene = match scene_gltf::import_glb(std::path::Path::new(path)) {
+        Ok(s) => s,
+        Err(e) => return not_found(&format!("loading {}: {e}", path))
+    };
+    let tris = match scene_core::sweep::triangles(&scene) {
+        Ok(t) => t,
+        Err(e) => return bad_request(&format!("triangles: {e}")),
+    };
+    let params = scene_core::wallinfer::InferParams::default();
+    let inferred = match scene_core::wallinfer::infer_wall(&tris, req.point, req.normal, &params)
+    {
+        Ok(w) => w,
+        Err(e) => return bad_request(&e),
+    };
+    let report = serde_json::json!({
+        "normal": inferred.normal,
+        "point": inferred.point,
+        "offset": inferred.offset,
+        "t": inferred.t,
+        "has_thickness": inferred.has_thickness,
+        "k": inferred.k,
+        "step": inferred.step,
+        "samples": inferred.samples,
+        "quality": inferred.quality,
+        "extent": inferred.extent,
+    });
+    // Visualize: small cubes at each accepted sample point on the outer
+    // surface. AABB cubes can't align to the plane, but a dense patch of
+    // dots reads clearly as "this wall was found here".
+    let mut anns: Vec<Annotation> = inferred
+        .sample_points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Annotation {
+            id: format!("gw-{}-{}", state.guided.lock().expect("guided").walls.len(), i),
+            center: [p[0] as f32, p[1] as f32, p[2] as f32],
+            size: [0.06; 3],
+            color: Some("#ff9f40".into()),
+            label: None,
+        })
+        .collect();
+    {
+        let mut all = state.annotations.lock().expect("annotation lock");
+        let seeds = seed_annotations(&state);
+        // Replace previous gw- annotations with the new inference.
+        all.retain(|a| !a.id.starts_with("gw-"));
+        all.retain(|a| !a.id.starts_with("seed-"));
+        anns.extend(seeds);
+        all.extend(anns);
+    }
+    bump_annotation_rev(&state);
+    {
+        let mut session = state.guided.lock().expect("guided lock");
+        session.url = Some(req.url.clone());
+        session.walls.push(GuidedWall {
+            normal: inferred.normal,
+            point: inferred.point,
+            offset: inferred.offset,
+            t: inferred.t,
+            k: inferred.k,
+            step: inferred.step,
+            samples: inferred.samples,
+            quality: inferred.quality,
+            extent: inferred.extent,
+        });
+        let count = session.walls.len();
+    }
+    ([(header::CONTENT_TYPE, "application/json")], report.to_string()).into_response()
+}
+
+async fn get_guided(State(state): State<AppState>) -> Response {
+    let session = state.guided.lock().expect("guided lock");
+    let body = serde_json::json!({
+        "url": session.url,
+        "walls": session.walls,
+    });
+    ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+async fn clear_guided(State(state): State<AppState>) -> Response {
+    *state.guided.lock().expect("guided lock") = GuidedSession::default();
     ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
 }
 

@@ -20,6 +20,7 @@ pub mod texture;
 pub mod transform;
 pub mod validate;
 pub mod voxels;
+pub mod wallinfer;
 pub mod wallgrid;
 
 pub use arena::{Join, Node, NodeArena, NodeId, ROOT};
