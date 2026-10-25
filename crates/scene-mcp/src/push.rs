@@ -1,7 +1,8 @@
 //! Fire-and-forget push of the current scene to the local HTTP API after
 //! each mutating tool call, so GUI clients (the viewer, later the Bevy
-//! client) see MCP-driven changes live. Enabled by setting `SCENE_API_URL`
-//! (e.g. `http://127.0.0.1:8787/api/scene`); unset means no-op.
+//! client) see MCP-driven changes live. Enabled when an API target is
+//! discoverable (see `crate::http::api_base`: SCENE_API_BASE / URL, else
+//! the checkout's `.scene-api-port`); `None` means no-op.
 //!
 //! std-only HTTP/1.1 PUT — no HTTP client dependency. Failures are
 //! printed to stderr and never fail the tool call: pushing is a
@@ -14,10 +15,10 @@ use std::time::Duration;
 use scene_core::Scene;
 
 pub fn scene(scene: &Scene) {
-    let url = match std::env::var("SCENE_API_URL") {
-        Ok(u) if !u.trim().is_empty() => u.trim().to_string(),
-        _ => return,
-    };
+    // Full discovery chain: SCENE_API_BASE / SCENE_API_URL, else the
+    // port recorded in `.scene-api-port` by the running scene-api.
+    let Some(base) = crate::http::api_base() else { return };
+    let url = format!("{base}/api/scene");
     let span = tracing::debug_span!("push", %url);
     let _enter = span.enter();
     let body = match serde_json::to_vec(scene) {
