@@ -79,7 +79,7 @@
 
     <div class="section">
       <h2>Pending point</h2>
-      <div class="imgRow"><input type="text" id="coordInput" placeholder="e.g. -33.866993, 114.978990" disabled><button id="coordApply" disabled>apply</button></div>
+      <div class="imgRow"><input type="text" id="coordInput" placeholder="e.g. -33.866993, 114.978990 · 33°51'50.1&quot;S 114°58'31.4&quot;E" disabled><button id="coordApply" disabled>apply</button></div>
       <div id="parseInfo" class="hint">click the image first, then paste coordinates</div>
     </div>
 
@@ -228,21 +228,36 @@ stageInner.addEventListener('click', e => {
 
 // ---- coordinate parsing ------------------------------------------------
 function parseCoords(text) {
-  const m = text.match(/([-+]?\d+(?:\.\d+)?)\s*°?\s*([NS])?[,\s]+([-+]?\d+(?:\.\d+)?)\s*°?\s*([EW])?/i);
-  if (!m) return null;
-  let a = parseFloat(m[1]), b = parseFloat(m[3]);
-  const s1 = (m[2] || '').toUpperCase(), s2 = (m[4] || '').toUpperCase();
-  if (s1 === 'S') a = -Math.abs(a);
-  if (s1 === 'N') a = Math.abs(a);
-  if (s2 === 'W') b = -Math.abs(b);
-  if (s2 === 'E') b = Math.abs(b);
+  // Tokenize: number with optional DMS parts (33°51'50.1") + optional hemisphere letter
+  const tokenRe = /([-+]?\d+(?:\.\d+)?)\s*(?:[°º]\s*(?:(\d+(?:\.\d+)?)\s*(?:['′]\s*(\d+(?:\.\d+)?)\s*["″]?)?)?)?\s*([NSEWnsew])?/g;
+  const tokens = [];
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    const d = parseFloat(m[1]);
+    let v = Math.abs(d);                                 // DMS: sign applies to the whole
+    if (m[2] != null) v += parseFloat(m[2]) / 60;        // minutes
+    if (m[3] != null) v += parseFloat(m[3]) / 3600;      // seconds
+    if (d < 0) v = -v;
+    const h = (m[4] || '').toUpperCase();
+    if (h === 'S' || h === 'W') v = -Math.abs(v);
+    else if (h === 'N' || h === 'E') v = Math.abs(v);
+    tokens.push({ v, h });
+  }
+  if (tokens.length < 2) return null;
+  const a = tokens[0], b = tokens[1];
   let lat, lon;
-  if (s1 && s2) { lat = a; lon = b; }
-  else if (Math.abs(a) > 90 && Math.abs(b) <= 90) { lon = a; lat = b; }      // lon,lat
-  else if (b > 90 || (b > 0 && a < 0)) { lat = a; lon = b; }                 // lat,lon
-  else if (a < 0 && b > 0) { lat = a; lon = b; }                             // lat,lon
-  else if (a > 0 && b < 0) { lon = a; lat = b; }                             // lon,lat
-  else { lat = a; lon = b; }                                                 // assume Google order
+  if (a.h && b.h) {                                   // both hemispheres given
+    if ('NS'.includes(a.h)) { lat = a.v; lon = b.v; }
+    else { lat = b.v; lon = a.v; }
+  } else if (a.h && 'NS'.includes(a.h)) { lat = a.v; lon = b.v; }
+  else if (a.h && 'EW'.includes(a.h)) { lon = a.v; lat = b.v; }
+  else if (b.h && 'NS'.includes(b.h)) { lat = b.v; lon = a.v; }
+  else if (b.h && 'EW'.includes(b.h)) { lon = b.v; lat = a.v; }
+  else if (Math.abs(a.v) > 90 && Math.abs(b.v) <= 90) { lon = a.v; lat = b.v; }  // lon,lat
+  else if (b.v > 90 || (b.v > 0 && a.v < 0)) { lat = a.v; lon = b.v; }           // lat,lon
+  else if (a.v < 0 && b.v > 0) { lat = a.v; lon = b.v; }                          // lat,lon
+  else if (a.v > 0 && b.v < 0) { lon = a.v; lat = b.v; }                          // lon,lat
+  else { lat = a.v; lon = b.v; }                                                  // assume Google order
   if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
   return { lat, lon };
 }
