@@ -1026,6 +1026,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/videos", options(cors_ok))
         .route("/api/scene", options(cors_ok))
 
+        .nest_service("/tools", static_dir("tools"))
         .nest_service("/viewer2", static_dir("viewer2/dist"))
         // Bevy wasm viewer spike (task 0492): staged bundle, see
         // tools/build-viewer3.sh. Gitignored (28 MB wasm).

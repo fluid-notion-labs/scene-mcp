@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>georef — click a point, paste its coordinates</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font: 13px/1.45 system-ui, sans-serif; background: #16181d; color: #d6d9e0;
+    display: flex; height: 100vh;
+  }
+  #stage {
+    flex: 1; overflow: auto; position: relative; background: #0d0e12;
+  }
+  #stageInner { position: relative; display: inline-block; cursor: crosshair; }
+  #stageInner img { display: block; user-select: none; -webkit-user-drag: none; }
+  .pin {
+    position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+    border: 2px solid #ff5252; border-radius: 50%; pointer-events: none;
+    box-shadow: 0 0 0 1px rgba(0,0,0,.6);
+  }
+  .pin.pending { border-color: #ffd54f; }
+  .pin .lbl {
+    position: absolute; left: 16px; top: -4px; white-space: nowrap; font-size: 11px;
+    color: #ffd54f; text-shadow: 0 1px 2px #000;
+  }
+  #panel {
+    width: 340px; flex: none; overflow-y: auto; padding: 14px;
+    background: #1c1f26; border-left: 1px solid #2a2e37;
+  }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  .sub { color: #8a90a0; margin: 0 0 12px; font-size: 12px; }
+  button {
+    background: #2b3040; color: #d6d9e0; border: 1px solid #3a4152;
+    border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 12px;
+  }
+  button:hover { background: #353b4e; }
+  button.primary { background: #2d5a8f; border-color: #3f6fae; }
+  button.primary:hover { background: #36689f; }
+  button:disabled { opacity: .45; cursor: default; }
+  .imgRow { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .imgRow button { padding: 3px 8px; }
+  .imgRow input { flex: 1; min-width: 0; }
+  input[type=text] {
+    background: #12141a; border: 1px solid #333a4a; color: #d6d9e0;
+    border-radius: 5px; padding: 5px 7px; font-size: 12px; width: 100%;
+  }
+  .section { margin: 14px 0; }
+  .section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #8a90a0; margin: 0 0 6px; }
+  table.anchors { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.anchors td { padding: 3px 4px; border-bottom: 1px solid #262b35; font-family: ui-monospace, monospace; }
+  #coordInput { font-family: ui-monospace, monospace; }
+  .result { font-family: ui-monospace, monospace; font-size: 11.5px; background: #12141a;
+    border: 1px solid #333a4a; border-radius: 6px; padding: 8px; white-space: pre-wrap; word-break: break-all; }
+  .hint { color: #8a90a0; font-size: 11.5px; }
+  .ok { color: #7bd88f; } .bad { color: #ff8a80; }
+  #zoomCtl { position: sticky; top: 0; float: right; margin: 8px; z-index: 5; display: flex; gap: 4px; }
+  #dropHint { color: #4d5361; text-align: center; margin-top: 40vh; font-size: 14px; }
+</style>
+</head>
+<body>
+  <div id="stage"><div id="zoomCtl">
+      <button id="zOut" title="zoom out">−</button><button id="zIn" title="zoom in">+</button>
+      <button id="zFit">fit</button><button id="z100">1:1</button>
+    </div><div id="dropHint">paste an image (Ctrl+V), drop a file here, or load one by path →</div><div id="stageInner"></div></div>
+  <div id="panel">
+    <h1>georef</h1>
+    <p class="sub">Click a point on the image, then paste the coordinates Google Maps shows for it
+      (right-click the map → copy the pair at the top of the card; for a dropped pin use the pin's dot center).
+      Two points fully georeference the image. Order (lat,lon vs lon,lat) is auto-detected.</p>
+
+    <div class="section">
+      <h2>Images</h2>
+      <div class="imgRow"><input type="text" id="pathInput" placeholder="/work/screenshot.png (served path or full URL)"><button id="loadPath">load</button></div>
+      <div class="imgRow"><input type="file" id="fileInput" accept="image/*" style="font-size:11px"></div>
+      <div id="imgList"></div>
+    </div>
+
+    <div class="section">
+      <h2>Pending point</h2>
+      <div class="imgRow"><input type="text" id="coordInput" placeholder="e.g. -33.866993, 114.978990" disabled><button id="coordApply" disabled>apply</button></div>
+      <div id="parseInfo" class="hint">click the image first, then paste coordinates</div>
+    </div>
+
+    <div class="section" id="anchorSection" style="display:none">
+      <h2>Anchors — <span id="anchorImgName"></span></h2>
+      <table class="anchors" id="anchorTable"></table>
+      <div class="imgRow" style="margin-top:8px">
+        <button id="copyFrom" style="display:none"></button>
+        <button id="clearAnchors">clear</button>
+      </div>
+    </div>
+
+    <div class="section" id="resultSection" style="display:none">
+      <h2>Result</h2>
+      <div id="scaleInfo"></div>
+      <div class="result" id="resultJson"></div>
+      <div class="imgRow" style="margin-top:8px"><button class="primary" id="copyJson">copy JSON</button></div>
+      <p class="hint">Paste this JSON back into the agent chat.</p>
+    </div>
+  </div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const stage = $('stage'), stageInner = $('stageInner'), dropHint = $('dropHint');
+
+const images = [];   // {name, url, w, h, anchors: [{x, y, lat, lon}]}
+let current = -1;
+let pending = null;  // {x, y} awaiting coordinates
+let viewScale = 1;
+
+function fitScale(w, h) {
+  return Math.min(1, (stage.clientWidth - 40) / w, (stage.clientHeight - 40) / h);
+}
+
+function render() {
+  stageInner.innerHTML = '';
+  dropHint.style.display = images.length ? 'none' : '';
+  if (current < 0) { document.title = 'georef'; updatePanel(); return; }
+  const im = images[current];
+  stageInner.style.transform = '';
+  const img = new Image();
+  img.src = im.url;
+  viewScale = fitScale(im.w, im.h);
+  img.style.width = (im.w * viewScale) + 'px';
+  stageInner.appendChild(img);
+  im.anchors.forEach((a, i) => {
+    const d = document.createElement('div');
+    d.className = 'pin' + (pending && pending.idx === i ? ' pending' : '');
+    d.style.left = (a.x * viewScale) + 'px';
+    d.style.top = (a.y * viewScale) + 'px';
+    const lbl = document.createElement('span'); lbl.className = 'lbl';
+    lbl.textContent = a.lat != null ? `${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}` : 'pending';
+    d.appendChild(lbl);
+    stageInner.appendChild(d);
+  });
+  document.title = `georef — ${im.name} (${Math.round(viewScale * 100)}%)`;
+  updatePanel();
+}
+
+function setZoom(s, cx, cy) {
+  if (current < 0) return;
+  const im = images[current];
+  const img = stageInner.querySelector('img');
+  if (!img) return;
+  const old = viewScale;
+  viewScale = Math.min(8, Math.max(0.05, s));
+  img.style.width = (im.w * viewScale) + 'px';
+  stageInner.querySelectorAll('.pin').forEach((d, i) => {
+    d.style.left = (im.anchors[i].x * viewScale) + 'px';
+    d.style.top = (im.anchors[i].y * viewScale) + 'px';
+  });
+  if (cx != null) {
+    stage.scrollLeft += (viewScale - old) * cx;
+    stage.scrollTop += (viewScale - old) * cy;
+  }
+}
+$('zIn').onclick = () => { const r = stage.getBoundingClientRect(); setZoom(viewScale * 1.4, stage.scrollLeft + r.width/2, stage.scrollTop + r.height/2); };
+$('zOut').onclick = () => setZoom(viewScale / 1.4, stage.scrollLeft + stage.clientWidth/2, stage.scrollTop + stage.clientHeight/2);
+$('zFit').onclick = () => setZoom(fitScale(images[current].w, images[current].h));
+$('z100').onclick = () => setZoom(1, stage.scrollLeft + stage.clientWidth/2, stage.scrollTop + stage.clientHeight/2);
+
+// ---- images ------------------------------------------------------------
+function addImage(name, url) {
+  const im = new Image();
+  im.onload = () => {
+    images.push({ name, url, w: im.naturalWidth, h: im.naturalHeight, anchors: [] });
+    current = images.length - 1;
+    render();
+    maybeOfferCopy();
+  };
+  im.src = url;
+}
+
+$('loadPath').onclick = () => {
+  let p = $('pathInput').value.trim();
+  if (!p) return;
+  if (!/^https?:/.test(p) && !p.startsWith('/')) p = '/' + p;
+  addImage(p.split('/').pop(), p);
+};
+$('pathInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('loadPath').click(); });
+$('fileInput').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => addImage(f.name, r.result);
+  r.readAsDataURL(f);
+};
+document.addEventListener('paste', e => {
+  for (const item of e.clipboardData.items) {
+    if (item.type.startsWith('image/')) {
+      const r = new FileReader();
+      r.onload = () => addImage('pasted ' + new Date().toTimeString().slice(0,5), r.result);
+      r.readAsDataURL(item.getAsFile());
+      return;
+    }
+    if (item.type === 'text/plain') {
+      const t = e.clipboardData.getData('text').trim();
+      if (/^https?:\/\/\S+\.(png|jpe?g|webp|gif)$/i.test(t)) { addImage(t.split('/').pop(), t); return; }
+    }
+  }
+});
+stage.addEventListener('dragover', e => e.preventDefault());
+stage.addEventListener('drop', e => {
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  if (f && f.type.startsWith('image/')) {
+    const r = new FileReader();
+    r.onload = () => addImage(f.name, r.result);
+    r.readAsDataURL(f);
+  }
+});
+
+// ---- clicking ----------------------------------------------------------
+stageInner.addEventListener('click', e => {
+  if (current < 0) return;
+  const r = stageInner.querySelector('img').getBoundingClientRect();
+  const x = Math.round((e.clientX - r.left) / viewScale);
+  const y = Math.round((e.clientY - r.top) / viewScale);
+  if (x < 0 || y < 0 || x >= images[current].w || y >= images[current].h) return;
+  pending = { x, y, idx: images[current].anchors.length };
+  images[current].anchors.push({ x, y, lat: null, lon: null });
+  $('coordInput').disabled = false; $('coordApply').disabled = false;
+  $('coordInput').focus();
+  render();
+});
+
+// ---- coordinate parsing ------------------------------------------------
+function parseCoords(text) {
+  const m = text.match(/([-+]?\d+(?:\.\d+)?)\s*°?\s*([NS])?[,\s]+([-+]?\d+(?:\.\d+)?)\s*°?\s*([EW])?/i);
+  if (!m) return null;
+  let a = parseFloat(m[1]), b = parseFloat(m[3]);
+  const s1 = (m[2] || '').toUpperCase(), s2 = (m[4] || '').toUpperCase();
+  if (s1 === 'S') a = -Math.abs(a);
+  if (s1 === 'N') a = Math.abs(a);
+  if (s2 === 'W') b = -Math.abs(b);
+  if (s2 === 'E') b = Math.abs(b);
+  let lat, lon;
+  if (s1 && s2) { lat = a; lon = b; }
+  else if (Math.abs(a) > 90 && Math.abs(b) <= 90) { lon = a; lat = b; }      // lon,lat
+  else if (b > 90 || (b > 0 && a < 0)) { lat = a; lon = b; }                 // lat,lon
+  else if (a < 0 && b > 0) { lat = a; lon = b; }                             // lat,lon
+  else if (a > 0 && b < 0) { lon = a; lat = b; }                             // lon,lat
+  else { lat = a; lon = b; }                                                 // assume Google order
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { lat, lon };
+}
+
+function applyCoords() {
+  if (!pending || current < 0) return;
+  const c = parseCoords($('coordInput').value);
+  const info = $('parseInfo');
+  if (!c) { info.textContent = 'could not parse coordinates'; info.className = 'hint bad'; return; }
+  const a = images[current].anchors[pending.idx];
+  a.lat = c.lat; a.lon = c.lon;
+  info.textContent = `parsed: lat ${c.lat}, lon ${c.lon}`;
+  info.className = 'hint ok';
+  pending = null;
+  $('coordInput').value = ''; $('coordInput').disabled = true; $('coordApply').disabled = true;
+  render();
+}
+$('coordApply').onclick = applyCoords;
+$('coordInput').addEventListener('keydown', e => { if (e.key === 'Enter') applyCoords(); });
+
+// ---- solve -------------------------------------------------------------
+function solve(im) {
+  const pts = im.anchors.filter(a => a.lat != null);
+  if (pts.length < 2) return null;
+  const coslat = Math.cos(Math.PI / 2 * (pts.reduce((s, a) => s + a.lat, 0) / pts.length) / 90);
+  const MPD_LAT = 110574, MPD_LON = 111320 * coslat;
+  // lon = a1*x + b1 ; lat = a2*y + b2  (north-up, no rotation)
+  const n = pts.length;
+  const sx = pts.reduce((s, a) => s + a.x, 0), sy = pts.reduce((s, a) => s + a.y, 0);
+  const slon = pts.reduce((s, a) => s + a.lon, 0), slat = pts.reduce((s, a) => s + a.lat, 0);
+  const sxx = pts.reduce((s, a) => s + a.x * a.x, 0), syy = pts.reduce((s, a) => s + a.y * a.y, 0);
+  const sxlon = pts.reduce((s, a) => s + a.x * a.lon, 0), sylat = pts.reduce((s, a) => s + a.y * a.lat, 0);
+  const d1 = n * sxx - sx * sx, d2 = n * syy - sy * sy;
+  if (d1 === 0 || d2 === 0) return null;
+  const a1 = (n * sxlon - sx * slon) / d1, b1 = (slon - a1 * sx) / n;
+  const a2 = (n * sylat - sy * slat) / d2, b2 = (slat - a2 * sy) / n;
+  const latOf = y => a2 * y + b2, lonOf = x => a1 * x + b1;
+  const mPerPxX = -a1 * MPD_LON, mPerPxY = -a2 * MPD_LAT; // a1>0, a2<0 expected
+  const bounds = {
+    west: lonOf(0), east: lonOf(im.w), south: latOf(im.h), north: latOf(0),
+  };
+  // residual check
+  let maxRes = 0;
+  for (const p of pts) {
+    const res = Math.hypot((lonOf(p.x) - p.lon) * MPD_LON, (latOf(p.y) - p.lat) * MPD_LAT);
+    maxRes = Math.max(maxRes, res);
+  }
+  return { a1, b1, a2, b2, mPerPxX, mPerPxY, bounds, maxRes, n };
+}
+
+// ---- panel -------------------------------------------------------------
+function maybeOfferCopy() {
+  const btn = $('copyFrom');
+  const same = images.length >= 2 &&
+    images[images.length - 1].w === images[images.length - 2].w &&
+    images[images.length - 1].h === images[images.length - 2].h &&
+    images[images.length - 2].anchors.some(a => a.lat != null);
+  if (same) {
+    btn.style.display = '';
+    btn.textContent = `copy anchors from ${images[images.length - 2].name}`;
+    btn.onclick = () => {
+      const src = images[images.length - 2], dst = images[images.length - 1];
+      dst.anchors = src.anchors.map(a => ({ ...a }));
+      render();
+    };
+  } else btn.style.display = 'none';
+}
+
+function updatePanel() {
+  const list = $('imgList');
+  list.innerHTML = '';
+  images.forEach((im, i) => {
+    const row = document.createElement('div');
+    row.className = 'imgRow';
+    const b = document.createElement('button');
+    b.textContent = (i === current ? '▸ ' : '') + `${im.name} ${im.w}×${im.h} · ${im.anchors.filter(a => a.lat != null).length} pts`;
+    if (i === current) b.classList.add('primary');
+    b.onclick = () => { current = i; pending = null; render(); };
+    const del = document.createElement('button');
+    del.textContent = '✕'; del.title = 'remove image';
+    del.onclick = () => { images.splice(i, 1); if (current >= images.length) current = images.length - 1; pending = null; render(); maybeOfferCopy(); };
+    row.append(b, del);
+    list.appendChild(row);
+  });
+  maybeOfferCopy();
+
+  const sec = $('anchorSection');
+  if (current >= 0) {
+    sec.style.display = '';
+    $('anchorImgName').textContent = images[current].name;
+    const tbl = $('anchorTable');
+    tbl.innerHTML = '';
+    images[current].anchors.forEach((a, i) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${i + 1}</td><td>${a.x},${a.y}</td>` +
+        (a.lat != null ? `<td>${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}</td>` : '<td class="hint">awaiting coords</td>');
+      const td = document.createElement('td');
+      const btn = document.createElement('button'); btn.textContent = '✕';
+      btn.onclick = () => { images[current].anchors.splice(i, 1); pending = null; render(); };
+      td.appendChild(btn); tr.appendChild(td);
+      tbl.appendChild(tr);
+    });
+  } else sec.style.display = 'none';
+
+  const rs = $('resultSection');
+  if (current >= 0) {
+    const s = solve(images[current]);
+    if (s) {
+      rs.style.display = '';
+      const im = images[current];
+      $('scaleInfo').innerHTML = `scale: <b>${s.mPerPxX.toFixed(3)}</b> × <b>${s.mPerPxY.toFixed(3)}</b> m/px` +
+        (s.mPerPxX < 0 || s.mPerPxY < 0 ? ' <span class="bad">⚠ axis flipped — check anchor order</span>' : '') +
+        ` · max residual ${s.maxRes.toFixed(1)} m`;
+      const out = {
+        image: im.name, size: [im.w, im.h],
+        m_per_px: { x: +s.mPerPxX.toFixed(5), y: +s.mPerPxY.toFixed(5) },
+        bounds: {
+          west: +s.bounds.west.toFixed(7), east: +s.bounds.east.toFixed(7),
+          south: +s.bounds.south.toFixed(7), north: +s.bounds.north.toFixed(7),
+        },
+        anchors: im.anchors.map(a => ({ x: a.x, y: a.y, lat: a.lat, lon: a.lon })),
+      };
+      $('resultJson').textContent = JSON.stringify(out, null, 1);
+      $('copyJson').onclick = () => navigator.clipboard.writeText(JSON.stringify(out));
+    } else rs.style.display = 'none';
+  } else rs.style.display = 'none';
+}
+
+$('clearAnchors').onclick = () => { if (current >= 0) { images[current].anchors = []; pending = null; render(); } };
+</script>
+</body>
+</html>
