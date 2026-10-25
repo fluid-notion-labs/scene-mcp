@@ -38,6 +38,10 @@
     const controls = new OrbitControls(camera, canvas);
     controls.dampingFactor = 0.08;
     controls.enableDamping = true;
+    // Keep a margin from the poles: drag-orbit near straight-down/up
+    // whips the azimuth around (the "gimbal lock type thing").
+    controls.minPolarAngle = 0.05;
+    controls.maxPolarAngle = Math.PI - 0.05;
 
     // Camera pose persistence: last orbit position/target survives page
     // reloads. Saved on every interaction end, restored at startup.
@@ -890,6 +894,7 @@
         box.getCenter(center);
         box.getSize(size);
       }
+      targetGoal = null; // manual framing wins over any pending glide
       const radius = Math.max(size.x, size.y, size.z) * 0.6;
       const distance = Math.max(radius / Math.tan((camera.fov * Math.PI) / 360), 1.5) * 1.4;
       camera.position.set(
@@ -1024,12 +1029,26 @@
 
     function updateSelection(sel) {
       clearSelectionBox();
-      if (!sel) return;
+      if (!sel) {
+        targetGoal = null;
+        return;
+      }
       const node = findByUuid(sel.uuid);
       if (!node) return;
       boxHelper = new THREE.BoxHelper(node, 0xffd94f);
       scene.add(boxHelper);
+      // Click-to-select = orbit around object: pivot glides to the
+      // selection's world centre (camera stays put — you keep your
+      // viewpoint, the orbit just starts circling what you clicked).
+      const box = new THREE.Box3().setFromObject(node);
+      if (!box.isEmpty()) targetGoal = box.getCenter(new THREE.Vector3());
     }
+
+    // Orbit-around-object: when a selection is made, the orbit pivot
+    // (controls.target) glides to the selection's centre over a few
+    // frames (lerped in the raf loop), then cleared. With no selection
+    // the pivot stays wherever it was, so panning keeps working.
+    let targetGoal = null;
 
     let pointerDown = null;
     function onPointerDown(e) {
@@ -1162,6 +1181,10 @@
     let rafCount = 0;
     let raf = requestAnimationFrame(function loop() {
       raf = requestAnimationFrame(loop);
+      if (targetGoal) {
+        controls.target.lerp(targetGoal, 0.12);
+        if (controls.target.distanceTo(targetGoal) < 0.01) targetGoal = null;
+      }
       controls.update();
       if (++rafCount % 60 === 0) {
         const key =
