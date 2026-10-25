@@ -312,7 +312,9 @@ function solve(im) {
   const a1 = (n * sxlon - sx * slon) / d1, b1 = (slon - a1 * sx) / n;
   const a2 = (n * sylat - sy * slat) / d2, b2 = (slat - a2 * sy) / n;
   const latOf = y => a2 * y + b2, lonOf = x => a1 * x + b1;
-  const mPerPxX = -a1 * MPD_LON, mPerPxY = -a2 * MPD_LAT; // a1>0, a2<0 expected
+  // physical convention: +x in the image points east (a1>0 → positive m/px),
+  // +y points south (a2<0 → -a2 makes m/px positive); negative = flipped axis
+  const mPerPxX = a1 * MPD_LON, mPerPxY = -a2 * MPD_LAT;
   const bounds = {
     west: lonOf(0), east: lonOf(im.w), south: latOf(im.h), north: latOf(0),
   };
@@ -398,12 +400,33 @@ function updatePanel() {
         anchors: im.anchors.map(a => ({ x: a.x, y: a.y, lat: a.lat, lon: a.lon })),
       };
       $('resultJson').textContent = JSON.stringify(out, null, 1);
-      $('copyJson').onclick = () => navigator.clipboard.writeText(JSON.stringify(out));
+            $('copyJson').onclick = () => copyText(JSON.stringify(out), $('copyJson'));
     } else rs.style.display = 'none';
   } else rs.style.display = 'none';
 }
 
 $('clearAnchors').onclick = () => { if (current >= 0) { images[current].anchors = []; pending = null; render(); } };
+
+// clipboard: navigator.clipboard only exists in secure contexts (https/localhost);
+// this page is plain http on the LAN, so fall back to execCommand
+copyText.working = null;
+function copyText(t, btn) {
+  const done = ok => { if (btn) { const old = btn.textContent; btn.textContent = ok ? 'copied ✓' : 'copy failed — select & copy manually'; setTimeout(() => btn.textContent = old, 2000); } };
+  const legacy = () => {
+    const ta = document.createElement('textarea');
+    ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    done(ok);
+    return ok;
+  };
+  if (copyText.working === false) { legacy(); return; }
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(t).then(() => done(true)).catch(() => { copyText.working = false; legacy(); });
+  } else { copyText.working = false; legacy(); }
+}
 </script>
 </body>
 </html>
