@@ -38,7 +38,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # docs/architecture-bevy-renderer). Native builds keep plain --release.
 # lto = thin (not fat): fat LTO across the whole bevy tree OOMs the
 # 15 GB dev box at the final wasm link; thin streams the merge and
-# wasm-opt -Oz (build-viewer3.sh) recovers most of the size anyway.
+# wasm-opt -Oz (build-bevy-viewer.sh) recovers most of the size anyway.
 [profile.web-release]
 inherits = "release"
 opt-level = "z"

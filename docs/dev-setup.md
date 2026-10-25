@@ -12,7 +12,7 @@ them apart.
 Fixed per-repo ports (8787/8788/8790) are gone. They caused the one
 conflict class this repo ever had: a sibling checkout's binary squatting on
 "our" port (2026-10-21: a `nursery/scene-mcp` release binary answered
-`/health` on 8790 while `/viewer3` 404'd with no error anywhere).
+`/health` on 8790 while `/bevy-viewer` 404'd with no error anywhere).
 
 Instead every checkout derives its own port from a hash of its repo path,
 inside one shared band, so two checkouts can never collide:
