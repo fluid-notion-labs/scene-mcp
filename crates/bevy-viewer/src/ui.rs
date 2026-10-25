@@ -10,11 +10,15 @@ use crate::api::{Api, ApiRequest, ProjectNode};
 use crate::scene::{LoadModel, SceneNodeId};
 use crate::state::{find_outliner, resolve_node_target, App, OutlinerNode, Persist, PendingWrite, XfEdit};
 
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xff, 0xd9, 0x4f); // amber
-const MUTED: egui::Color32 = egui::Color32::from_rgb(0x88, 0x88, 0x88);
-const TEXT: egui::Color32 = egui::Color32::from_rgb(0xcc, 0xcc, 0xcc);
-const OK: egui::Color32 = egui::Color32::from_rgb(0x46, 0xd1, 0x7a);
-const DANGER: egui::Color32 = egui::Color32::from_rgb(0xff, 0x6b, 0x6b);
+// Palette matches the web viewer's CSS (viewer/src/App.svelte) so the
+// native client and the browser client read as the same product
+// (features.md #65: parity with the web viewer, styled like it).
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xff, 0xd9, 0x4f); // .sel-count amber
+const TEXT: egui::Color32 = egui::Color32::from_rgb(0xee, 0xee, 0xee); // body text
+const MUTED: egui::Color32 = egui::Color32::from_rgb(0x88, 0x88, 0x88); // .muted
+const LABEL: egui::Color32 = egui::Color32::from_rgb(0xaa, 0xaa, 0xaa); // summary/label text
+const OK: egui::Color32 = egui::Color32::from_rgb(0x46, 0xd1, 0x7a); // status dot up
+const DANGER: egui::Color32 = egui::Color32::from_rgb(0xff, 0x88, 0x88); // .error
 
 // --- top bar ---------------------------------------------------------------
 
@@ -44,7 +48,14 @@ pub fn top_bar(
     #[cfg(target_arch = "wasm32")]
     let _ = (&mut app, &api, &mut loads);
     let mut root = root_ui(ctx, "root-top");
-    egui::Panel::top("top_bar").show_inside(&mut root, |ui| {
+    // Web header: bg #1f2328, 1px bottom border, padding 8px 12px.
+    egui::Panel::top("top_bar")
+        .frame(
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .fill(HEADER_FILL),
+        )
+        .show_inside(&mut root, |ui| {
         ui.horizontal(|ui| {
             if ui.button("☰").clicked() {
                 persist.data.overview_open = !persist.data.overview_open;
@@ -185,7 +196,7 @@ pub fn overview_panel(
                         persist.data.edit_mode = !edit;
                         persist.mark_dirty();
                     }
-                    ui.label("Projects");
+                    ui.label(section_label("Projects"));
                 });
                 sync_open(&mut persist, |d| &mut d.projects_open, open);
                 if open {
@@ -199,7 +210,7 @@ pub fn overview_panel(
                 let mut open = persist.data.settings_open;
                 ui.horizontal(|ui| {
                     arrow(ui, &mut open);
-                    ui.label("Settings");
+                    ui.label(section_label("Settings"));
                 });
                 sync_open(&mut persist, |d| &mut d.settings_open, open);
                 if open {
@@ -221,7 +232,7 @@ pub fn overview_panel(
                 let mut open = persist.data.scan_open;
                 ui.horizontal(|ui| {
                     arrow(ui, &mut open);
-                    ui.label("Scan");
+                    ui.label(section_label("Scan"));
                 });
                 sync_open(&mut persist, |d| &mut d.scan_open, open);
                 if open {
@@ -235,7 +246,7 @@ pub fn overview_panel(
                 let mut open = persist.data.tree_open;
                 ui.horizontal(|ui| {
                     arrow(ui, &mut open);
-                    ui.label("Scene");
+                    ui.label(section_label("Scene"));
                 });
                 sync_open(&mut persist, |d| &mut d.tree_open, open);
                 if open {
@@ -254,7 +265,7 @@ pub fn overview_panel(
                 let mut open = persist.data.photos_open;
                 ui.horizontal(|ui| {
                     arrow(ui, &mut open);
-                    ui.label(format!("Photos ({n})"));
+                    ui.label(section_label(&format!("Photos ({n})")));
                 });
                 sync_open(&mut persist, |d| &mut d.photos_open, open);
                 if open {
@@ -269,7 +280,7 @@ pub fn overview_panel(
                 let mut open = persist.data.videos_open;
                 ui.horizontal(|ui| {
                     arrow(ui, &mut open);
-                    ui.label(format!("Videos ({n})"));
+                    ui.label(section_label(&format!("Videos ({n})")));
                 });
                 sync_open(&mut persist, |d| &mut d.videos_open, open);
                 if open {
@@ -844,12 +855,29 @@ struct InfoCard {
 /// via `apply_style` (global egui theme) and explicitly on panel frames:
 /// egui 0.34's `Frame::default()` is transparent, so panels given a
 /// custom frame never paint `panel_fill`.
-pub const PANEL_FILL: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x1a);
+/// Web `.panel { background: #181b20 }`.
+pub const PANEL_FILL: egui::Color32 = egui::Color32::from_rgb(0x18, 0x1b, 0x20);
+/// Web `header/.panel details { background: #1f2328 }`.
+pub const HEADER_FILL: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x23, 0x28);
+/// Web borders: `#333` (header bottom, panel edge, card border).
+pub const STROKE: egui::Color32 = egui::Color32::from_rgb(0x33, 0x33, 0x33);
+/// Web `button { background: #2a3a4a; border-color: #4a6a8a; color: #e0f0ff }`.
+const BTN_BG: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x3a, 0x4a);
+const BTN_BORDER: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x6a, 0x8a);
+const BTN_TEXT: egui::Color32 = egui::Color32::from_rgb(0xe0, 0xf0, 0xff);
+/// Hover: one step lighter than the web base button.
+const BTN_HOVER_BG: egui::Color32 = egui::Color32::from_rgb(0x35, 0x49, 0x5e);
+const BTN_HOVER_BORDER: egui::Color32 = egui::Color32::from_rgb(0x6a, 0x8a, 0xaa);
+/// Pressed: one step darker.
+const BTN_ACTIVE_BG: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x2d, 0x3a);
+/// Web `input[type=text] { background: #111 }` (PWA bg #111316).
+const INPUT_BG: egui::Color32 = egui::Color32::from_rgb(0x11, 0x13, 0x16);
 
-/// Force the dark theme and shade panels to match the 3D viewport.
-/// egui otherwise runs its light theme here, which read as washed-out
-/// gray with low-contrast text. Runs once, first frame the context
-/// exists.
+/// Force the dark theme and apply the web viewer's visual language:
+/// panel/card surfaces, 1px #333 strokes, blue-gray buttons with 4px
+/// corners, amber selection. egui otherwise runs its light theme here,
+/// which read as washed-out gray with low-contrast text. Runs once,
+/// first frame the context exists.
 pub fn apply_style(mut contexts: EguiContexts, mut done: Local<bool>) {
     if *done {
         return;
@@ -858,11 +886,52 @@ pub fn apply_style(mut contexts: EguiContexts, mut done: Local<bool>) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.global_style_mut(|style| {
         let v = &mut style.visuals;
+        // Surfaces.
         v.panel_fill = PANEL_FILL;
-        v.window_fill = egui::Color32::from_rgb(0x20, 0x20, 0x23);
-        v.extreme_bg_color = egui::Color32::from_rgb(0x10, 0x10, 0x12);
+        v.window_fill = HEADER_FILL;
+        v.extreme_bg_color = INPUT_BG; // text inputs, sliders
+        v.faint_bg_color = HEADER_FILL;
+        v.window_stroke = egui::Stroke::new(1.0, STROKE);
+        v.override_text_color = Some(TEXT);
+        let w = &mut v.widgets;
+        w.noninteractive.bg_fill = HEADER_FILL;
+        w.noninteractive.bg_stroke = egui::Stroke::new(1.0, STROKE);
+        w.noninteractive.fg_stroke = egui::Stroke::new(1.0, TEXT);
+        w.noninteractive.corner_radius = egui::CornerRadius::same(4);
+        // Buttons: web `button` blue-gray.
+        w.inactive.bg_fill = BTN_BG;
+        w.inactive.weak_bg_fill = BTN_BG;
+        w.inactive.bg_stroke = egui::Stroke::new(1.0, BTN_BORDER);
+        w.inactive.fg_stroke = egui::Stroke::new(1.0, BTN_TEXT);
+        w.inactive.corner_radius = egui::CornerRadius::same(4);
+        w.hovered.bg_fill = BTN_HOVER_BG;
+        w.hovered.weak_bg_fill = BTN_HOVER_BG;
+        w.hovered.bg_stroke = egui::Stroke::new(1.0, BTN_HOVER_BORDER);
+        w.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+        w.hovered.corner_radius = egui::CornerRadius::same(4);
+        w.active.bg_fill = BTN_ACTIVE_BG;
+        w.active.weak_bg_fill = BTN_ACTIVE_BG;
+        w.active.bg_stroke = egui::Stroke::new(1.0, BTN_BORDER);
+        w.active.fg_stroke = egui::Stroke::new(1.0, BTN_TEXT);
+        w.active.corner_radius = egui::CornerRadius::same(4);
+        // Expanded/collapsible headers sit on card fill like the web
+        // `.panel details`.
+        w.open.bg_fill = HEADER_FILL;
+        w.open.weak_bg_fill = HEADER_FILL;
+        w.open.bg_stroke = egui::Stroke::new(1.0, STROKE);
+        w.open.fg_stroke = egui::Stroke::new(1.0, TEXT);
+        w.open.corner_radius = egui::CornerRadius::same(4);
+        // Selection highlight = the web viewer's amber accents.
+        v.selection.bg_fill = ACCENT;
+        v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
     });
     *done = true;
+}
+
+/// Section summary style, matching the web viewer's `.panel summary`
+/// (12px uppercase #aaa).
+fn section_label(text: &str) -> egui::RichText {
+    egui::RichText::new(text.to_uppercase()).small().color(LABEL)
 }
 
 // --- viewport --------------------------------------------------------------

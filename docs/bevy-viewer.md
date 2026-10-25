@@ -121,6 +121,16 @@ notes: the branch has its own commits, so merges never fast-forward
 branch's = fork bevy) — resolve with `git checkout --ours Cargo.lock`,
 then `cargo update -p <crate>` for anything main newly bumped.
 
+## Style
+
+The egui theme mirrors the web viewer's CSS (`viewer/src/App.svelte`)
+so both clients read as one product: panel `#181b20`, header/cards
+`#1f2328` with 1px `#333` strokes, blue-gray buttons `#2a3a4a`/border
+`#4a6a8a`/text `#e0f0ff` with 4px corners, inputs `#111316`, body text
+`#eee`, muted `#888`/`#aaa`, amber `#ffd94f` accents/selection. Defined
+in `ui.rs` (`apply_style` + constants); the section summaries use the
+web viewer's 12px-uppercase style.
+
 ## Roadmap
 
 - **M-B1** — scene mirror: entity hierarchy from the GLB, extras →
