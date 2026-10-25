@@ -339,9 +339,11 @@ pub fn orbit_global(
         }
         if scroll.delta.y != 0.0 {
             let offset = look.eye - look.target;
-            // Wide scenes (farms, terrain) need real distance; keep a sane
-            // floor so you can't zoom into the camera.
-            let dist = (offset.length() * (1.0 - 0.1 * scroll.delta.y)).clamp(0.3, 5000.0);
+            // Gentle zoom: ~3% per wheel notch (was 10% — too coarse; user
+            // ask 2026-10-25 "about 1/3 of the zoom"). The Smoother turns
+            // each step into an exponential glide, so small steps read as
+            // eased. Wide scenes (farms, terrain) still reach the 5 km cap.
+            let dist = (offset.length() * (1.0 - 0.033 * scroll.delta.y)).clamp(0.3, 5000.0);
             look.eye = look.target + offset.normalize_or(Vec3::Z) * dist;
         }
     }
