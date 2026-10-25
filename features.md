@@ -628,6 +628,50 @@ Classify wall voxels by air
   beforeunload) and restored on startup/reload; SSE reloads of the
   same URL no longer re-frame the camera.*
   ◀ HERE
+- [x] 62. **Gen v1, step 1 — recipe format: scene-recipe crate.**
+  *Done 2026-10-22. Design: cx doc.architecture-gen-v1 (recipe as source
+  of truth, GLB as artifact); task checklist cx
+  doc.architecture-gen-v1.tasks. New crate `crates/scene-recipe`: model.rs
+  (schema v1: surfaces → structures, semantic structure vocabulary —
+  wall, post, roof, roof-beam, roof-arch, colorbond — plus raw
+  primitives, TransformSpec t/r/s, PartSpec/MaterialSpec/FeatureSpec/
+  JoinSpec/InstSpec, mirror flag, schemars-derived JSON Schema),
+  parse.rs (shebang + `//` comments → serde_json, stdin mode, canonical
+  fixed-point printing for clean diffs), check.rs (per-type required
+  params, unique ids with `@` reserved for instances, scale guard on
+  parametric nodes, feature role parsing, inst linear/polar mode
+  checks), bin `scene-recipe` (`--print`, `--check`, `--schema`, path
+  or stdin; render-to-GLB lands with tasks 2/4). Acceptance: parse →
+  print → parse identical; 11 unit tests green; bad recipes list all
+  problems with tree paths. Remaining gen-v1 increments tracked in the
+  cx task checklist (renderer, geo endpoints, runfile bin, joins in
+  GLB, tooling fallout, acceptance).*
+- [x] 63. **Gen v1, step 2 — the renderer + structure expansions.**
+  *Done 2026-10-22. `render.rs` (recipe → scene: surface dispatch —
+  boundary segments, terrain via scene-geo tile/area fetch with
+  attribution riding part.notes, water/road warned-skipped; build walk
+  over core ops with group transforms set explicitly, part info +
+  features + joins registry, join target resolution across the whole
+  recipe with dot-aware `node.feature` addressing), `structures.rs`
+  (semantic expansions: wall → plates + studs at 450 centres with the
+  materials.md §2 feature set — fix.head/foot, attach.lining/ext,
+  bear.head/foot, align.gauge — on 90°-rotated 90×45 studs; post → box
+  with bear/fix/4×attach; roof → pitched slab; roof-beam → LVL box with
+  bearing/fastening features; roof-arch → parabola-profile extrude
+  stood up by a −90° X rotation; colorbond → CorrugatedSheet runs,
+  multi-sheet tiling by width, profile depth approximations),
+  `expand.rs` (inst: linear + polar, ids `id@0…n`, nested expansion).
+  Mirror baking: ancestor mirror negates a node's transform x and
+  conjugates its rotation (quat (x,−y,z,w)); a node's own mirror flag
+  applies to its content only — asymmetric geometry (wedge/extrude)
+  bakes via new `MeshData::mirror_x`, symmetric types stay parametric;
+  feature origin/normal/u negate x. scene-core: `Join` + `Node.joins`
+  + `Scene::set_joins`; scene-gltf: joins in node extras, round-trip.
+  Bin default: parse → validate → render fresh scene → GLB atomic
+  rename; `--out` override. Acceptance: joins-pairing GLB round-trip
+  test (7.2), repeat runs byte-identical (7.3), `./recipe.scene`
+  executes via shebang, 27 crate tests green, workspace green,
+  clippy-clean.*
 - [x] 61. **Extrude selected boundary segments into fences.**
   *Done 2026-10-20. `scene_core::fence::sweep_mesh` (rings, side
   quads, fan caps, flat normals, metre UVs for later texturing;
@@ -671,6 +715,19 @@ Classify wall voxels by air
   above the house base inside the footprint; viewer shows flat pad +
   smooth graded skirt, no z-fighting with the house base; house mesh
   and imagery untouched.
+  *Interim proven 2026-10-20 as `tools/scenetool.py` (numpy+Pillow,
+  no trimesh) — `obb` (min-area OBB in XZ via hull + rotating
+  calipers), `grade --footprint aabb|obb` (plateau at part bbox
+  bottom minus clearance, smoothstep skirt over --band), `drape`
+  (create/re-drape terrain-hugging image overlay with
+  marker+m-per-px georeferencing), `remove` (subtree removal from
+  the scene graph), `info`, `heights`; writes GLB atomically,
+  `--api` PUTs for SSE reload. Applied to 395b-south-st: terrain
+  restored from pre-rotate-backup between runs; AABB pad cut too
+  much (tilted house + carport geometry inflated the bbox) — OBB
+  footprint 16.68×12.24 m vs 19.5×19.2 AABB fixed it. Fences
+  (4 groups) and shed removed from the scene. Remaining: port to a
+  scene-core op + MCP tool per the plan above.
   *Scale corrected first (2026-10-19): the scan records
   (`.scans.json` mode "fit") give the real footprint 10×12 m;
   `suggested_scale` on body dims (skirt-trimmed 1.501×0.345×1.748)

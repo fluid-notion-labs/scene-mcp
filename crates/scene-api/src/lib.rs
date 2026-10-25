@@ -38,6 +38,9 @@ pub struct AppState {
     /// Bumped when videos are uploaded or removed.
     video_rev: Arc<tokio::sync::watch::Sender<u64>>,
     logs: Arc<Mutex<LogBuffer>>,
+    picks: Arc<Mutex<PickBuffer>>,
+    /// Guided segmentation session: walls inferred from user picks.
+    guided: Arc<Mutex<GuidedSession>>,
     photos: Arc<Mutex<PhotoStore>>,
     videos: Arc<Mutex<VideoStore>>,
     /// Transient overlay boxes (e.g. wall-scan probe/plane visualization).
@@ -723,6 +726,118 @@ struct LogIn {
     message: String,
 }
 
+/// A user pick recorded by a viewer (Shift+click on the model): the
+/// world-space hit point and face normal. The guided segmentation flow
+/// consumes picks via scene-mcp's get_picks tool (same relay pattern as
+/// the viewer logs).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pick {
+    pub id: u64,
+    pub ts_ms: u64,
+    /// Model URL the pick was made on.
+    pub url: String,
+    /// World-space hit point.
+    pub point: [f64; 3],
+    /// World-space face normal (unit).
+    pub normal: [f64; 3],
+    /// Name of the hit node, when known.
+    #[serde(default)]
+    pub node: Option<String>,
+    /// Which viewer recorded it.
+    #[serde(default)]
+    pub origin: Option<String>,
+}
+
+/// Bounded buffer of picks with a monotonic id cursor, like LogBuffer.
+#[derive(Default)]
+struct PickBuffer {
+    picks: Vec<Pick>,
+    next_id: u64,
+}
+
+impl PickBuffer {
+    const CAP: usize = 200;
+
+    fn push(&mut self, mut pick: Pick) {
+        pick.id = self.next_id + 1; // ids start at 1: poll cursor 0, filter id > cursor
+        self.next_id += 1;
+        self.next_id += 1;
+        self.picks.push(pick);
+        if self.picks.len() > Self::CAP {
+            let drop = self.picks.len() - Self::CAP;
+            self.picks.drain(..drop);
+        }
+    }
+
+    fn after(&self, cursor: u64) -> Vec<Pick> {
+        self.picks.iter().filter(|p| p.id > cursor).cloned().collect()
+    }
+
+    fn clear(&mut self) {
+        self.picks.clear();
+    }
+}
+
+/// Guided segmentation session: walls the user has picked and that were
+/// inferred from their picks, plus exclusion regions (junk the user
+/// marked) and roof planes. Accumulates across clicks. Exclusion boxes
+/// are applied automatically to every subsequent wall/roof inference.
+#[derive(Default)]
+struct GuidedSession {
+    /// Model the session applies to (url as the viewer sent it).
+    url: Option<String>,
+    walls: Vec<GuidedWall>,
+    excludes: Vec<GuidedExclude>,
+    roofs: Vec<GuidedRoof>,
+}
+
+impl GuidedSession {
+    /// Exclusion boxes in scene-core's ExBox form.
+    fn ex_boxes(&self) -> Vec<scene_core::wallinfer::ExBox> {
+        self.excludes
+            .iter()
+            .map(|e| [e.min, e.max])
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct GuidedExclude {
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct GuidedRoof {
+    normal: [f64; 3],
+    axis_u: [f64; 3],
+    p1: [f64; 3],
+    p2: [f64; 3],
+    offset: f64,
+    t: f64,
+    has_thickness: bool,
+    k: u32,
+    step: f64,
+    agreement: f64,
+    samples: usize,
+    quality: f64,
+    extent_u: [f64; 2],
+    extent_v: [f64; 2],
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct GuidedWall {
+    normal: [f64; 3],
+    point: [f64; 3],
+    offset: f64,
+    t: f64,
+    k: u32,
+    step: f64,
+    samples: usize,
+    quality: f64,
+    extent: [f64; 4],
+}
+
 impl LogBuffer {
     fn push(&mut self, post: LogPost) -> usize {
         for e in post.entries {
@@ -751,8 +866,10 @@ impl Default for AppState {
     fn default() -> Self {
         let (version, _) = tokio::sync::watch::channel(0);
         let logs: Arc<Mutex<LogBuffer>> = Default::default();
+        let picks: Arc<Mutex<PickBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
         let (photo_rev, _) = tokio::sync::watch::channel(0);
+        let guided: Arc<Mutex<GuidedSession>> = Default::default();
         let (video_rev, _) = tokio::sync::watch::channel(0);
         let (annotation_rev, _) = tokio::sync::watch::channel(0);
         AppState {
@@ -762,6 +879,8 @@ impl Default for AppState {
             video_rev: Arc::new(video_rev),
             annotation_rev: Arc::new(annotation_rev),
             logs,
+            picks,
+            guided,
             photos: Default::default(),
             videos: Default::default(),
             annotations: Default::default(),
@@ -775,7 +894,9 @@ impl Default for AppState {
 impl AppState {
     pub fn new(scene: Scene) -> Self {
         let logs: Arc<Mutex<LogBuffer>> = Default::default();
+        let picks: Arc<Mutex<PickBuffer>> = Default::default();
         let _ = SHARED_LOGS.set(logs.clone()); // first AppState wins
+        let guided: Arc<Mutex<GuidedSession>> = Default::default();
         let (version_tx, _) = tokio::sync::watch::channel(0);
         let (photo_tx, _) = tokio::sync::watch::channel(0);
         let (video_tx, _) = tokio::sync::watch::channel(0);
@@ -787,6 +908,8 @@ impl AppState {
             video_rev: Arc::new(video_tx),
             annotation_rev: Arc::new(annotation_tx),
             logs,
+            picks,
+            guided,
             photos: Default::default(),
             videos: Default::default(),
             annotations: Default::default(),
@@ -828,6 +951,11 @@ struct ProjectNode {
     url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     disabled: Option<bool>,
+    /// Present when a `recipe.scene` sits in this project's directory:
+    /// models here are recipe-owned, rebuildable via POST
+    /// /api/projects/render.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<bool>,
 }
 
 /// Tombstoned projects (hidden from the picker, restorable via
@@ -857,16 +985,905 @@ fn save_tombstones(set: &std::collections::HashSet<String>) {
     }
 }
 
+/// `POST /api/geo/terrain` — fetch real-world terrain (DEM + imagery) and
+/// attach it as a textured imported node on the live scene. The network
+/// fetch happens BEFORE the scene lock so concurrent API calls don't
+/// serialize behind slow tile downloads.
+#[derive(Deserialize)]
+struct GeoTerrainReq {
+    /// Center latitude/longitude (WGS84).
+    lat: f64,
+    lon: f64,
+    /// Single-tile mode when omitted; area mode otherwise (100..300000 m).
+    span_m: Option<f64>,
+    /// Source zoom (single: 0..15 default 13; area: 0..19 default
+    /// highest keeping ≤4 tiles/side, capped 18).
+    zoom: Option<u32>,
+    /// Grid resolution (single default 128, area default 256).
+    samples: Option<u32>,
+    /// Node name (area mode; default "Terrain <lat>,<lon> <span>").
+    name: Option<String>,
+    /// Parent node id on the live scene; omit for root.
+    parent: Option<u32>,
+    /// DEM provider id from the registry (default "terrarium").
+    provider: Option<String>,
+}
+
+async fn post_geo_terrain(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<GeoTerrainReq>,
+) -> Response {
+    let provider = req.provider.clone();
+    let zoom = req.zoom.unwrap_or(13);
+    let samples = req.samples.unwrap_or(if req.span_m.is_some() { 256 } else { 128 });
+    // Fetch outside the lock: tile downloads take seconds.
+    let fetched = tokio::task::spawn_blocking(move || match req.span_m {
+        Some(span) => scene_geo::fetch_terrain_area(
+            req.lat,
+            req.lon,
+            span,
+            req.zoom.unwrap_or_else(|| scene_geo::default_area_zoom(req.lat, span)),
+            samples,
+            provider.as_deref(),
+        )
+        .map(|p| (p.mesh, p.texture, p.attribution, p.elevation_at_point, p.zoom, Some(p.span_m), p.tiles)),
+        None => scene_geo::fetch_terrain(req.lat, req.lon, zoom, samples, provider.as_deref())
+            .map(|p| {
+                (
+                    p.mesh,
+                    p.texture,
+                    p.attribution,
+                    p.elevation_at_point,
+                    p.zoom,
+                    None,
+                    (p.tile_x, p.tile_y, p.tile_x, p.tile_y),
+                )
+            }),
+    })
+    .await;
+    let (mesh, texture, attribution, elevation, zoom, span, tiles) = match fetched {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => return bad_request(e),
+        Err(e) => return bad_request(format!("terrain fetch panicked: {e}")),
+    };
+
+    let name = req.name.unwrap_or_else(|| match span {
+        Some(s) if s >= 1000.0 => {
+            format!("Terrain {:.4},{:.4} {:.0}km", req.lat, req.lon, s / 1000.0)
+        }
+        Some(s) => format!("Terrain {:.4},{:.4} {:.0}m", req.lat, req.lon, s),
+        None => format!("Terrain {:.4},{:.4} z{}", req.lat, req.lon, zoom),
+    });
+    let size_m = span.unwrap_or_else(|| scene_geo::tile_size_meters(req.lat, zoom));
+    let (verts, tris) = (mesh.vertex_count(), mesh.triangle_count());
+    let (x0, y0, x1, y1) = tiles;
+
+    let result = {
+        let mut scene = state.scene.write().expect("scene lock");
+        let id = scene.add_primitive(
+            &name,
+            scene_core::Primitive::Imported { mesh, texture: Some(texture) },
+            req.parent,
+            Some(scene_core::Transform::at(glam::Vec3::ZERO)),
+        );
+        let part_id = if req.span_m.is_some() {
+            let range = if (x0, y0) == (x1, y1) {
+                format!("x{x0} y{y0}")
+            } else {
+                format!("x{x0}-{x1} y{y0}-{y1}")
+            };
+            format!("terrain-area-z{}-{}", zoom, range.replace(' ', ""))
+        } else {
+            format!("terrain-z{}-x{}-y{}", zoom, x0, y0)
+        };
+        let id = id.and_then(|id| {
+            scene
+                .set_part_info(
+                    id,
+                    Some(scene_core::PartInfo {
+                        part_id,
+                        notes: Some(attribution.clone()),
+                        ..Default::default()
+                    }),
+                )
+                .map(|_| id)
+        });
+        id
+    };
+    match result {
+        Ok(id) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "node_id": id,
+                "name": name,
+                "size_m": (size_m * 10.0).round() / 10.0,
+                "zoom": zoom,
+                "dem_zoom": zoom.min(15),
+                "samples": samples,
+                "elevation_at_point": elevation,
+                "attribution": attribution,
+                "provider": req.provider.as_deref().unwrap_or("terrarium"),
+                "verts": verts,
+                "tris": tris,
+                "version": *state.version.borrow(),
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+/// `POST /api/projects/geo/terrain` — import a demo AOI into a
+/// recipe-backed project (acceptance 7.1). The AOI is fetched first
+/// (validating params and yielding the real attribution), then written
+/// into the project's `recipe.scene` as a terrain surface — the recipe
+/// is the state, so importing an AOI edits the recipe — and the sibling
+/// `.glb` is re-rendered through the same library. Running the recipe
+/// standalone afterwards reproduces the identical artifact.
+#[derive(Deserialize)]
+struct ProjectGeoTerrainReq {
+    /// Recipe url path, e.g. "/work/shed/recipe.scene".
+    url: String,
+    lat: f64,
+    lon: f64,
+    /// "tile" (single) or "area" (square span; default).
+    mode: Option<String>,
+    span_m: Option<f64>,
+    zoom: Option<u32>,
+    samples: Option<u32>,
+    provider: Option<String>,
+    /// Surface id in the recipe (default "terrain"); an existing surface
+    /// with this id is replaced.
+    surface_id: Option<String>,
+}
+
+async fn post_project_geo_terrain(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<ProjectGeoTerrainReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") || !req.url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {}", req.url));
+    }
+    let mode = req.mode.clone().unwrap_or_else(|| "area".into());
+    if mode != "tile" && mode != "area" {
+        return bad_request(format!("unknown mode {mode:?} (tile | area)"));
+    }
+    let provider = req.provider.clone();
+    // Fetch BEFORE any lock: validates the AOI and yields the real
+    // attribution string to bake into the recipe.
+    let fetched = {
+        let provider = provider.clone();
+        let mode = mode.clone();
+        tokio::task::spawn_blocking(move || {
+            let zoom = req.zoom;
+            let samples = req.samples;
+            match mode.as_str() {
+                "tile" => {
+                    let zoom = zoom.unwrap_or(13);
+                    let samples = samples.unwrap_or(128);
+                    scene_geo::fetch_terrain(req.lat, req.lon, zoom, samples, provider.as_deref())
+                        .map(|p| (p.attribution, p.zoom))
+                }
+                _ => {
+                    let span = req.span_m.unwrap_or(200.0);
+                    let zoom = zoom
+                        .unwrap_or_else(|| scene_geo::default_area_zoom(req.lat, span));
+                    let samples = samples.unwrap_or(256);
+                    scene_geo::fetch_terrain_area(
+                        req.lat,
+                        req.lon,
+                        span,
+                        zoom,
+                        samples,
+                        provider.as_deref(),
+                    )
+                    .map(|p| (p.attribution, p.zoom))
+                }
+            }
+        })
+        .await
+    };
+    let (attribution, fetched_zoom) = match fetched {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => return bad_request(e),
+        Err(e) => return bad_request(format!("terrain fetch panicked: {e}")),
+    };
+
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| {
+            import_aoi_into_recipe(
+                &path,
+                &req,
+                &mode,
+                &attribution,
+                fetched_zoom,
+            )
+        })
+    };
+    match result {
+        Ok(report) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "surface_id": report.surface_id,
+                "attribution": attribution,
+                "out": report.out.display().to_string(),
+                "nodes": report.nodes,
+                "bytes": report.bytes,
+                "warnings": report.warnings,
+                "version": version,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+struct AoiOutcome {
+    surface_id: String,
+    out: std::path::PathBuf,
+    nodes: usize,
+    bytes: usize,
+    warnings: Vec<String>,
+}
+
+fn import_aoi_into_recipe(
+    recipe_path: &std::path::Path,
+    req: &ProjectGeoTerrainReq,
+    mode: &str,
+    attribution: &str,
+    _fetched_zoom: u32,
+) -> anyhow::Result<AoiOutcome> {
+    // Parse the existing recipe (or start from a v1 skeleton), keeping
+    // the raw body so authored `="…"` references survive the write-back.
+    let src = std::fs::read_to_string(recipe_path).unwrap_or_default();
+    let mut doc = if src.trim().is_empty() {
+        scene_recipe::parse::RecipeDoc {
+            recipe: scene_recipe::model::Recipe::new(vec![]),
+            raw: serde_json::json!({ "version": 1, "surfaces": [] }),
+        }
+    } else {
+        scene_recipe::parse::parse_doc(&src)?
+    };
+
+    let surface_id = req.surface_id.clone().unwrap_or_else(|| "terrain".into());
+    let mut params = serde_json::Map::new();
+    params.insert("mode".into(), serde_json::json!(mode));
+    params.insert("lat".into(), serde_json::json!(req.lat));
+    params.insert("lon".into(), serde_json::json!(req.lon));
+    if let Some(span) = req.span_m {
+        params.insert("span_m".into(), serde_json::json!(span));
+    }
+    if let Some(zoom) = req.zoom {
+        params.insert("zoom".into(), serde_json::json!(zoom));
+    }
+    if let Some(samples) = req.samples {
+        params.insert("samples".into(), serde_json::json!(samples));
+    }
+    if let Some(provider) = &req.provider {
+        params.insert("provider".into(), serde_json::json!(provider));
+    }
+    let surface = scene_recipe::model::Surface {
+        id: surface_id.clone(),
+        kind: scene_recipe::model::SurfaceKind::Terrain,
+        params,
+        derive: Default::default(),
+        attribution: Some(attribution.into()),
+        structures: vec![],
+        surface_refs: vec![],
+    };
+    // Replace an existing surface with the same id, else append — in the
+    // typed model (for validation/render) and in the raw body (for the
+    // canonical write-back, keeping other surfaces' `="…"` refs).
+    let raw_surface = serde_json::to_value(&surface)?;
+    match doc.recipe.surfaces.iter_mut().find(|s| s.id == surface_id) {
+        Some(existing) => {
+            *existing = surface;
+            if let Some(arr) = doc.raw.get_mut("surfaces").and_then(|v| v.as_array_mut()) {
+                if let Some(slot) = arr.iter_mut().find(|s| s.get("id").and_then(|v| v.as_str()) == Some(surface_id.as_str())) {
+                    *slot = raw_surface;
+                }
+            }
+        }
+        None => {
+            doc.recipe.surfaces.push(surface);
+            if let Some(arr) = doc.raw.get_mut("surfaces").and_then(|v| v.as_array_mut()) {
+                arr.push(raw_surface);
+            }
+        }
+    }
+
+    // Validate, then write the recipe back canonically under the shebang
+    // (comments don't survive — the canonical form is the diff-friendly
+    // form; node references do).
+    let errors = scene_recipe::check::validate(&doc.recipe);
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "recipe validation failed:\n{}",
+            errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    write_recipe_doc(recipe_path, &doc)?;
+
+    // Re-render through the same library and rewrite the sibling glb.
+    let mut scene = scene_core::Scene::new();
+    let report = scene_recipe::render::render(&doc.recipe, &mut scene)?;
+    let bytes = scene_gltf::export_glb_bytes(&scene)?;
+    let out = recipe_path.with_extension("glb");
+    let tmp = out.with_extension("glb.tmp");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &out)?;
+    Ok(AoiOutcome {
+        surface_id,
+        out,
+        nodes: report.nodes,
+        bytes: bytes.len(),
+        warnings: report.warnings,
+    })
+}
+
+/// `POST /api/projects/envelope` — set (or clear) a recipe-backed
+/// project's build envelope from a voxels-view selection. The selection
+/// is snapped to the voxel grid server-side (min floors, max ceils), so
+/// the built-in `envelope_*` parameters are grid-aligned no matter which
+/// client sent it. The recipe is edited in place and the sibling `.glb`
+/// re-rendered through the same library — the recipe is the state.
+#[derive(Deserialize)]
+struct ProjectEnvelopeReq {
+    /// Recipe url path, e.g. "/work/shed/recipe.scene".
+    url: String,
+    /// The envelope to set; null clears it.
+    envelope: Option<EnvelopeReq>,
+}
+
+#[derive(Deserialize)]
+struct EnvelopeReq {
+    /// Voxel edge length in metres (100/150 mm are the intended sizes).
+    voxel: f64,
+    /// Selection minimum corner, world metres.
+    min: [f64; 3],
+    /// Selection maximum corner, world metres.
+    max: [f64; 3],
+}
+
+/// `GET /api/projects/envelope?url=…` — the recipe's current envelope
+/// (null when unset), for the viewer to draw the ghost box.
+async fn get_project_envelope(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(url) = q.get("url") else {
+        return bad_request("missing url");
+    };
+    if !url.starts_with("/work/") || !url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {url}"));
+    }
+    let path = static_path(url.trim_start_matches('/'));
+    match std::fs::read_to_string(&path) {
+        Ok(src) => match scene_recipe::parse::parse_str(&src) {
+            Ok(recipe) => cors_json(serde_json::json!({ "envelope": recipe.envelope })),
+            Err(e) => bad_request(e),
+        },
+        Err(_) => cors_json(serde_json::json!({ "envelope": None::<serde_json::Value> })),
+    }
+}
+
+async fn post_project_envelope(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<ProjectEnvelopeReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") || !req.url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {}", req.url));
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| set_recipe_envelope(&path, req.envelope.as_ref()))
+    };
+    match result {
+        Ok(outcome) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "envelope": outcome.envelope,
+                "out": outcome.out.display().to_string(),
+                "nodes": outcome.nodes,
+                "bytes": outcome.bytes,
+                "warnings": outcome.warnings,
+                "version": version,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Debug)]
+struct EnvelopeOutcome {
+    envelope: Option<scene_recipe::model::Envelope>,
+    out: std::path::PathBuf,
+    nodes: usize,
+    bytes: usize,
+    warnings: Vec<String>,
+}
+
+/// Apply an envelope change to the recipe on disk, then re-render the
+/// sibling glb (single code path with the plain project render).
+fn set_recipe_envelope(
+    recipe_path: &std::path::Path,
+    envelope: Option<&EnvelopeReq>,
+) -> anyhow::Result<EnvelopeOutcome> {
+    let src = std::fs::read_to_string(recipe_path).unwrap_or_default();
+    let mut doc = if src.trim().is_empty() {
+        scene_recipe::parse::RecipeDoc {
+            recipe: scene_recipe::model::Recipe::new(vec![]),
+            raw: serde_json::json!({ "version": 1, "surfaces": [] }),
+        }
+    } else {
+        scene_recipe::parse::parse_doc(&src)?
+    };
+    let snapped = envelope.map(|e| {
+        let v = e.voxel.max(1e-3);
+        let snap_min = |x: f64| (x / v).floor() * v;
+        let snap_max = |x: f64| (x / v).ceil() * v;
+        scene_recipe::model::Envelope {
+            voxel: v as f32,
+            min: [
+                snap_min(e.min[0]) as f32,
+                snap_min(e.min[1]) as f32,
+                snap_min(e.min[2]) as f32,
+            ],
+            max: [
+                snap_max(e.max[0]) as f32,
+                snap_max(e.max[1]) as f32,
+                snap_max(e.max[2]) as f32,
+            ],
+        }
+    });
+    doc.recipe.envelope = snapped.clone();
+    // Keep the raw body in sync so the canonical write-back (which
+    // normalizes the params table from the typed model but otherwise
+    // preserves authored references) carries the new envelope.
+    if let Some(map) = doc.raw.as_object_mut() {
+        match &snapped {
+            Some(env) => {
+                map.insert("envelope".to_string(), serde_json::to_value(env)?);
+            }
+            None => {
+                map.remove("envelope");
+            }
+        }
+    }
+
+    let errors = scene_recipe::check::validate(&doc.recipe);
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "recipe validation failed:\n{}",
+            errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    write_recipe_doc(recipe_path, &doc)?;
+
+    // Re-render through the same library and rewrite the sibling glb.
+    let report = render_recipe_to_file(recipe_path)?;
+    Ok(EnvelopeOutcome {
+        envelope: snapped,
+        out: report.out,
+        nodes: report.nodes,
+        bytes: report.bytes,
+        warnings: report.warnings,
+    })
+}
+
+/// `GET /api/projects/params?url=…` — a project recipe's parameters as a
+/// UI would consume them: resolved values plus the authored metadata
+/// (slider bounds, chooser options) and derived expressions.
+async fn get_project_params(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(url) = q.get("url") else {
+        return bad_request("missing url");
+    };
+    if !url.starts_with("/work/") || !url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {url}"));
+    }
+    let path = static_path(url.trim_start_matches('/'));
+    match std::fs::read_to_string(&path) {
+        Ok(src) => match scene_recipe::parse::parse_str(&src) {
+            Ok(recipe) => match scene_recipe::describe(&recipe.params) {
+                Ok(infos) => cors_json(serde_json::json!({ "params": infos })),
+                Err(e) => bad_request(e),
+            },
+            Err(e) => bad_request(e),
+        },
+        Err(e) => bad_request(format!("cannot read recipe: {e}")),
+    }
+}
+
+/// `POST /api/projects/params` — set one parameter's value. The recipe is
+/// the source of truth: the entry is updated in place (metadata like
+/// bounds and options is preserved), the recipe rewritten canonically,
+/// and the sibling glb re-rendered. Derived entries (`="…"`) are
+/// read-only; values are checked against the entry's own constraints.
+#[derive(Deserialize)]
+struct ProjectParamReq {
+    /// Recipe url path, e.g. "/work/shed/recipe.scene".
+    url: String,
+    /// Parameter name (top-level params table).
+    name: String,
+    /// New value: number, string, or boolean.
+    value: serde_json::Value,
+}
+
+async fn post_project_params(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<ProjectParamReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") || !req.url.ends_with(".scene") {
+        return bad_request(format!("not a project recipe path: {}", req.url));
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| set_recipe_param(&path, &req.name, &req.value))
+    };
+    match result {
+        Ok(outcome) => {
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "name": outcome.name,
+                "value": outcome.value,
+                "out": outcome.out.display().to_string(),
+                "nodes": outcome.nodes,
+                "bytes": outcome.bytes,
+                "warnings": outcome.warnings,
+                "version": version,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Debug)]
+struct ParamOutcome {
+    name: String,
+    value: serde_json::Value,
+    out: std::path::PathBuf,
+    nodes: usize,
+    bytes: usize,
+    warnings: Vec<String>,
+}
+
+/// Apply one parameter change to the recipe on disk, then re-render the
+/// sibling glb. Mirrors `set_recipe_envelope`.
+fn set_recipe_param(
+    recipe_path: &std::path::Path,
+    name: &str,
+    value: &serde_json::Value,
+) -> anyhow::Result<ParamOutcome> {
+    let src = std::fs::read_to_string(recipe_path).unwrap_or_default();
+    let mut doc = if src.trim().is_empty() {
+        scene_recipe::parse::RecipeDoc {
+            recipe: scene_recipe::model::Recipe::new(vec![]),
+            raw: serde_json::json!({ "version": 1, "surfaces": [] }),
+        }
+    } else {
+        scene_recipe::parse::parse_doc(&src)?
+    };
+    let Some(entry) = doc.recipe.params.get_mut(name) else {
+        return Err(anyhow::anyhow!("no parameter named '{name}'"));
+    };
+    // Extract constraints from the entry (metadata object or bare value).
+    let (current, meta) = match &*entry {
+        serde_json::Value::Object(m) => (m.get("value").cloned().unwrap_or_default(), Some(m.clone())),
+        other => (other.clone(), None),
+    };
+    // Derived entries are read-only: the expression is the truth.
+    if let serde_json::Value::String(s) = &current {
+        if s.starts_with('=') && s.len() > 1 {
+            return Err(anyhow::anyhow!(
+                "'{name}' is derived ({}); edit its expression in the recipe, not the value",
+                s
+            ));
+        }
+    }
+    if !value.is_number() && !value.is_string() && !value.is_boolean() {
+        return Err(anyhow::anyhow!("parameter values must be scalars"));
+    }
+    // Keep the value's type stable: a number parameter doesn't become a
+    // string by accident.
+    let same_type = (current.is_number() && value.is_number())
+        || (current.is_string() && value.is_string())
+        || (current.is_boolean() && value.is_boolean());
+    if !same_type {
+        return Err(anyhow::anyhow!(
+            "'{name}' is a {} parameter; got {}",
+            type_name_of(&current),
+            type_name_of(value)
+        ));
+    }
+    if let Some(nv) = value.as_f64() {
+        if let (Some(min), Some(max)) = (
+            meta.as_ref().and_then(|m| m.get("min")).and_then(|v| v.as_f64()),
+            meta.as_ref().and_then(|m| m.get("max")).and_then(|v| v.as_f64()),
+        ) {
+            if nv < min || nv > max {
+                return Err(anyhow::anyhow!(
+                    "'{name}' must be between {min} and {max}; got {nv}"
+                ));
+            }
+        }
+    }
+    if let Some(opts) = meta.as_ref().and_then(|m| m.get("options")).and_then(|v| v.as_array()) {
+        let member = opts
+            .iter()
+            .any(|o| scalar_eq(o, value));
+        if !member {
+            return Err(anyhow::anyhow!(
+                "'{name}' must be one of {}; got {}",
+                serde_json::to_string(opts)?,
+                value
+            ));
+        }
+    }
+    // Write the new value: into the metadata object if present, else
+    // replace the bare entry.
+    match entry {
+        serde_json::Value::Object(m) => {
+            m.insert("value".to_string(), value.clone());
+        }
+        slot => {
+            *slot = value.clone();
+        }
+    }
+    let new_value = value.clone();
+
+    let errors = scene_recipe::check::validate(&doc.recipe);
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "recipe validation failed:\n{}",
+            errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    write_recipe_doc(recipe_path, &doc)?;
+
+    // Re-render through the same library and rewrite the sibling glb.
+    let report = render_recipe_to_file(recipe_path)?;
+    Ok(ParamOutcome {
+        name: name.to_string(),
+        value: new_value,
+        out: report.out,
+        nodes: report.nodes,
+        bytes: report.bytes,
+        warnings: report.warnings,
+    })
+}
+
+/// Write a recipe document back canonically under the shebang (atomic
+/// rename). The canonical form preserves authored `="…"` references;
+/// only the params table is normalized from the typed model.
+fn write_recipe_doc(
+    recipe_path: &std::path::Path,
+    doc: &scene_recipe::parse::RecipeDoc,
+) -> anyhow::Result<()> {
+    let text = scene_recipe::parse::canonical_doc(doc)?;
+    let tmp_recipe = recipe_path.with_extension("scene.tmp");
+    std::fs::write(&tmp_recipe, &text)?;
+    std::fs::rename(&tmp_recipe, recipe_path)?;
+    Ok(())
+}
+
+fn type_name_of(v: &serde_json::Value) -> &'static str {
+    if v.is_number() {
+        "number"
+    } else if v.is_string() {
+        "string"
+    } else if v.is_boolean() {
+        "boolean"
+    } else {
+        "other"
+    }
+}
+
+/// Scalar equality that ignores number representation (2 vs 2.0).
+fn scalar_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    if let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) {
+        return x == y;
+    }
+    a == b
+}
+
+/// `GET /api/geo/providers` — the tile provider registry.
+async fn get_geo_providers() -> Response {
+    cors_json(serde_json::json!({ "providers": scene_geo::providers() }))
+}
+
+/// `GET /api/geo/attribution` — attribution strings that must ride any
+/// geo asset, per provider and combined for the defaults a fetch uses.
+async fn get_geo_attribution() -> Response {
+    let mut per = serde_json::Map::new();
+    for p in scene_geo::providers() {
+        per.insert(p.id.into(), serde_json::json!(p.attribution));
+    }
+    let dem = scene_geo::default_provider("dem").map(|p| p.attribution).unwrap_or("?");
+    let img = scene_geo::default_provider("imagery").map(|p| p.attribution).unwrap_or("?");
+    cors_json(serde_json::json!({
+        "providers": per,
+        "combined": format!("Terrain: {dem} | Imagery: {img}"),
+    }))
+}
+
+/// Rebuild a recipe-backed project: parse → validate → render the
+/// `work/<project>/recipe.scene` on disk and atomically rewrite its
+/// sibling `.glb`. Same scene-recipe library the runfile bin uses — one
+/// parser, one renderer, no subprocess.
+#[derive(Deserialize)]
+struct RenderReq {
+    /// Recipe url path, e.g. "/work/shed/recipe.scene".
+    url: String,
+}
+
+async fn render_project(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<RenderReq>,
+) -> Response {
+    if !req.url.starts_with("/work/") {
+        return bad_request(format!("not a project recipe path: {}", req.url));
+    }
+    if !req.url.ends_with(".scene") {
+        return bad_request(format!("expected a .scene recipe file: {}", req.url));
+    }
+    let path = static_path(req.url.trim_start_matches('/'));
+    let result = {
+        let _guard = PROJECT_WRITE.lock().expect("project write lock");
+        tokio::task::block_in_place(|| render_recipe_to_file(&path))
+    };
+    match result {
+        Ok(report) => {
+            // Version bump: the artifact changed, SSE reloads clients.
+            let version = *state.version.borrow() + 1;
+            let _ = state.version.send(version);
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "out": report.out.display().to_string(),
+                "surfaces": report.surfaces,
+                "nodes": report.nodes,
+                "boundaries": report.boundaries,
+                "joins": report.joins,
+                "bytes": report.bytes,
+                "warnings": report.warnings,
+                "version": version,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e),
+    }
+}
+
+/// What render_recipe_to_file reports back.
+struct RenderOutcome {
+    out: std::path::PathBuf,
+    surfaces: usize,
+    nodes: usize,
+    boundaries: usize,
+    joins: usize,
+    bytes: usize,
+    warnings: Vec<String>,
+}
+
+fn render_recipe_to_file(recipe_path: &std::path::Path) -> anyhow::Result<RenderOutcome> {
+    let src = std::fs::read_to_string(recipe_path)?;
+    let recipe = scene_recipe::parse::parse_str(&src)?;
+    let errors = scene_recipe::check::validate(&recipe);
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(
+            "recipe validation failed:\n{}",
+            errors
+                .iter()
+                .map(|e| format!("  - {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    // Reconciliation: when the sibling artifact exists, adopt it as the
+    // base, clear the recipe-owned scope, and render into what remains —
+    // hand-built content (imports, fences, anything not recipe-owned)
+    // survives. A file without the ownership marker has no owned scope
+    // yet: its whole content is preserved on the first render.
+    let out = recipe_path.with_extension("glb");
+    let mut scene = scene_core::Scene::new();
+    if out.exists() {
+        let bytes = std::fs::read(&out)
+            .map_err(|e| anyhow::anyhow!("reading existing artifact {}: {e}", out.display()))?;
+        let mut old = scene_gltf::import_glb_bytes(&bytes)
+            .map_err(|e| anyhow::anyhow!("parsing existing artifact {}: {e}", out.display()))?;
+        // The marker holds stable ids (`extras.scene_id`, which survive
+        // export/import), not arena slots — arena ids shift with DFS
+        // reindexing and free-list reuse.
+        let owned: std::collections::HashSet<u32> = old.recipe_owned.iter().copied().collect();
+        let doomed: Vec<u32> = old
+            .arena
+            .root()
+            .children
+            .iter()
+            .copied()
+            .filter(|id| {
+                old.arena
+                    .get(*id)
+                    .and_then(|n| n.scene_id)
+                    .is_some_and(|sid| owned.contains(&sid))
+            })
+            .collect();
+        for id in doomed {
+            let _ = old.delete(id); // gone by hand? fine, the slot frees
+        }
+        // A recipe declaring a boundary surface owns the boundary data:
+        // start clean so re-renders don't accumulate duplicates.
+        if recipe
+            .surfaces
+            .iter()
+            .any(|s| s.kind == scene_recipe::model::SurfaceKind::Boundary)
+        {
+            old.boundaries.clear();
+        }
+        scene = old;
+    }
+    let prior_roots: std::collections::HashSet<u32> =
+        scene.arena.root().children.iter().copied().collect();
+    let report = scene_recipe::render::render(&recipe, &mut scene)?;
+    scene.recipe_owned = scene
+        .arena
+        .root()
+        .children
+        .iter()
+        .copied()
+        .filter(|id| !prior_roots.contains(id))
+        // Record the stable id exactly as it will be exported
+        // (`extras.scene_id` = scene_id when set, else the arena slot).
+        .map(|id| {
+            scene
+                .arena
+                .get(id)
+                .and_then(|n| n.scene_id)
+                .unwrap_or(id)
+        })
+        .collect();
+    let bytes = scene_gltf::export_glb_bytes(&scene)?;
+    // Atomic rename so a crash never leaves a half-written artifact.
+    let tmp = out.with_extension("glb.tmp");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &out)?;
+    Ok(RenderOutcome {
+        out,
+        surfaces: report.surfaces,
+        nodes: report.nodes,
+        boundaries: report.boundaries,
+        joins: report.joins,
+        bytes: bytes.len(),
+        warnings: report.warnings,
+    })
+}
+
 async fn projects() -> impl axum::response::IntoResponse {
     use axum::Json;
     let tombstones = load_tombstones();
-    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None, disabled: None };
+    let mut tree = ProjectNode { name: "projects".into(), children: Vec::new(), url: None, disabled: None, recipe: None };
     // fixtures/ intentionally excluded from the browser (dev-only samples).
     for root_name in ["work"] {
         let root = static_path(root_name);
-        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None, disabled: None };
+        let mut node = ProjectNode { name: root_name.into(), children: Vec::new(), url: None, disabled: None, recipe: None };
         // Collect (relative dir, name) for every .glb, then build the tree.
         let mut scenes: Vec<(String, String)> = Vec::new();
+        // Directories holding a recipe.scene (project dirs with the glb).
+        let mut recipe_dirs: std::collections::HashSet<String> = Default::default();
         let mut stack = vec![(root, String::new())];
         while let Some((dir, rel)) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -878,6 +1895,9 @@ async fn projects() -> impl axum::response::IntoResponse {
                     stack.push((path, rel_child));
                 } else if name.to_ascii_lowercase().ends_with(".glb") {
                     scenes.push((rel.clone(), name));
+                } else if name.ends_with(".scene") {
+                    // A recipe.scene marks the directory recipe-backed.
+                    recipe_dirs.insert(rel.clone());
                 }
                 // other files (e.g. .tombstones.json) are ignored
             }
@@ -902,6 +1922,7 @@ async fn projects() -> impl axum::response::IntoResponse {
                                 children: Vec::new(),
                                 url: None,
                                 disabled: None,
+                                recipe: None,
                             });
                             cur.children.len() - 1
                         }
@@ -914,6 +1935,7 @@ async fn projects() -> impl axum::response::IntoResponse {
                 children: Vec::new(),
                 url: Some(url),
                 disabled: if disabled { Some(true) } else { None },
+                recipe: recipe_dirs.contains(&dir).then_some(true),
             });
         }
         tree.children.push(node);
@@ -954,6 +1976,7 @@ pub fn router(state: AppState) -> Router {
         .route("/favicon.ico", get(favicon))
         .route("/api/tree", get(tree))
         .route("/api/projects", get(projects))
+        .route("/api/projects/render", post(render_project))
         .route("/api/projects/tombstone", post(set_tombstone))
         .route("/api/save-glb", post(save_glb))
         .route("/api/bom", get(bom))
@@ -965,8 +1988,31 @@ pub fn router(state: AppState) -> Router {
             get(get_boundaries).put(put_boundaries),
         )
         .route("/api/fence", post(post_fence))
+        .route(
+            "/api/geo/terrain",
+            post(post_geo_terrain),
+        )
+        .route(
+            "/api/projects/geo/terrain",
+            post(post_project_geo_terrain),
+        )
+        .route(
+            "/api/projects/envelope",
+            get(get_project_envelope).post(post_project_envelope),
+        )
+        .route(
+            "/api/projects/params",
+            get(get_project_params).post(post_project_params),
+        )
+        .route("/api/geo/providers", get(get_geo_providers))
+        .route("/api/geo/attribution", get(get_geo_attribution))
         .route("/api/events", get(events))
         .route("/api/log", get(get_logs).post(post_logs))
+        .route("/api/picks", get(get_picks).post(post_pick).delete(clear_picks))
+        .route("/api/guided", get(get_guided).delete(clear_guided))
+        .route("/api/guided/wall", post(guided_wall))
+        .route("/api/guided/roof", post(guided_roof))
+        .route("/api/guided/exclude", post(guided_exclude))
         .route(
             "/api/annotations",
             get(list_annotations).post(put_annotations).delete(clear_annotations),
@@ -1573,6 +2619,344 @@ struct LogsQuery {
     after: Option<u64>,
 }
 
+// --- picks (viewer → agent relay for the guided segmentation flow) -------
+// Same pattern as the log feed: viewer POSTs, scene-mcp polls with a cursor.
+
+#[derive(Deserialize)]
+struct PickPost {
+    url: String,
+    point: [f64; 3],
+    normal: [f64; 3],
+    #[serde(default)]
+    node: Option<String>,
+    #[serde(default)]
+    origin: Option<String>,
+}
+
+async fn post_pick(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let post: PickPost = match serde_json::from_slice(&body) {
+        Ok(post) => post,
+        Err(e) => return bad_request(e),
+    };
+    let pick = Pick {
+        id: 0, // assigned by the buffer
+        ts_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        url: post.url,
+        point: post.point,
+        normal: post.normal,
+        node: post.node,
+        origin: post.origin,
+    };
+    state.picks.lock().expect("pick lock").push(pick);
+    ([(header::CONTENT_TYPE, "application/json")], "\"pick recorded\"".to_string()).into_response()
+}
+
+#[derive(Deserialize)]
+struct PicksQuery {
+    after: Option<u64>,
+}
+
+async fn get_picks(State(state): State<AppState>, axum::extract::Query(q): axum::extract::Query<PicksQuery>) -> Response {
+    let (picks, next_id) = {
+        let buf = state.picks.lock().expect("pick lock");
+        (buf.after(q.after.unwrap_or(0)), buf.next_id)
+    };
+    axum::Json(serde_json::json!({ "picks": picks, "next_id": next_id })).into_response()
+}
+
+async fn clear_picks(State(state): State<AppState>) -> Response {
+    state.picks.lock().expect("pick lock").clear();
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
+// --- guided segmentation session ------------------------------------------
+
+#[derive(Deserialize)]
+struct GuidedWallRequest {
+    url: String,
+    point: [f64; 3],
+    normal: [f64; 3],
+}
+
+/// Infer a wall from a picked point + face normal. Stores the result in
+/// the guided session and publishes the accepted thickness samples as
+/// annotations (prefix "gw-", orange) so the user sees what was inferred.
+async fn guided_wall(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let req: GuidedWallRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(e),
+    };
+    let path = req.url.trim_start_matches('/');
+    let scene = match scene_gltf::import_glb(std::path::Path::new(path)) {
+        Ok(s) => s,
+        Err(e) => return not_found(&format!("loading {}: {e}", path))
+    };
+    let tris = match scene_core::sweep::triangles(&scene) {
+        Ok(t) => t,
+        Err(e) => return bad_request(&format!("triangles: {e}")),
+    };
+    let params = scene_core::wallinfer::InferParams::default();
+    // Session exclusion boxes (junk the user marked) apply automatically.
+    let excludes = state.guided.lock().expect("guided lock").ex_boxes();
+    let inferred =
+        match scene_core::wallinfer::infer_wall(&tris, req.point, req.normal, &params, &excludes)
+        {
+            Ok(w) => w,
+            Err(e) => return bad_request(&e),
+        };
+    let report = serde_json::json!({
+        "normal": inferred.normal,
+        "point": inferred.point,
+        "offset": inferred.offset,
+        "t": inferred.t,
+        "has_thickness": inferred.has_thickness,
+        "k": inferred.k,
+        "step": inferred.step,
+        "samples": inferred.samples,
+        "quality": inferred.quality,
+        "extent": inferred.extent,
+    });
+    // Visualize: small cubes at each accepted sample point on the outer
+    // surface. AABB cubes can't align to the plane, but a dense patch of
+    // dots reads clearly as "this wall was found here".
+    let mut anns: Vec<Annotation> = inferred
+        .sample_points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Annotation {
+            id: format!("gw-{}-{}", state.guided.lock().expect("guided").walls.len(), i),
+            center: [p[0] as f32, p[1] as f32, p[2] as f32],
+            size: [0.06; 3],
+            color: Some("#ff9f40".into()),
+            label: None,
+        })
+        .collect();
+    {
+        let mut all = state.annotations.lock().expect("annotation lock");
+        let seeds = seed_annotations(&state);
+        // Replace previous gw- annotations with the new inference.
+        all.retain(|a| !a.id.starts_with("gw-"));
+        all.retain(|a| !a.id.starts_with("seed-"));
+        anns.extend(seeds);
+        all.extend(anns);
+    }
+    bump_annotation_rev(&state);
+    {
+        let mut session = state.guided.lock().expect("guided lock");
+        session.url = Some(req.url.clone());
+        session.walls.push(GuidedWall {
+            normal: inferred.normal,
+            point: inferred.point,
+            offset: inferred.offset,
+            t: inferred.t,
+            k: inferred.k,
+            step: inferred.step,
+            samples: inferred.samples,
+            quality: inferred.quality,
+            extent: inferred.extent,
+        });
+        let count = session.walls.len();
+    }
+    ([(header::CONTENT_TYPE, "application/json")], report.to_string()).into_response()
+}
+
+async fn get_guided(State(state): State<AppState>) -> Response {
+    let session = state.guided.lock().expect("guided lock");
+    let body = serde_json::json!({
+        "url": session.url,
+        "walls": session.walls,
+        "excludes": session.excludes,
+        "roofs": session.roofs,
+    });
+    ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+#[derive(Deserialize)]
+struct GuidedRoofRequest {
+    url: String,
+    /// Two picks on the same roof plane.
+    p1: [f64; 3],
+    n1: [f64; 3],
+    p2: [f64; 3],
+    n2: [f64; 3],
+}
+
+/// Infer a roof plane from two picks: points give the ridge/eave
+/// direction, the two face normals average to the slab normal. Result
+/// stored in the guided session, samples visualized as violet boxes
+/// (prefix "gr-").
+async fn guided_roof(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let req: GuidedRoofRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(e),
+    };
+    let path = req.url.trim_start_matches('/');
+    let scene = match scene_gltf::import_glb(std::path::Path::new(path)) {
+        Ok(s) => s,
+        Err(e) => return not_found(&format!("loading {}: {e}", path)),
+    };
+    let tris = match scene_core::sweep::triangles(&scene) {
+        Ok(t) => t,
+        Err(e) => return bad_request(&format!("triangles: {e}")),
+    };
+    let params = scene_core::wallinfer::InferParams::default();
+    let excludes = state.guided.lock().expect("guided lock").ex_boxes();
+    let inferred = match scene_core::wallinfer::infer_roof(
+        &tris, req.p1, req.n1, req.p2, req.n2, &params, &excludes,
+    ) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&e),
+    };
+    let n_roofs = state.guided.lock().expect("guided lock").roofs.len();
+    let anns: Vec<Annotation> = inferred
+        .sample_points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Annotation {
+            id: format!("gr-{}-{}", n_roofs, i),
+            center: [p[0] as f32, p[1] as f32, p[2] as f32],
+            size: [0.08; 3],
+            color: Some("#b57bee".into()),
+            label: None,
+        })
+        .collect();
+    {
+        let mut all = state.annotations.lock().expect("annotation lock");
+        let seeds = seed_annotations(&state);
+        all.retain(|a| !a.id.starts_with("gr-"));
+        all.retain(|a| !a.id.starts_with("seed-"));
+        all.extend(anns);
+        all.extend(seeds);
+    }
+    bump_annotation_rev(&state);
+    {
+        let mut session = state.guided.lock().expect("guided lock");
+        session.url = Some(req.url.clone());
+        session.roofs.push(GuidedRoof {
+            normal: inferred.normal,
+            axis_u: inferred.axis_u,
+            p1: inferred.p1,
+            p2: inferred.p2,
+            offset: inferred.offset,
+            t: inferred.t,
+            has_thickness: inferred.has_thickness,
+            k: inferred.k,
+            step: inferred.step,
+            agreement: inferred.agreement,
+            samples: inferred.samples,
+            quality: inferred.quality,
+            extent_u: inferred.extent_u,
+            extent_v: inferred.extent_v,
+        });
+    }
+    let report = serde_json::json!({
+        "normal": inferred.normal,
+        "axis_u": inferred.axis_u,
+        "offset": inferred.offset,
+        "t": inferred.t,
+        "has_thickness": inferred.has_thickness,
+        "k": inferred.k,
+        "step": inferred.step,
+        "agreement": inferred.agreement,
+        "samples": inferred.samples,
+        "quality": inferred.quality,
+        "extent_u": inferred.extent_u,
+        "extent_v": inferred.extent_v,
+    });
+    ([(header::CONTENT_TYPE, "application/json")], report.to_string()).into_response()
+}
+
+#[derive(Deserialize)]
+struct GuidedExcludeRequest {
+    url: String,
+    /// Two clicks: opposite corners of the junk region (e.g. fence ends).
+    a: [f64; 3],
+    b: [f64; 3],
+}
+
+/// Add an exclusion region: the axis-aligned box spanned by the two
+/// clicked corners, padded to a 0.5 m minimum per axis. Junk inside is
+/// ignored by all subsequent guided inferences and visualized as a red
+/// translucent box (prefix "gx-").
+async fn guided_exclude(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let req: GuidedExcludeRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(e),
+    };
+    const MIN_SIZE: f64 = 0.5;
+    let (mut mn, mut mx) = (req.a, req.b);
+    for i in 0..3 {
+        if mn[i] > mx[i] {
+            std::mem::swap(&mut mn[i], &mut mx[i]);
+        }
+        // Pad thin spans to a minimum size, centered.
+        let size = mx[i] - mn[i];
+        if size < MIN_SIZE {
+            let c = (mn[i] + mx[i]) / 2.0;
+            mn[i] = c - MIN_SIZE / 2.0;
+            mx[i] = c + MIN_SIZE / 2.0;
+        }
+    }
+    let ex = GuidedExclude { min: mn, max: mx };
+    let n = state.guided.lock().expect("guided lock").excludes.len();
+    // Visualize: one translucent red box over the region (kept on top of
+    // walls' gw- dots by being a separate group).
+    let ann = Annotation {
+        id: format!("gx-{}", n),
+        center: [
+            ((mn[0] + mx[0]) / 2.0) as f32,
+            ((mn[1] + mx[1]) / 2.0) as f32,
+            ((mn[2] + mx[2]) / 2.0) as f32,
+        ],
+        size: [
+            (mx[0] - mn[0]) as f32,
+            (mx[1] - mn[1]) as f32,
+            (mx[2] - mn[2]) as f32,
+        ],
+        color: Some("#ff5555".into()),
+        label: None,
+    };
+    {
+        let mut all = state.annotations.lock().expect("annotation lock");
+        let seeds = seed_annotations(&state);
+        all.retain(|a| !a.id.starts_with("gx-"));
+        all.retain(|a| !a.id.starts_with("seed-"));
+        all.push(ann);
+        all.extend(seeds);
+    }
+    bump_annotation_rev(&state);
+    {
+        let mut session = state.guided.lock().expect("guided lock");
+        session.url = Some(req.url.clone());
+        session.excludes.push(ex.clone());
+    }
+    ([(header::CONTENT_TYPE, "application/json")], serde_json::json!({ "min": mn, "max": mx }).to_string()).into_response()
+}
+
+async fn clear_guided(State(state): State<AppState>) -> Response {
+    *state.guided.lock().expect("guided lock") = GuidedSession::default();
+    ([(header::CONTENT_TYPE, "application/json")], "true".to_string()).into_response()
+}
+
 async fn get_logs(State(state): State<AppState>, axum::extract::Query(q): axum::extract::Query<LogsQuery>) -> Response {
     let (entries, next_id) = {
         let buf = state.logs.lock().expect("log lock");
@@ -1684,6 +3068,11 @@ struct ScanRequest {
     target_step: Option<f64>,
     /// Walls mode: visualize every probe first-hit as a cell box.
     debug: Option<bool>,
+    /// Only scan nodes whose name matches one of these (case-insensitive
+    /// substring); blank/absent scans the whole model. Whole subtrees
+    /// containing no matching node are pruned.
+    #[serde(default)]
+    nodes: Option<Vec<String>>,
 }
 
 async fn scan_status(State(state): State<AppState>) -> Response {
@@ -1701,6 +3090,9 @@ async fn scan_status(State(state): State<AppState>) -> Response {
         "mode": *state.scan.mode.lock().expect("scan mode"),
         "progress": *state.scan.progress.lock().expect("scan progress"),
         "voxels": cached,
+        // sheets reuses the stored fit (auto-fits when absent); surfaced so
+        // the viewer can show which prerequisite is already satisfied.
+        "fit": state.scan.fit.lock().expect("scan fit").is_some(),
     });
     ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
@@ -2019,6 +3411,32 @@ fn bump_annotation_rev(state: &AppState) {
     let _ = state.annotation_rev.send(rev);
 }
 
+/// Prune subtrees containing no node whose name matches any filter
+/// (case-insensitive substring). Applied to a clone so the source file
+/// is untouched; the root is always kept.
+fn filter_scene(scene: &mut scene_core::Scene, names: &[String]) {
+    fn keep(node: &scene_core::TreeNode, scene: &mut scene_core::Scene, names: &[String]) -> bool {
+        let lower = node.name.to_lowercase();
+        if names.iter().any(|n| lower.contains(&n.to_lowercase())) {
+            return true;
+        }
+        let children: Vec<_> = node.children.iter().cloned().collect();
+        let any_child = children.iter().any(|c| keep(c, scene, names));
+        if !any_child {
+            let _ = scene.arena.remove_subtree(node.id);
+        }
+        any_child
+    }
+    let root = match scene.get_tree(None, None) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    let children: Vec<_> = root.children.iter().cloned().collect();
+    for child in children {
+        keep(&child, scene, names);
+    }
+}
+
 fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
     use std::sync::atomic::Ordering;
     let publish = |list: &[Annotation]| {
@@ -2030,10 +3448,15 @@ fn run_scan(req: &ScanRequest, state: &AppState) -> anyhow::Result<String> {
     let cancelled = || state.scan.cancel.load(Ordering::Relaxed);
     let set_progress = |s: &str| *state.scan.progress.lock().expect("scan progress") = s.to_string();
 
-    let scene = scene_gltf::import_glb(std::path::Path::new(&req.path))?;
+    let mut scene = scene_gltf::import_glb(std::path::Path::new(&req.path))?;
+    if let Some(names) = &req.nodes {
+        if !names.is_empty() {
+            filter_scene(&mut scene, names);
+        }
+    }
     let tris = scene_core::sweep::triangles(&scene)?;
     if tris.is_empty() {
-        anyhow::bail!("no mesh triangles");
+        anyhow::bail!("no mesh triangles{}", if req.nodes.is_some() { " after node filter" } else { "" });
     }
     let scale: [f64; 3] = match &req.footprint {
         Some(fp) => {
@@ -3015,5 +4438,178 @@ mod transform_tests {
         };
         let err = apply_transform_to_file(file.path(), 1, &t).expect_err("should fail");
         assert!(!err.not_found, "guard failure is a bad request, not 404");
+    }
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+
+    fn temp_recipe() -> tempfile::NamedTempFile {
+        let src = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "points": [[0,0],[10,0],[10,8],[0,8]] } ] }
+    }
+  ]
+}
+"#;
+        let file = tempfile::NamedTempFile::with_suffix(".scene").expect("temp file");
+        std::fs::write(file.path(), src).expect("write");
+        file
+    }
+
+    #[test]
+    fn envelope_snaps_to_voxel_grid_and_writes() {
+        let file = temp_recipe();
+        let req = EnvelopeReq {
+            voxel: 0.1,
+            min: [2.03, 0.0, 3.07],
+            max: [7.96, 2.5, 8.91],
+        };
+        let outcome = set_recipe_envelope(file.path(), Some(&req)).expect("set");
+        let env = outcome.envelope.expect("envelope set");
+        // Min floors, max ceils to the 0.1 grid.
+        assert_eq!(env.min, [2.0, 0.0, 3.0]);
+        assert_eq!(env.max, [8.0, 2.5, 9.0]);
+        // Sibling glb re-rendered.
+        assert!(file.path().with_extension("glb").exists());
+        // On disk, the built-ins are derivable: recipe parses with envelope.
+        let text = std::fs::read_to_string(file.path()).expect("read");
+        let recipe = scene_recipe::parse::parse_str(&text).expect("reparse");
+        assert_eq!(recipe.envelope.as_ref().unwrap().voxel, 0.1);
+    }
+
+    #[test]
+    fn envelope_clear_removes_the_section() {
+        let file = temp_recipe();
+        let req = EnvelopeReq { voxel: 0.15, min: [0.0; 3], max: [1.5, 1.5, 1.5] };
+        set_recipe_envelope(file.path(), Some(&req)).expect("set");
+        let outcome = set_recipe_envelope(file.path(), None).expect("clear");
+        assert!(outcome.envelope.is_none());
+        let text = std::fs::read_to_string(file.path()).expect("read");
+        let recipe = scene_recipe::parse::parse_str(&text).expect("reparse");
+        assert!(recipe.envelope.is_none());
+        assert!(!text.contains("\"envelope\""));
+    }
+
+    #[test]
+    fn envelope_inverted_box_is_rejected_without_writes() {
+        let file = temp_recipe();
+        let before = std::fs::read_to_string(file.path()).unwrap();
+        let req = EnvelopeReq { voxel: 0.1, min: [1.0, 0.0, 0.0], max: [0.0, 1.0, 1.0] };
+        let err = set_recipe_envelope(file.path(), Some(&req)).expect_err("should fail");
+        assert!(err.to_string().contains("min.x"), "err: {err}");
+        // Recipe unchanged on disk.
+        let after = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(before, after);
+    }
+}
+
+#[cfg(test)]
+mod params_tests {
+    use super::*;
+
+    fn temp_recipe() -> tempfile::NamedTempFile {
+        let src = r#"#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  "version": 1,
+  "params": {
+    "wall_height": { "value": 2.5, "min": 1.5, "max": 4.0, "step": 0.1, "label": "Wall height" },
+    "overhang": 0.3,
+    "cladding_height": "=wall_height + overhang",
+    "sheet": { "value": "custom-orb", "options": ["custom-orb", "trimdek"] }
+  },
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "points": [[0,0],[10,0],[10,8],[0,8]] } ] },
+      "structures": [
+        { "type": "post", "id": "p1", "height": "=cladding_height", "transform": { "t": [1, 0, 1] } }
+      ]
+    }
+  ]
+}
+"#;
+        let file = tempfile::NamedTempFile::with_suffix(".scene").expect("temp file");
+        std::fs::write(file.path(), src).expect("write");
+        file
+    }
+
+    #[test]
+    fn param_set_updates_value_and_rerenders() {
+        let file = temp_recipe();
+        let outcome = set_recipe_param(file.path(), "wall_height", &serde_json::json!(3.0))
+            .expect("set");
+        assert_eq!(outcome.value, serde_json::json!(3.0));
+        assert!(file.path().with_extension("glb").exists());
+        // Metadata preserved, value replaced, node field re-resolved.
+        let text = std::fs::read_to_string(file.path()).expect("read");
+        let recipe = scene_recipe::parse::parse_str(&text).expect("reparse");
+        let entry = recipe.params.get("wall_height").unwrap();
+        assert_eq!(entry.get("min"), Some(&serde_json::json!(1.5)));
+        assert_eq!(entry.get("value"), Some(&serde_json::json!(3.0)));
+        let post = &recipe.surfaces[0].structures[0];
+        assert_eq!(post.params.height, Some(3.3));
+        // The node keeps its reference in the written file — a second
+        // edit re-resolves (the params table is the only place values
+        // live).
+        assert!(text.contains("\"height\": \"=cladding_height\""));
+        set_recipe_param(file.path(), "wall_height", &serde_json::json!(2.0))
+            .expect("second set");
+        let text2 = std::fs::read_to_string(file.path()).expect("read");
+        let recipe2 = scene_recipe::parse::parse_str(&text2).expect("reparse");
+        assert_eq!(
+            recipe2.surfaces[0].structures[0].params.height,
+            Some(2.3)
+        );
+    }
+
+    #[test]
+    fn derived_param_is_read_only() {
+        let file = temp_recipe();
+        let err = set_recipe_param(file.path(), "cladding_height", &serde_json::json!(9.0))
+            .expect_err("derived must be read-only");
+        assert!(err.to_string().contains("derived"), "err: {err}");
+    }
+
+    #[test]
+    fn out_of_range_and_off_menu_values_rejected() {
+        let file = temp_recipe();
+        let err = set_recipe_param(file.path(), "wall_height", &serde_json::json!(9.0))
+            .expect_err("out of range");
+        assert!(err.to_string().contains("between"), "err: {err}");
+        let err = set_recipe_param(file.path(), "sheet", &serde_json::json!("kliplok"))
+            .expect_err("off menu");
+        assert!(err.to_string().contains("must be one of"), "err: {err}");
+    }
+
+    #[test]
+    fn type_changes_rejected_without_writes() {
+        let file = temp_recipe();
+        let before = std::fs::read_to_string(file.path()).unwrap();
+        let err = set_recipe_param(file.path(), "overhang", &serde_json::json!("wide"))
+            .expect_err("type change");
+        assert!(err.to_string().contains("number parameter"), "err: {err}");
+        let after = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn chooser_member_accepted_and_metadata_kept() {
+        let file = temp_recipe();
+        let outcome =
+            set_recipe_param(file.path(), "sheet", &serde_json::json!("trimdek")).expect("set");
+        assert_eq!(outcome.value, serde_json::json!("trimdek"));
+        let text = std::fs::read_to_string(file.path()).expect("read");
+        let recipe = scene_recipe::parse::parse_str(&text).expect("reparse");
+        let entry = recipe.params.get("sheet").unwrap();
+        assert_eq!(entry.get("value"), Some(&serde_json::json!("trimdek")));
+        assert!(entry.get("options").is_some());
     }
 }

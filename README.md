@@ -44,8 +44,16 @@ M0–M2 done, plus viewer/scene-api stack and native desktop viewer:
 - `scene-api` + `viewer/`: local HTTP API (tree, BOM, GLB, SSE events, photo upload, viewer log relay) and the browser viewer with live MCP→viewer sync, reference photos and photo-camera frusta.
 - `bevy-viewer` (#36, shipped): native Bevy desktop client (windowed + headless), orbit camera, GLB load, raycast picking, live SSE sync, and screenshot relay to `/api/photos` so the agent reads them via `get_viewer_photo`.
 
-Feature queue is complete through #36 — nothing currently in `features.md`.
-Next planning question: what goes into M3 (workflow-grade authoring)?
+Feature queue continues through #63 in `features.md`. Current workstream is
+**architecture-gen v1** (cx doc `docs.architecture-gen-v1`, tasks 1–4, 5.1–5.2,
+7.2–7.3 shipped): `work/<project>/recipe.scene` as source of truth, the GLB
+as build artifact — recipe parser/checker/renderer in `crates/scene-recipe`
+(semantic structure vocabulary: wall/post/roof/roof-beam/roof-arch/colorbond,
+inst expansion, mirror baking, joins as data with geometric validation and
+drift reporting), runfile bin, project wiring via `POST /api/projects/render`,
+and the geo provider registry + `POST /api/geo/terrain` HTTP endpoints.
+Remaining: persistent geo tile cache (3.4, phase 2), acceptance demo
+round-trip (7.1), docs/tooling polish (6.2).
 
 ## Dev
 

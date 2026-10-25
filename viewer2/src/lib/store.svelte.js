@@ -37,6 +37,7 @@ export function getModelRoot() {
 
 export function setModelRoot(root) {
   modelRoot = root;
+  app.hidden = {}; // new model: fresh visibility state
 }
 
 function initApp() {
@@ -54,6 +55,12 @@ function initApp() {
     entities: null, // /api/entities tree: project → model → scan
     soloKey: null, // "show only this" entity key (transient)
     selection: null,
+    hidden: {}, // { uuid: true } nodes hidden from the scene via the tree panel (transient)
+    annotations: [], // live overlay boxes from /api/annotations (last scan's result + seeds)
+    scanStatus: null, // GET /api/scan: {running, mode, progress, voxels?, fit}
+    scanHistory: [], // GET /api/scans metas: {id, ts_ms, mode, path, footprint, report}
+    scanGroups: [], // loaded past-scan overlays: {key, label, visible, annotations}
+    liveGroupsHidden: {}, // {prefix: true} hides one live annotation group (vox/fit/sheet/...)
     settings: persisted('viewer2.settings', {
       ambient: 0.6,
       directional: true,
@@ -64,11 +71,16 @@ function initApp() {
       northWidget: true, // corner north arrow
       doubleSided: false, // render model materials two-sided
       showBoundaries: true, // block/lot boundary lines over the terrain
+      showBoundaryLabels: true, // boundary name sprites
       lastModel: null, // { url, label }
+      envelopeVoxel: 0.1, // voxel edge for envelope selection (m; 0.1 | 0.15)
+      envelopeHeight: 3.0, // envelope top height (m) for two-click selection
     }),
     boundaries: [], // [{id, label, points:[[x,z],...]}] for the loaded model
     boundaryDrawing: false, // click-terrain draw mode
     segmentSelection: {}, // { boundaryId: [segmentIndex,...] } transient
+    envelope: null, // current build envelope {voxel, min:[3], max:[3]} from the project recipe
+    envelopeSelect: false, // two-click voxel-region selection mode
   });
   return app;
 }
@@ -207,6 +219,45 @@ export function selectAllSegments(id, count) {
 
 export function clearSegmentSelection() {
   app.segmentSelection = {};
+}
+
+// --- envelope -----------------------------------------------------------------
+// The build envelope lives in the project recipe (task: envelope section).
+// Selection: two clicks in the viewport define the region; the server
+// snaps it to the voxel grid. Only /work/ recipes support it.
+
+export function envelopeSupported() {
+  return modelPath().startsWith('/work/');
+}
+
+export async function fetchEnvelope() {
+  if (!envelopeSupported()) {
+    app.envelope = null;
+    return;
+  }
+  const url = modelPath();
+  try {
+    const res = await fetch(apiUrl(`/projects/envelope?url=${encodeURIComponent(url)}`));
+    if (!res.ok) throw new Error(`envelope ${res.status}`);
+    const j = await res.json();
+    if (url === modelPath()) app.envelope = j.envelope ?? null;
+  } catch (err) {
+    console.error('fetchEnvelope failed', err);
+  }
+}
+
+/** POST {voxel,min,max} (or null to clear) and keep the server's answer. */
+export async function saveEnvelope(envelope) {
+  const url = modelPath();
+  const res = await fetch(apiUrl('/projects/envelope'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, envelope }),
+  });
+  if (!res.ok) throw new Error(`save envelope ${res.status}: ${await res.text()}`);
+  const j = await res.json();
+  if (url === modelPath()) app.envelope = j.envelope ?? null;
+  return j;
 }
 
 /** POST the selected segments of one boundary to /api/fence. */
@@ -404,6 +455,112 @@ export function selectTreeNode(treeNode) {
   };
 }
 
+// --- scans and annotation overlays -----------------------------------------
+
+/** Annotation id prefixes -> display group. The server tags every box id
+ * with its source ("vox-i-j-k", "fit-x-", "sheet-..."), so grouping the
+ * live list by prefix gives per-pass visibility without server changes. */
+export const ANNOTATION_GROUPS = {
+  vox: 'voxels',
+  fit: 'fit planes',
+  sheet: 'sheets',
+  wall: 'wall segments',
+  open: 'openings',
+  plane: 'wall planes',
+  hit: 'probe hits',
+  seed: 'seeds',
+  gw: 'guided walls',
+  gr: 'guided roofs',
+  gx: 'exclusions',
+};
+
+export function annotationPrefix(id) {
+  const m = /^(vox|fit|sheet|wall|open|plane|hit|seed|gw|gr|gx)-/.exec(id || '');
+  return m ? m[1] : 'other';
+}
+
+export async function fetchAnnotations() {
+  try {
+    const res = await fetch(apiUrl('/annotations'));
+    if (!res.ok) throw new Error(`annotations ${res.status}`);
+    app.annotations = await res.json();
+  } catch (err) {
+    console.error('fetchAnnotations failed', err);
+  }
+}
+
+export async function fetchScanStatus() {
+  try {
+    const res = await fetch(apiUrl('/scan'));
+    if (!res.ok) throw new Error(`scan ${res.status}`);
+    app.scanStatus = await res.json();
+  } catch (err) {
+    console.error('fetchScanStatus failed', err);
+  }
+}
+
+export async function fetchScanHistory() {
+  try {
+    const res = await fetch(apiUrl('/scans'));
+    if (!res.ok) throw new Error(`scans ${res.status}`);
+    app.scanHistory = await res.json();
+  } catch (err) {
+    console.error('fetchScanHistory failed', err);
+  }
+}
+
+export async function startScan(body) {
+  const res = await fetch(apiUrl('/scan'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error((await res.text()) || `scan ${res.status}`);
+  fetchScanStatus();
+}
+
+export async function stopScan() {
+  await fetch(apiUrl('/scan'), { method: 'DELETE' });
+}
+
+export async function deleteScan(id) {
+  await fetch(apiUrl(`/scans/${id}`), { method: 'DELETE' });
+  fetchScanHistory();
+}
+
+/** Load a past scan's full record and add its boxes as an overlay group.
+ * Multiple past scans can be loaded at once; each is independently
+ * toggleable in the Scans panel. */
+export async function showScan(id) {
+  const res = await fetch(apiUrl(`/scans/${id}`));
+  if (!res.ok) throw new Error(`scan ${id}: ${res.status}`);
+  const rec = await res.json();
+  const key = `scan:${rec.id}`;
+  app.scanGroups = [
+    ...app.scanGroups.filter((g) => g.key !== key),
+    {
+      key,
+      label: `#${rec.id} ${rec.mode}${rec.footprint ? ' ' + rec.footprint : ''}`,
+      visible: true,
+      annotations: rec.annotations || [],
+    },
+  ];
+}
+
+export function removeScanGroup(key) {
+  app.scanGroups = app.scanGroups.filter((g) => g.key !== key);
+}
+
+export function toggleScanGroup(key) {
+  app.scanGroups = app.scanGroups.map((g) =>
+    g.key === key ? { ...g, visible: !g.visible } : g,
+  );
+}
+
+export function toggleLiveGroup(prefix) {
+  app.liveGroupsHidden = { ...app.liveGroupsHidden, [prefix]: !app.liveGroupsHidden[prefix] };
+}
+
 export function connectEvents() {
   if (typeof EventSource === 'undefined') return () => {};
 
@@ -430,6 +587,8 @@ export function connectEvents() {
       }
     } else if (ev.type === 'photos') {
       fetchPhotos();
+    } else if (ev.type === 'annotations') {
+      fetchAnnotations();
     }
   }
 

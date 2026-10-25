@@ -2,7 +2,7 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
   import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary, toggleSegment } from './store.svelte.js';
+  import { app, setModelLoading, setModelError, fetchTree, setModelRoot, getModelRoot, selectObject, clearSelection, modelEff, apiUrl, fetchBoundaries, addBoundary, updateBoundary, toggleSegment, fetchEnvelope, saveEnvelope, annotationPrefix, ANNOTATION_GROUPS } from './store.svelte.js';
   import { TransformModal, transformOf, isTypingTarget, lastMouse } from './transformModal.js';
 
   let hud = $state(null); // modal status line (null = hidden)
@@ -297,6 +297,14 @@
         e.preventDefault();
         return;
       }
+      if (envelopeSelecting) {
+        if (k === 'escape') {
+          setEnvelopeSelect(false);
+          showHud('envelope select cancelled', true);
+        }
+        e.preventDefault();
+        return;
+      }
       if (modal.active) {
         if (k === 'x' || k === 'y' || k === 'z') modal.setAxis(k);
         else if (k === 'enter' || k === ' ') modal.confirm();
@@ -314,16 +322,21 @@
     // Segments render with vertex colors: unselected grey, selected
     // highlighted (yellow) — the selection feeds fence extrusion (#61).
     const boundaryGroup = new THREE.Group();
+    boundaryGroup.name = 'boundaryGroup';
     scene.add(boundaryGroup);
     const BOUNDARY_COLOR = 0xff8a3d;
     const SEGMENT_IDLE = new THREE.Color(0x9aa3ad);
     const SEGMENT_SELECTED = new THREE.Color(0xffd94f);
-    const boundaryLineMat = new THREE.LineBasicMaterial({ vertexColors: true });
+    const BOUNDARY_LIFT = 0.08; // metres above the sampled terrain surface
+    // depthTest off: boundary lines are overlay markup — always visible above
+    // the landscape, not occluded by terrain rising between camera and line
+    const boundaryLineMat = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false });
     const boundaryMarkerMat = new THREE.MeshBasicMaterial({ color: BOUNDARY_COLOR, depthTest: false });
     const boundaryCloseMat = new THREE.MeshBasicMaterial({ color: 0xffd94f, depthTest: false });
     const boundRay = new THREE.Raycaster();
     let terrainMesh = null; // landscape mesh, for ground raycasts (boundaries
     // must hug the terrain, not roofs of structures built over them)
+    let terrainHeightFn = null; // fast heightfield lookup, built from the terrain grid
     let boundaryObjs = new Map(); // id -> { pts: Vector3[], segs: [Vector3[]], line }
     let boundaryPts = []; // [{ id, index, pos }] flattened for screen-space picking
     let drawing = false;
@@ -335,15 +348,86 @@
 
     function findTerrainMesh() {
       terrainMesh = null;
+      terrainHeightFn = null;
       if (!model) return;
       model.traverse((o) => {
         if (terrainMesh || !o.isMesh) return;
         const pid = o.userData?.part?.part_id;
         if (pid && pid.startsWith('terrain')) terrainMesh = o;
       });
+      buildTerrainHeightfield();
+    }
+
+    /** Build a fast heightfield lookup from the terrain mesh. Terrain is a
+     * regular XZ grid, so instead of raycasting 131k triangles per sample we
+     * extract the world-space heights once and bilinearly interpolate. Falls
+     * back to raycasts in terrainYAt when the mesh isn't an axis-aligned grid
+     * (rotated terrain, irregular meshes). */
+    function buildTerrainHeightfield() {
+      terrainHeightFn = null;
+      if (!terrainMesh?.geometry?.attributes?.position) return;
+      const pos = terrainMesh.geometry.attributes.position;
+      if (pos.count < 4 || pos.count > 500000) return;
+      terrainMesh.updateMatrixWorld(true);
+      const v = new THREE.Vector3();
+      const xs = new Set();
+      const zs = new Set();
+      const pts = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(terrainMesh.matrixWorld);
+        pts[i * 3] = v.x;
+        pts[i * 3 + 1] = v.y;
+        pts[i * 3 + 2] = v.z;
+        xs.add(v.x);
+        zs.add(v.z);
+      }
+      const ux = [...xs].sort((a, b) => a - b);
+      const uz = [...zs].sort((a, b) => a - b);
+      const nx = ux.length;
+      const nz = uz.length;
+      if (nx * nz !== pos.count) return; // not a full grid → raycast fallback
+      const h = new Float32Array(nx * nz);
+      const idxOf = (arr, val) => {
+        let lo = 0;
+        let hi = arr.length - 1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (arr[mid] < val) lo = mid + 1;
+          else hi = mid - 1;
+        }
+        return Math.min(lo, arr.length - 1);
+      };
+      for (let i = 0; i < pos.count; i++) {
+        h[idxOf(uz, pts[i * 3 + 2]) * nx + idxOf(ux, pts[i * 3])] = pts[i * 3 + 1];
+      }
+      terrainHeightFn = (x, z) => {
+        if (x < ux[0] || x > ux[nx - 1] || z < uz[0] || z > uz[nz - 1]) return null;
+        const ix = idxOf(ux, x);
+        const iz = idxOf(uz, z);
+        const x0 = ux[Math.max(0, ix - 1)];
+        const x1 = ux[ix];
+        const z0 = uz[Math.max(0, iz - 1)];
+        const z1 = uz[iz];
+        const tx = x1 > x0 ? (x - x0) / (x1 - x0) : 0;
+        const tz = z1 > z0 ? (z - z0) / (z1 - z0) : 0;
+        const i00 = Math.max(0, iz - 1) * nx + Math.max(0, ix - 1);
+        const i10 = Math.max(0, iz - 1) * nx + ix;
+        const i01 = iz * nx + Math.max(0, ix - 1);
+        const i11 = iz * nx + ix;
+        return (
+          h[i00] * (1 - tx) * (1 - tz) +
+          h[i10] * tx * (1 - tz) +
+          h[i01] * (1 - tx) * tz +
+          h[i11] * tx * tz
+        );
+      };
     }
 
     function terrainYAt(x, z) {
+      if (terrainHeightFn) {
+        const y = terrainHeightFn(x, z);
+        if (y !== null) return y;
+      }
       const target = terrainMesh || model;
       if (!target) return 0;
       boundRay.ray.origin.set(x, 500, z);
@@ -401,7 +485,10 @@
       return pointsCount >= 3 ? pointsCount : pointsCount - 1;
     }
 
-    /** Rebuild one boundary's line geometry from its pts + selection state. */
+    /** Rebuild one boundary's line geometry from its pts + selection state.
+     * Each segment is subdivided and re-sampled against the terrain, so the
+     * line hugs the ground between corners — a straight chord between two
+     * distant corners dips under terrain bumps and gets occluded. */
     function updateLineGeometry(entry, id) {
       const positions = [];
       const colors = [];
@@ -410,9 +497,19 @@
       for (let s = 0; s < nseg; s++) {
         const a = entry.pts[s];
         const b = entry.pts[(s + 1) % entry.pts.length];
-        positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
         const c = selected.includes(s) ? SEGMENT_SELECTED : SEGMENT_IDLE;
-        colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+        const nsub = Math.min(64, Math.max(1, Math.ceil(a.distanceTo(b))));
+        let prev = a;
+        for (let i = 1; i <= nsub; i++) {
+          const p =
+            i === nsub
+              ? b
+              : new THREE.Vector3().lerpVectors(a, b, i / nsub);
+          if (i !== nsub) p.y = terrainYAt(p.x, p.z) + BOUNDARY_LIFT;
+          positions.push(prev.x, prev.y, prev.z, p.x, p.y, p.z);
+          colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+          prev = p;
+        }
       }
       entry.line.geometry.dispose();
       const geom = new THREE.BufferGeometry();
@@ -427,7 +524,7 @@
       model.updateMatrixWorld(true);
       for (const b of app.boundaries) {
         if (b.points.length < 2) continue;
-        const pts = b.points.map(([x, z]) => new THREE.Vector3(x, terrainYAt(x, z) + 0.05, z));
+        const pts = b.points.map(([x, z]) => new THREE.Vector3(x, terrainYAt(x, z) + BOUNDARY_LIFT, z));
         const line = new THREE.LineSegments(new THREE.BufferGeometry(), boundaryLineMat);
         line.renderOrder = 8;
         boundaryGroup.add(line);
@@ -435,7 +532,7 @@
         updateLineGeometry(entry, b.id);
         boundaryObjs.set(b.id, entry);
         pts.forEach((pos, index) => boundaryPts.push({ id: b.id, index, pos }));
-        if (b.label) {
+        if (b.label && app.settings.showBoundaryLabels !== false) {
           const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
           const cz = pts.reduce((s, p) => s + p.z, 0) / pts.length;
           const spr = boundaryLabelSprite(b.label);
@@ -512,8 +609,177 @@
         closeDraft();
         return;
       }
-      draftPts.push(new THREE.Vector3(p.x, terrainYAt(p.x, p.z) + 0.05, p.z));
+      draftPts.push(new THREE.Vector3(p.x, terrainYAt(p.x, p.z) + BOUNDARY_LIFT, p.z));
       refreshDraft();
+    }
+
+    // --- build envelope (voxel-region selection) --------------------------
+    // Two clicks define the region: first corner, then the opposite
+    // corner. The preview draws the voxel grid at the chosen edge so the
+    // selection reads at voxel resolution; the server snaps min floor /
+    // max ceil, so the preview matches what gets stored. Height comes
+    // from the panel setting (the box spans y 0..height).
+    const envelopeGroup = new THREE.Group();
+    envelopeGroup.name = 'envelopeGroup';
+    scene.add(envelopeGroup);
+
+    // --- scan/annotation overlay ---------------------------------------
+    // Each group (a pass of the current scan, or a loaded past scan)
+    // renders as one InstancedMesh of translucent boxes with per-instance
+    // colors. Annotations are in raw model coordinates, same space the
+    // GLB loads in, and picking ignores this group entirely.
+    const scansGroup = new THREE.Group();
+    scansGroup.name = 'scansGroup';
+    scene.add(scansGroup);
+
+    function renderScans(groups) {
+      for (const o of [...scansGroup.children]) {
+        scansGroup.remove(o);
+        o.geometry?.dispose();
+        o.material?.dispose();
+        o.dispose?.();
+      }
+      for (const g of groups) {
+        if (!g.annotations?.length) continue;
+        const geo = new THREE.BoxGeometry(1, 1, 1);
+        const mat = new THREE.MeshBasicMaterial({
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
+        });
+        const mesh = new THREE.InstancedMesh(geo, mat, g.annotations.length);
+        mesh.name = g.label || g.key;
+        const m = new THREE.Matrix4();
+        const col = new THREE.Color();
+        g.annotations.forEach((a, i) => {
+          const [cx, cy, cz] = a.center;
+          const [sx, sy, sz] = a.size;
+          m.makeScale(Math.max(sx, 0.002), Math.max(sy, 0.002), Math.max(sz, 0.002));
+          m.setPosition(cx, cy, cz);
+          mesh.setMatrixAt(i, m);
+          mesh.setColorAt(i, col.set(a.color || '#ffd94f'));
+        });
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.visible = g.visible !== false;
+        mesh.renderOrder = 2;
+        scansGroup.add(mesh);
+      }
+    }
+    const ENV_COLOR = 0x35d0ff;
+    let envelopeSelecting = false;
+    let envDraft = null; // first clicked corner (terrain-space Vector3)
+    let envPreview = null; // THREE.Group: box wireframe + top grid
+
+    function setEnvelopeSelect(on) {
+      if (envelopeSelecting === on) return;
+      envelopeSelecting = on;
+      if (on) {
+        envDraft = null;
+        showHud('envelope select: click two opposite corners · Esc cancels');
+      } else {
+        clearEnvPreview();
+        envDraft = null;
+        hud = null;
+      }
+    }
+
+    function clearEnvPreview() {
+      if (!envPreview) return;
+      envelopeGroup.remove(envPreview);
+      envPreview.traverse((o) => o.geometry?.dispose());
+      envPreview = null;
+    }
+
+    // Server-side snap rule (min floors, max ceils) mirrored for preview.
+    function envSnapped(p1, p2, v) {
+      const fl = (x) => Math.floor(x / v) * v;
+      const ce = (x) => Math.ceil(x / v) * v;
+      return {
+        min: [fl(Math.min(p1.x, p2.x)), 0, fl(Math.min(p1.z, p2.z))],
+        max: [ce(Math.max(p1.x, p2.x)), 0, ce(Math.max(p1.z, p2.z))],
+      };
+    }
+
+    /** Box wireframe (y 0..height) + voxel-pitch grid on the top face. */
+    function drawEnvBox(min, max, voxel, height, color, opacity) {
+      const g = new THREE.Group();
+      const mat = new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        depthTest: false,
+      });
+      const [x0, , z0] = min;
+      const [x1, , z1] = max;
+      const y0 = 0.02;
+      const y1 = Math.max(height, y0 + voxel);
+      // Box edges (12 lines).
+      const corners = [
+        [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1],
+        [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1],
+      ].map((a) => new THREE.Vector3(...a));
+      const edges = [
+        [0, 1], [1, 2], [2, 3], [3, 0],
+        [4, 5], [5, 6], [6, 7], [7, 4],
+        [0, 4], [1, 5], [2, 6], [3, 7],
+      ];
+      const pts = [];
+      for (const [a, b] of edges) pts.push(corners[a], corners[b]);
+      // Top-face grid at voxel pitch (the "voxels view" affordance).
+      for (let x = x0; x <= x1 + 1e-6; x += voxel) {
+        pts.push(new THREE.Vector3(x, y1, z0), new THREE.Vector3(x, y1, z1));
+      }
+      for (let z = z0; z <= z1 + 1e-6; z += voxel) {
+        pts.push(new THREE.Vector3(x0, y1, z), new THREE.Vector3(x1, y1, z));
+      }
+      const geom = new THREE.BufferGeometry().setFromPoints(pts);
+      const lines = new THREE.LineSegments(geom, mat);
+      lines.renderOrder = 9;
+      g.add(lines);
+      return g;
+    }
+
+    function refreshEnvPreview(cursor) {
+      const v = app.settings.envelopeVoxel;
+      const h = app.settings.envelopeHeight;
+      clearEnvPreview();
+      const base = envDraft ?? cursor;
+      if (!base) return;
+      const { min, max } = envSnapped(base, cursor ?? base, v);
+      envPreview = drawEnvBox(min, max, v, h, ENV_COLOR, 0.9);
+      envelopeGroup.add(envPreview);
+    }
+
+    function envClick(p) {
+      const v = app.settings.envelopeVoxel;
+      if (!envDraft) {
+        envDraft = new THREE.Vector3(p.x, terrainYAt(p.x, p.z), p.z);
+        refreshEnvPreview(envDraft);
+        showHud('envelope select: click the opposite corner');
+        return;
+      }
+      const { min, max } = envSnapped(envDraft, p, v);
+      const height = app.settings.envelopeHeight;
+      envDraft = null;
+      setEnvelopeSelect(false);
+      saveEnvelope({ voxel: v, min, max: [max[0], height, max[2]] })
+        .then(() => showHud(`envelope saved (${(max[0] - min[0]).toFixed(1)}×${(max[2] - min[2]).toFixed(1)}×${height.toFixed(1)} m)`, true))
+        .catch((err) => showHud(`envelope save failed: ${err.message}`, true));
+    }
+
+    /** Ghost box for the saved envelope (from the project recipe). */
+    function renderEnvelope() {
+      for (const o of [...envelopeGroup.children]) {
+        envelopeGroup.remove(o);
+        o.traverse((c) => c.geometry?.dispose());
+      }
+      envPreview = null;
+      const env = app.envelope;
+      if (!env) return;
+      const height = Math.max(env.max[1], env.min[1] + env.voxel);
+      const ghost = drawEnvBox(env.min, env.max, env.voxel, height, ENV_COLOR, 0.45);
+      envelopeGroup.add(ghost);
     }
 
     function nearestBoundaryPoint(clientX, clientY, maxPx, maxT) {
@@ -694,6 +960,7 @@
           lastLoadedUrl = src;
           fetchTree();
           fetchBoundaries();
+          fetchEnvelope();
           // Re-resolve the selection by scene_id — uuids change on reload
           // (transform edits rewrite the file and SSE reloads it).
           const wantedId = app.selection?.sceneId;
@@ -714,6 +981,36 @@
           controls.enabled = true;
         }
       );
+    }
+
+    async function recordPick(hit) {
+      const p = hit.point;
+      // Face normal is in local space; transformDirection maps it to world
+      // space (rotation only, normalization included).
+      const n = hit.face
+        ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld)
+        : new THREE.Vector3(0, 1, 0);
+      let nodeName = hit.object.name;
+      if (!nodeName && hit.object.parent) nodeName = hit.object.parent.name;
+      try {
+        await fetch(`${location.origin}/api/picks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: app.model.url,
+            point: [p.x, p.y, p.z],
+            normal: [n.x, n.y, n.z],
+            node: nodeName || null,
+            origin: 'viewer2',
+          }),
+        });
+        showHud(
+          `pick: (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}) n=(${n.x.toFixed(2)}, ${n.y.toFixed(2)}, ${n.z.toFixed(2)})`,
+          true
+        );
+      } catch (err) {
+        console.error('pick relay failed', err);
+      }
     }
 
     function findByUuid(uuid) {
@@ -789,6 +1086,20 @@
         else if (hit) addDraftPoint(hit.point);
         return;
       }
+      if (envelopeSelecting) {
+        const tHit = terrainMesh ? ray.intersectObject(terrainMesh, true)[0] : null;
+        const p = tHit ? tHit.point : hit?.point;
+        if (p) envClick(p);
+        return;
+      }
+      // Pick relay: Shift+click sends the hit point + world face normal to
+      // scene-api (/api/picks) for the agent — triangle-accurate picking,
+      // consumed by the guided segmentation flow via scene-mcp get_picks.
+      // After the drawing/envelope modes so it never hijacks their clicks.
+      if (hit && e.shiftKey) {
+        recordPick(hit);
+        return;
+      }
       // Segment selection (for fence excision): a click near a boundary
       // segment toggles it instead of selecting objects — but only when
       // the segment sits at/in front of the mesh hit along the ray, so
@@ -817,6 +1128,15 @@
           ? ray.intersectObject(terrainMesh, true)[0]
           : ray.intersectObjects([model], true)[0];
         if (hit) moveBoundaryPoint(dragPoint.id, dragPoint.index, hit.point);
+        return;
+      }
+      if (envelopeSelecting && envDraft) {
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        ray.setFromCamera(pointer, camera);
+        const hit = terrainMesh ? ray.intersectObject(terrainMesh, true)[0] : null;
+        if (hit) refreshEnvPreview(hit.point);
         return;
       }
       if (modal.active) modal.preview();
@@ -879,10 +1199,10 @@
       }
     });
 
-    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries };
+    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries, setEnvelopeSelect, renderEnvelope, renderScans };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__THREE = THREE; // test hook
-    window.__viewer = { camera, controls, scene, modal }; // automation handle
+    window.__viewer = { camera, controls, scene, modal, ground: terrainYAt, renderBoundaries }; // automation handle
 
     return () => {
       disposed = true;
@@ -931,13 +1251,54 @@
     if (!sceneApi) return;
     sceneApi.setBoundaryDrawing(app.boundaryDrawing);
   });
+
+  // Envelope: select-mode switch and ghost-box re-render whenever the
+  // saved envelope changes (fetch on load, save on selection).
+  $effect(() => {
+    if (!sceneApi) return;
+    sceneApi.setEnvelopeSelect(app.envelopeSelect);
+  });
+  $effect(() => {
+    if (!sceneApi) return;
+    app.envelope;
+    app.model.rev;
+    sceneApi.renderEnvelope();
+  });
   $effect(() => {
     if (!sceneApi) return;
     app.boundaries;
     app.settings.showBoundaries;
+    app.settings.showBoundaryLabels;
     app.model.rev;
     app.segmentSelection;
     sceneApi.renderBoundaries();
+  });
+
+  // Scan/annotation overlay: live annotations (grouped per pass by id
+  // prefix) plus loaded past scans, each independently visible/hidden.
+  $effect(() => {
+    if (!sceneApi) return;
+    app.annotations;
+    app.scanGroups;
+    app.liveGroupsHidden;
+    const groups = [];
+    const byPrefix = new Map();
+    for (const a of app.annotations) {
+      const p = annotationPrefix(a.id);
+      if (p === 'other') continue;
+      if (!byPrefix.has(p)) byPrefix.set(p, []);
+      byPrefix.get(p).push(a);
+    }
+    for (const [p, list] of byPrefix) {
+      groups.push({
+        key: `live:${p}`,
+        label: `${ANNOTATION_GROUPS[p] || p} (${list.length})`,
+        visible: !app.liveGroupsHidden[p],
+        annotations: list,
+      });
+    }
+    for (const g of app.scanGroups) groups.push(g);
+    sceneApi.renderScans(groups);
   });
 
   // Two-sided rendering: re-applies when the toggle changes or a new model

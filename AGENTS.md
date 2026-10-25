@@ -14,16 +14,21 @@ Scratch work (generated test data, experiments, downloads) goes in
 
 
 Two checkouts of this codebase exist, working different features; servers
-don't clash (full story: `docs/dev-setup.md`):
+don't clash (full story: `docs/dev-setup.md`). Ports come from
+**`project-ports`** (in `~/.cargo/bin`): run it in a checkout and it
+prints that checkout's unique port from
+`~/.local/state/project-ports/registry.toml` (repo range 8810–8819;
+`project-ports --json` gives `{"port": N}`). Don't hardcode ports in
+scripts — read them from `project-ports`:
 
-- **This repo (`scene-mcp-geo`)** — HTTP/viewer on **8790** (8789 ended up
-  held by a live nursery/scene-mcp scene-api, so geo took the next port):
-  `SCENE_API_ADDR=127.0.0.1:8790 cargo run -p scene-api`; viewer at
-  http://127.0.0.1:8790/viewer/. MCP sessions here use `.pi/mcp.json`,
+- **This repo (`scene-mcp-geo`)** — project-ports assigns **8818**.
+  `SCENE_API_ADDR=127.0.0.1:8818 cargo run -p scene-api`; viewer at
+  http://127.0.0.1:8818/viewer2/. MCP sessions here use `.pi/mcp.json`,
   which overrides the user-level server with this checkout's release
-  `scene-mcp` and `SCENE_API_URL=http://127.0.0.1:8790/api/scene`.
-- **`nursery/scene-mcp-materials` (sibling checkout)** — owns **8788**
-  (`SCENE_API_ADDR=127.0.0.1:8788`). Never push scenes to 8788 from here.
+  `scene-mcp` and `SCENE_API_URL=http://127.0.0.1:8818/api/scene`.
+- Other checkouts (materials, installations, sibling nursery) get their
+  own port from `project-ports` in their own directory — never push
+  scenes to another checkout's port.
 
 `scene-api` serves the static files itself: with it running, `/fixtures/`
 and `/work/` are reachable — no extra static server needed. Only if
@@ -36,8 +41,8 @@ returns, and even `setsid` cannot escape a cgroup.
 
 ```
 cargo test --workspace
-cargo run -p scene-mcp        # stdio MCP server (pushes to SCENE_API_URL, default 8790 here)
-SCENE_API_ADDR=127.0.0.1:8790 cargo run -p scene-api  # HTTP API + viewer/ on 8790 (8787 = sibling repo)
+cargo run -p scene-mcp        # stdio MCP server (pushes to SCENE_API_URL, default 8818 here)
+SCENE_API_ADDR=127.0.0.1:8818 cargo run -p scene-api  # HTTP API + viewer2/ (port from project-ports)
 serve-directory -l -p 8000 .  # fallback static server (scene-api down)
 ```
 

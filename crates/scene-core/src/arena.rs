@@ -10,6 +10,19 @@ pub type NodeId = u32;
 /// The implicit root node's id.
 pub const ROOT: NodeId = 0;
 
+/// A join pairing: which feature of this node's part mates with which
+/// feature of which other part. Pure data — `validate_scene` (#7) checks
+/// pairings geometrically (planes coincide/overlap within tolerance).
+/// Target addressing: node ids ("lining-wall-north"), instance copies
+/// ("stud-bay@3"), or node-qualified feature ids ("stud-bay@3.fix.head").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Join {
+    /// Feature id on this node's part, e.g. "attach.lining".
+    pub mine: String,
+    /// Target addresses (see above).
+    pub to: Vec<String>,
+}
+
 /// A scene node: a named entry in the tree, optionally carrying a mesh
 /// (parametric primitive or imported blob) and part metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +39,10 @@ pub struct Node {
     /// identity survives export/import round trips. New nodes are None;
     /// export falls back to the arena id.
     pub scene_id: Option<NodeId>,
+    /// Join pairings for this node's part; stored in glTF node `extras`
+    /// (absent when empty, so foreign files and simple scenes stay clean).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<Join>,
 }
 
 /// Arena of nodes. Removal frees the slot for reuse; ids stay unique for
@@ -54,6 +71,7 @@ impl NodeArena {
             mesh: None,
             part: None,
             scene_id: None,
+            joins: Vec::new(),
         };
         this.nodes.push(Some(root));
         this
@@ -235,6 +253,7 @@ impl Node {
             mesh: None,
             part: None,
             scene_id: None,
+            joins: Vec::new(),
         }
     }
 

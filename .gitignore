@@ -25,3 +25,6 @@ web/viewer3/
 
 # port scene-api bound in this checkout (derived from path; scene-ports)
 .scene-api-port
+
+__pycache__/
+recipes/*/recipe.glb

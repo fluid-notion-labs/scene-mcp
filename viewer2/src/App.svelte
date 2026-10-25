@@ -5,7 +5,112 @@
   import InfoCard from './lib/InfoCard.svelte';
   import EntityTree from './lib/EntityTree.svelte';
   import PhotoStrip from './lib/PhotoStrip.svelte';
-  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary, totalSelectedSegments, selectAllSegments, clearSegmentSelection, extrudeFence } from './lib/store.svelte.js';
+  import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary, totalSelectedSegments, selectAllSegments, clearSegmentSelection, extrudeFence, envelopeSupported, saveEnvelope, modelPath, fetchAnnotations, fetchScanStatus, fetchScanHistory, startScan, stopScan, deleteScan, showScan, removeScanGroup, toggleScanGroup, toggleLiveGroup, ANNOTATION_GROUPS } from './lib/store.svelte.js';
+
+  // --- scans -------------------------------------------------------------
+  // Run one of the server's scan modes against a model file; results
+  // arrive as annotations (SSE 'annotations' bump) and in the history.
+  let scanPath = $state('');
+  let scanNodes = $state('');
+  let scanMode = $state('voxels');
+  let scanVoxel = $state(0.5);
+  let scanAnimate = $state(false);
+  let scanTargetStep = $state(0.09);
+  let scanRoofH = $state(3.0);
+  let scanMinLen = $state(1.0);
+  let scanBusy = $state(false);
+  let scanError = $state(null);
+  let statusTimer = null;
+
+  /** Prefill from the loaded model: /work/x/y.glb -> work/x/y.glb. */
+  function prefillScanPath() {
+    const p = modelPath();
+    return p.startsWith('/') ? p.slice(1) : p;
+  }
+
+  async function onRunScan() {
+    if (scanBusy) return;
+    scanBusy = true;
+    scanError = null;
+    try {
+      const body = { path: scanPath || prefillScanPath(), mode: scanMode };
+      const nodes = scanNodes.split(',').map((s) => s.trim()).filter(Boolean);
+      if (nodes.length) body.nodes = nodes;
+      if (scanMode === 'voxels') {
+        body.voxel = scanVoxel;
+        body.animate = scanAnimate;
+      } else if (scanMode === 'layout') {
+        body.roof_h = scanRoofH;
+        body.min_len = scanMinLen;
+      } else if (scanMode === 'fit' || scanMode === 'sheets') {
+        body.target_step = scanTargetStep;
+      }
+      await startScan(body);
+      pollScanStatus();
+    } catch (err) {
+      scanError = err.message;
+    } finally {
+      scanBusy = false;
+    }
+  }
+
+  async function onStopScan() {
+    await stopScan();
+    pollScanStatus();
+  }
+
+  /** Poll 1s while a scan runs; refresh history + annotations on finish. */
+  function pollScanStatus() {
+    fetchScanStatus();
+    if (statusTimer) return;
+    statusTimer = setInterval(() => {
+      fetchScanStatus();
+      if (app.scanStatus?.running) fetchAnnotations(); // animate reveal
+      if (!app.scanStatus?.running) {
+        clearInterval(statusTimer);
+        statusTimer = null;
+        fetchAnnotations();
+        fetchScanHistory();
+      }
+    }, 1000);
+  }
+
+  /** Grouped live annotation counts for the panel rows. */
+  function liveAnnotationGroups() {
+    const counts = new Map();
+    for (const a of app.annotations) {
+      const m = /^(vox|fit|sheet|wall|open|plane|hit|seed|gw|gr|gx)-/.exec(a.id || '');
+      if (!m) continue;
+      counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+    }
+    return [...counts.entries()].map(([prefix, count]) => ({ prefix, count }));
+  }
+
+  // Envelope (voxel-region selection). The selection POSTs to the project
+  // recipe; the server snaps it to the voxel grid and re-renders.
+  let envelopeBusy = $state(false);
+  let envelopeError = $state(null);
+  function toggleEnvelopeSelect() {
+    envelopeError = null;
+    if (app.envelopeSelect) {
+      app.envelopeSelect = false;
+      return;
+    }
+    app.boundaryDrawing = false; // one draw mode at a time
+    app.envelopeSelect = true;
+  }
+  async function onClearEnvelope() {
+    if (envelopeBusy) return;
+    envelopeBusy = true;
+    envelopeError = null;
+    try {
+      await saveEnvelope(null);
+    } catch (err) {
+      envelopeError = err.message;
+    } finally {
+      envelopeBusy = false;
+    }
+  }
 
   // Fence extrusion of selected boundary segments (#61). The profile is a
   // rectangle from height × thickness; /api/fence accepts any closed polygon.
@@ -63,6 +168,9 @@
   onMount(async () => {
     connectEvents();
     fetchPhotos();
+    fetchAnnotations();
+    fetchScanStatus();
+    fetchScanHistory();
     await fetchEntities();
     if (app.settings.lastModel?.url) {
       loadModelUrl(app.settings.lastModel.url);
@@ -116,33 +224,15 @@
     </details>
 
     <details open>
-      <summary>Settings</summary>
+      <summary>Scene</summary>
       <div class="section">
-        <label>
-          ambient
-          <input type="range" min="0" max="2" step="0.05" bind:value={app.settings.ambient} />
-          {app.settings.ambient.toFixed(2)}
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.directional} />
-          directional
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.axesWidget} />
-          axes widget
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.northWidget} />
-          north widget
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.grid} />
-          grid
-        </label>
-        <label class="row">
-          <input type="checkbox" bind:checked={app.settings.doubleSided} />
-          double-sided
-        </label>
+        {#if app.model.loading}
+          <p class="muted">loading…</p>
+        {:else if app.model.error}
+          <p class="error">{app.model.error}</p>
+        {:else}
+          <SceneTree />
+        {/if}
       </div>
     </details>
 
@@ -153,7 +243,18 @@
           <input type="checkbox" bind:checked={app.settings.showBoundaries} />
           show
         </label>
-        <button class="toggle" class:on={app.boundaryDrawing} onclick={() => (app.boundaryDrawing = !app.boundaryDrawing)}>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.showBoundaryLabels} />
+          labels
+        </label>
+        <button
+          class="toggle"
+          class:on={app.boundaryDrawing}
+          onclick={() => {
+            app.envelopeSelect = false; // one draw mode at a time
+            app.boundaryDrawing = !app.boundaryDrawing;
+          }}
+        >
           ✏️ draw boundary
         </button>
         {#each app.boundaries as b (b.id)}
@@ -206,15 +307,164 @@
     </details>
 
     <details open>
-      <summary>Scene</summary>
+      <summary>Envelope</summary>
       <div class="section">
-        {#if app.model.loading}
-          <p class="muted">loading…</p>
-        {:else if app.model.error}
-          <p class="error">{app.model.error}</p>
+        {#if !envelopeSupported()}
+          <p class="muted">open a /work/ project recipe to set an envelope</p>
         {:else}
-          <SceneTree />
+          <label class="row">
+            voxel
+            <select bind:value={app.settings.envelopeVoxel}>
+              <option value={0.1}>100 mm</option>
+              <option value={0.15}>150 mm</option>
+            </select>
+          </label>
+          <label class="row">H <input type="number" min="0.5" max="20" step="0.5" bind:value={app.settings.envelopeHeight} /></label>
+          <button class="toggle" class:on={app.envelopeSelect} disabled={envelopeBusy} onclick={toggleEnvelopeSelect}>
+            ▦ select envelope
+          </button>
+          {#if app.envelopeSelect}
+            <p class="muted">click two opposite corners · Esc cancels</p>
+          {/if}
+          {#if app.envelope}
+            <p class="muted">
+              {(app.envelope.max[0] - app.envelope.min[0]).toFixed(2)} × {(app.envelope.max[2] - app.envelope.min[2]).toFixed(2)} × {(app.envelope.max[1] - app.envelope.min[1]).toFixed(2)} m
+              @ {Math.round(app.envelope.voxel * 1000)} mm
+            </p>
+            <button class="mini" disabled={envelopeBusy} onclick={onClearEnvelope}>clear envelope</button>
+          {/if}
+          {#if envelopeError}
+            <p class="error">{envelopeError}</p>
+          {/if}
         {/if}
+      </div>
+    </details>
+
+    <details open>
+      <summary>Scans</summary>
+      <div class="section">
+        <label class="row">
+          model
+          <input type="text" bind:value={scanPath} placeholder={prefillScanPath()} />
+        </label>
+        <label class="row">
+          nodes
+          <input type="text" bind:value={scanNodes} placeholder="blank = whole model, e.g. house" />
+        </label>
+        <label class="row">
+          mode
+          <select bind:value={scanMode}>
+            <option value="voxels">voxels</option>
+            <option value="walls">walls</option>
+            <option value="fit">fit</option>
+            <option value="sheets">sheets</option>
+            <option value="layout">layout</option>
+          </select>
+        </label>
+        {#if scanMode === 'voxels'}
+          <label class="row">voxel m <input type="number" min="0.05" max="2" step="0.05" bind:value={scanVoxel} /></label>
+          <label class="row">
+            <input type="checkbox" bind:checked={scanAnimate} />
+            animate reveal
+          </label>
+        {:else if scanMode === 'layout'}
+          <label class="row">roof h m <input type="number" min="1" max="12" step="0.5" bind:value={scanRoofH} /></label>
+          <label class="row">min wall m <input type="number" min="0.1" max="10" step="0.1" bind:value={scanMinLen} /></label>
+        {:else if scanMode === 'fit' || scanMode === 'sheets'}
+          <label class="row">target step m <input type="number" min="0.05" max="0.3" step="0.01" bind:value={scanTargetStep} /></label>
+        {/if}
+        <p class="muted">
+          {#if scanMode === 'voxels'}
+            independent · fills the voxel cache layout reuses
+          {:else if scanMode === 'walls'}
+            independent
+          {:else if scanMode === 'fit'}
+            independent · stores the wall-grid fit that sheets uses
+          {:else if scanMode === 'sheets'}
+            depends on fit — {app.scanStatus?.fit ? '✓ fit stored' : 'no fit stored: auto-fits first'}
+          {:else if scanMode === 'layout'}
+            depends on voxels — {app.scanStatus?.voxels ? `✓ cache ${app.scanStatus.voxels.dims.join('×')} @ ${app.scanStatus.voxels.voxel}m` : 'no cache: rescans voxels first'} (reuses cache only when voxel + footprint match)
+          {/if}
+        </p>
+        <div class="fence-row">
+          <button class="toggle" disabled={scanBusy || app.scanStatus?.running} onclick={onRunScan}>▶ run scan</button>
+          <button class="toggle" disabled={!app.scanStatus?.running} onclick={onStopScan}>■ stop</button>
+        </div>
+        {#if app.scanStatus?.running}
+          <p class="muted">{app.scanStatus.mode}: {app.scanStatus.progress}</p>
+        {:else if app.scanStatus?.progress}
+          <p class="muted">{app.scanStatus.progress}</p>
+        {/if}
+        {#if scanError}
+          <p class="error">{scanError}</p>
+        {/if}
+
+        {#if liveAnnotationGroups().length}
+          <p class="muted">current result:</p>
+          {#each liveAnnotationGroups() as g (g.prefix)}
+            <div class="scan-row">
+              <span class="scan-label">{ANNOTATION_GROUPS[g.prefix] || g.prefix} ({g.count})</span>
+              <button class="mini eye-btn" class:off={app.liveGroupsHidden[g.prefix]}
+                onclick={() => toggleLiveGroup(g.prefix)}
+                title={app.liveGroupsHidden[g.prefix] ? 'show' : 'hide'}>👁</button>
+            </div>
+          {/each}
+        {/if}
+
+        {#if app.scanGroups.length}
+          <p class="muted">loaded past scans:</p>
+          {#each app.scanGroups as g (g.key)}
+            <div class="scan-row">
+              <span class="scan-label" class:dimmed={!g.visible}>{g.label} ({g.annotations.length})</span>
+              <button class="mini eye-btn" class:off={!g.visible}
+                onclick={() => toggleScanGroup(g.key)}
+                title={g.visible ? 'hide' : 'show'}>👁</button>
+              <button class="mini" onclick={() => removeScanGroup(g.key)} title="remove from view">✕</button>
+            </div>
+          {/each}
+        {/if}
+
+        {#if app.scanHistory.length}
+          <p class="muted">history:</p>
+          {#each app.scanHistory.slice(-8).reverse() as h (h.id)}
+            <div class="scan-row">
+              <span class="scan-label">#{h.id} {h.mode}{h.footprint ? ' ' + h.footprint : ''}</span>
+              <button class="mini" onclick={() => showScan(h.id)} title="show in 3D">show</button>
+              <button class="mini" onclick={() => deleteScan(h.id)} title="delete">✕</button>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </details>
+
+    <details open>
+      <summary>Settings</summary>
+      <div class="section">
+        <label>
+          ambient
+          <input type="range" min="0" max="2" step="0.05" bind:value={app.settings.ambient} />
+          {app.settings.ambient.toFixed(2)}
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.directional} />
+          directional
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.axesWidget} />
+          axes widget
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.northWidget} />
+          north widget
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.grid} />
+          grid
+        </label>
+        <label class="row">
+          <input type="checkbox" bind:checked={app.settings.doubleSided} />
+          double-sided
+        </label>
       </div>
     </details>
 
@@ -404,5 +654,28 @@
     color: #888;
     font-size: 12px;
     margin: 0;
+  }
+  .scan-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 2px 0;
+  }
+  .scan-label {
+    flex: 1;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scan-label.dimmed {
+    opacity: 0.4;
+  }
+  .eye-btn {
+    font-size: 11px;
+  }
+  .eye-btn.off {
+    opacity: 0.3;
+    filter: grayscale(1);
   }
 </style>

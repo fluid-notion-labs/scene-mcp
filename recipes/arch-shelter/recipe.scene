@@ -1,0 +1,16 @@
+#!/usr/bin/env -S cargo run -q -p scene-recipe --
+{
+  // Arch shelter: two roof arches (parabola, span 6, rise 1.5).
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "lot-lines",
+      "kind": "boundary",
+      "params": { "segments": [ { "id": "lot", "label": "Lot", "points": [[0,0],[7,0],[7,5],[0,5]] } ] },
+      "structures": [
+        { "type": "roof-arch", "id": "arch-1", "span": 6.0, "rise": 1.5, "transform": { "t": [3, 0, 0.5] } },
+        { "type": "roof-arch", "id": "arch-2", "span": 6.0, "rise": 1.5, "transform": { "t": [3, 0, 3.5] } }
+      ]
+    }
+  ]
+}

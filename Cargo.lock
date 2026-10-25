@@ -5904,8 +5904,10 @@ dependencies = [
  "bytes",
  "glam 0.30.10",
  "scene-core",
+ "scene-geo",
  "scene-gltf",
  "scene-ports",
+ "scene-recipe",
  "serde",
  "serde_json",
  "tempfile",
@@ -5963,6 +5965,7 @@ dependencies = [
  "assert_approx_eq",
  "image",
  "scene-core",
+ "serde",
  "thiserror 2.0.21",
  "ureq 2.12.1",
 ]
@@ -6005,6 +6008,20 @@ name = "scene-ports"
 version = "0.1.0"
 dependencies = [
  "project-ports",
+]
+
+[[package]]
+name = "scene-recipe"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "scene-core",
+ "scene-geo",
+ "scene-gltf",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
