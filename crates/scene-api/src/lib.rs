@@ -2766,7 +2766,7 @@ async fn guided_wall(State(state): State<AppState>, req: Request) -> Response {
             quality: inferred.quality,
             extent: inferred.extent,
         });
-        let count = session.walls.len();
+        let _count = session.walls.len();
     }
     ([(header::CONTENT_TYPE, "application/json")], report.to_string()).into_response()
 }

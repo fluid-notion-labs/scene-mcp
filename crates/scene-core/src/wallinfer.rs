@@ -249,7 +249,7 @@ pub fn infer_wall(
         ));
     }
     // Weighted average; the pick's own face normal anchors the direction.
-    let mut n = norm3(consensus.iter().fold(hint, |acc, (x, w)| {
+    let n = norm3(consensus.iter().fold(hint, |acc, (x, w)| {
         [acc[0] + x[0] * w, acc[1] + x[1] * w, acc[2] + x[2] * w]
     }));
 
@@ -362,7 +362,7 @@ pub fn infer_wall(
             .expect("non-empty");
         let mut gaps: Vec<f64> = best.iter().map(|&i| sorted[i].3).collect();
         let t_med = median(&mut gaps);
-        let mut members: Vec<usize> = raw
+        let members: Vec<usize> = raw
             .iter()
             .enumerate()
             .filter(|(_, r)| (r.3 - t_med).abs() <= tol)

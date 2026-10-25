@@ -33,6 +33,8 @@ cp "$WASM_OPT" "$STAGE/build/bevy-viewer_bg.wasm"
 
 echo "==> sizes"
 ls -la "$STAGE/build/"
-gzip -k -9 "$STAGE/build/bevy-viewer_bg.wasm" && rm "$STAGE/build/bevy-viewer_bg.wasm.gz"
-echo "gzipped wasm: $(gzip -l "$STAGE/build/bevy-viewer_bg.wasm" | tail -1 | awk '{print $2}')"
-echo "==> done; restart scene-api, then open http://127.0.0.1:8790/bevy-viewer/"
+gzip -k -9 "$STAGE/build/bevy-viewer_bg.wasm"
+echo "gzipped wasm: $(du -b "$STAGE/build/bevy-viewer_bg.wasm.gz" | cut -f1)"
+rm "$STAGE/build/bevy-viewer_bg.wasm.gz"
+PORT=$(project-ports --json 2>/dev/null | grep -o '"port": [0-9]*' | grep -o '[0-9]*') || PORT=8815
+echo "==> done; restart scene-api, then open http://127.0.0.1:${PORT}/bevy-viewer/"
