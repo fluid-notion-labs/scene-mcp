@@ -34,11 +34,20 @@ cargo run -p bevy-viewer -- work/boneyard.glb
 
 | Input          | Action                                        |
 | -------------- | --------------------------------------------- |
-| right-drag     | orbit around the origin                       |
-| mouse wheel    | zoom (0.3–100 m)                              |
-| left-click     | pick mesh (sets selected entity / info card)  |
+| left-drag      | orbit around the pivot                        |
+| right-drag     | pan (target + eye move together)              |
+| mouse wheel    | zoom (~3%/notch, 0.3–5000 m)                  |
+| left-click     | pick mesh → selects the owning node **and**    |
+|                | glides the orbit pivot to its centre           |
+| F              | frame the selection: eye moves to 2.5× its     |
+|                | radius along the current view direction        |
+| 1 / 2 / 3      | orbit / fly / walk mode                        |
 | F12            | screenshot to `work/screenshots/shot-NNN.png` +
 |                | upload to `/api/photos` for the agent         |
+
+Orbit pivots on the last selected object (click-to-select); with no
+selection yet it pivots on the initial scene target. Pitch is clamped
+to ±85° so the Y-up look-at never degenerates near vertical.
 
 Screenshots are numbered sequentially per run (F12 counter starts at
 001; `shot-000` is reserved for auto shots). Every screenshot is also

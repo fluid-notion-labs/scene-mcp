@@ -3,7 +3,9 @@
 //! - [`NavAction`]: leafwing action enum — all bindings in one place
 //!   ([`input_map`]).
 //! - [`NavMode`]: which rig behaviour is active. OrbitGlobal is the
-//!   default; OrbitObject arrives with N5 (focus/selection).
+//!   default; selection-driven orbit focus (`orbit_focus`) gives the
+//!   "orbit around object" behaviour of the old OrbitObject plan: click
+//!   to select, the pivot glides to the object, F frames it.
 //! - Mode switching: keys 1/2/3. The camera rig itself is N3
 //!   (smooth-bevy-cameras LookTransform + Smoother).
 //!
@@ -326,10 +328,13 @@ pub fn orbit_global(
             // the scene follows your hand (camera turns left). FPS modes use
             // the opposite (see free_move).
             let yaw = dir.z.atan2(dir.x) - motion.delta.x * 0.005;
+            // ±85° (was ±89°): 89 already looked locked-up near vertical
+            // because the Y-up look-at degenerates as the view steepens —
+            // the "gimbal-lock type thing". 85° keeps a safe margin.
             let pitch = (dir
                 .y
                 .asin() + motion.delta.y * 0.005)
-                .clamp(-1.5533, 1.5533); // ±89°
+                .clamp(-1.4835, 1.4835); // ±85°
             look.eye = look.target
                 + Vec3::new(
                     pitch.cos() * yaw.cos(),
@@ -346,6 +351,56 @@ pub fn orbit_global(
             let dist = (offset.length() * (1.0 - 0.033 * scroll.delta.y)).clamp(0.3, 5000.0);
             look.eye = look.target + offset.normalize_or(Vec3::Z) * dist;
         }
+    }
+}
+
+/// Selection-driven orbit focus (N5's "OrbitObject", as one system):
+/// when the selection changes in orbit mode, the orbit pivot glides to
+/// the selected object's centre (keep eye — you keep your viewpoint,
+/// just start circling the thing you clicked). F (FocusSelected) also
+/// frames the object: eye moves to 2.5× its radius along the current
+/// view direction. Clicking empty space keeps the last pivot.
+fn orbit_focus(
+    mode: Res<NavMode>,
+    actions: Query<&ActionState<NavAction>>,
+    app: Res<crate::state::App>,
+    mut cameras: Query<&mut LookTransform, With<NavCamera>>,
+    children: Query<&Children>,
+    transforms: Query<&GlobalTransform>,
+    aabbs: Query<&Aabb>,
+    mut egui: EguiContexts,
+    mut prev: Local<Option<Entity>>,
+) {
+    let Ok(mut look) = cameras.single_mut() else { return };
+    let changed = *prev != app.selected;
+    *prev = app.selected;
+    let Ok(actions) = actions.single() else { return };
+    let egui_wants_keys = egui
+        .ctx_mut()
+        .map(|ctx| ctx.egui_wants_keyboard_input())
+        .unwrap_or(false);
+    let focus_pressed = !egui_wants_keys && actions.just_pressed(&NavAction::FocusSelected);
+    if *mode != NavMode::OrbitGlobal || (!changed && !focus_pressed) {
+        return;
+    }
+    let Some(sel) = app.selected else { return };
+    let Some((min, max)) =
+        crate::scene::scene_bounds(sel, &children, &transforms, &aabbs)
+    else {
+        return;
+    };
+    let center = (min + max) * 0.5;
+    let radius = (max - min).length() * 0.5;
+    if changed {
+        look.target = center;
+    }
+    if focus_pressed {
+        // Frame it: keep the view direction, distance sized to the object
+        // (clamped to the zoom floor/ceiling so it never goes silly).
+        let dir = (look.eye - look.target).normalize_or(Vec3::Z);
+        let dist = (radius * 2.5).clamp(0.5, 5000.0);
+        look.target = center;
+        look.eye = center + dir * dist;
     }
 }
 
@@ -458,7 +513,7 @@ impl Plugin for NavPlugin {
             .add_systems(Startup, spawn_action_entity)
             .add_systems(
                 Update,
-                (update_ground, switch_mode, mode_enter, adjust_speeds, free_move, orbit_global)
+                (update_ground, switch_mode, mode_enter, adjust_speeds, free_move, orbit_global, orbit_focus)
                     .chain(),
             );
     }
