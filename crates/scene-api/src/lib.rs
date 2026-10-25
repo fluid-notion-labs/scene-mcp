@@ -1971,7 +1971,7 @@ async fn set_tombstone(
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { Redirect::temporary("/viewer2/") }))
+        .route("/", get(|| async { Redirect::temporary("/viewer/") }))
         .route("/health", get(health))
         .route("/favicon.ico", get(favicon))
         .route("/api/tree", get(tree))
@@ -2073,7 +2073,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scene", options(cors_ok))
 
         .nest_service("/tools", static_dir("tools"))
-        .nest_service("/viewer2", static_dir("viewer2/dist"))
+        .nest_service("/viewer", static_dir("viewer/dist"))
         // Bevy wasm viewer spike (task 0492): staged bundle, see
         // tools/build-bevy-viewer.sh. Gitignored (28 MB wasm).
         .nest_service("/bevy-viewer", static_dir("web/bevy-viewer"))

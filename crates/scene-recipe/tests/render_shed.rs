@@ -1,6 +1,6 @@
 //! Integration test: the shed fixture renders end-to-end and is
 //! deterministic. The fixture is the visual-verification model (viewed
-//! in viewer2); these assertions pin its topology so structure-expansion
+//! in the browser viewer); these assertions pin its topology so structure-expansion
 //! changes are caught.
 
 use scene_recipe::{check, parse, render};

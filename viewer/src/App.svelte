@@ -147,7 +147,7 @@
     e.currentTarget.value = ''; // allow re-shooting the same file
     for (const file of files ?? []) {
       try {
-        const name = 'viewer2-' + (file.name || `photo-${Date.now()}.jpg`);
+        const name = 'viewer-' + (file.name || `photo-${Date.now()}.jpg`);
         await uploadPhoto(name, await fileToDataUrl(file));
       } catch (err) {
         console.error(`photo upload failed: ${err.message}`);
@@ -183,7 +183,7 @@
 
 <main>
   <header>
-    <strong>viewer2</strong>
+    <strong>viewer</strong>
     <label>
       URL
       <input

@@ -1,6 +1,6 @@
 {
-  "name": "scene viewer2",
-  "short_name": "viewer2",
+  "name": "scene viewer",
+  "short_name": "viewer",
   "description": "Live 3D scene viewer for scene-mcp — photos, projects, scans.",
   "start_url": "./",
   "scope": "./",

@@ -6,10 +6,10 @@ const errors = [];
 page.on('pageerror', e => errors.push('pageerror: ' + e.message));
 page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 page.on('requestfailed', r => errors.push('reqfail: ' + r.url() + ' ' + (r.failure()?.errorText || '')));
-await page.goto('http://127.0.0.1:8790/viewer2/');
+await page.goto('http://127.0.0.1:8790/viewer/');
 await page.waitForTimeout(8000);
 const state = await page.evaluate(() => {
-  const s = JSON.parse(localStorage.getItem('viewer2.settings') || '{}');
+  const s = JSON.parse(localStorage.getItem('viewer.settings') || '{}');
   const v = window.__viewer;
   return { lastModel: s.lastModel,
     sceneChildren: v?.scene?.children?.length,

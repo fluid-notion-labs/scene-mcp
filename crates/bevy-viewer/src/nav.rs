@@ -390,7 +390,7 @@ fn input_map() -> InputMap<NavAction> {
         (NavAction::Up, KeyCode::KeyE),
         (NavAction::Down, KeyCode::KeyQ),
     ]);
-    // Mouse: match viewer2's three.js OrbitControls — left-drag orbit,
+    // Mouse: match the web viewer's three.js OrbitControls — left-drag orbit,
     // right-drag pan (the browser context menu is suppressed in
     // web/index.html). Wheel zoom is handled by the rig via MouseWheel.
     // Left-click (press+release without movement) still picks — see

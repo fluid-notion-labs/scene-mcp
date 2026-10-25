@@ -23,7 +23,7 @@ scripts — read them from `project-ports`:
 
 - **This repo (`scene-mcp-geo`)** — project-ports assigns **8818**.
   `SCENE_API_ADDR=127.0.0.1:8818 cargo run -p scene-api`; viewer at
-  http://127.0.0.1:8818/viewer2/. MCP sessions here use `.pi/mcp.json`,
+  http://127.0.0.1:8815/viewer/. MCP sessions here use `.pi/mcp.json`,
   which overrides the user-level server with this checkout's release
   `scene-mcp` and `SCENE_API_URL=http://127.0.0.1:8818/api/scene`.
 - Other checkouts (materials, installations, sibling nursery) get their
@@ -42,7 +42,7 @@ returns, and even `setsid` cannot escape a cgroup.
 ```
 cargo test --workspace
 cargo run -p scene-mcp        # stdio MCP server (pushes to SCENE_API_URL, default 8818 here)
-SCENE_API_ADDR=127.0.0.1:8818 cargo run -p scene-api  # HTTP API + viewer2/ (port from project-ports)
+SCENE_API_ADDR=127.0.0.1:8815 cargo run -p scene-api  # HTTP API + viewer/ (port from project-ports)
 serve-directory -l -p 8000 .  # fallback static server (scene-api down)
 ```
 

@@ -61,7 +61,7 @@ function initApp() {
     scanHistory: [], // GET /api/scans metas: {id, ts_ms, mode, path, footprint, report}
     scanGroups: [], // loaded past-scan overlays: {key, label, visible, annotations}
     liveGroupsHidden: {}, // {prefix: true} hides one live annotation group (vox/fit/sheet/...)
-    settings: persisted('viewer2.settings', {
+    settings: persisted('viewer.settings', {
       ambient: 0.6,
       directional: true,
       overviewOpen: true,

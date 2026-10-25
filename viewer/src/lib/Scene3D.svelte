@@ -41,7 +41,7 @@
 
     // Camera pose persistence: last orbit position/target survives page
     // reloads. Saved on every interaction end, restored at startup.
-    const CAMERA_KEY = 'viewer2.camera';
+    const CAMERA_KEY = 'viewer.camera';
     function saveCameraPose() {
       try {
         localStorage.setItem(
@@ -1001,7 +1001,7 @@
             point: [p.x, p.y, p.z],
             normal: [n.x, n.y, n.z],
             node: nodeName || null,
-            origin: 'viewer2',
+            origin: 'viewer',
           }),
         });
         showHud(

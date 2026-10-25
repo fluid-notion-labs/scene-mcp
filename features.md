@@ -877,3 +877,25 @@ Classify wall voxels by air
   the project's GLB with no other tooling; running it twice produces
   byte-identical GLB; `--check` and `--print` work; mcp-terrain.py
   works as a bare curl; no stdio bridge code remains.
+- [x] 63. **Viewer rename: viewer2 → viewer, viewer3 → bevy-viewer.**
+  *Done 2026-10-25 (reconciliation of the installs checkout with origin;
+  same change as be30e289 on the nursery checkout).* The Svelte SPA
+  `viewer2/` becomes `viewer/` (the older no-build viewer was retired
+  2026-10-18). All `/viewer2/` URL paths, localStorage keys
+  (`viewer.settings`, `viewer.camera`), PWA manifest names, test
+  harness URLs and doc references updated; `/` redirects to `/viewer/`.
+  The bevy wasm bundle path `/viewer3/` becomes `/bevy-viewer/`
+  (scene-api routes, tools/build-bevy-viewer.sh, staging dir).
+  Preceded on this checkout by: theme matching the web viewer's CSS,
+  and the merge bringing in the guided-segmentation/gen-v1 line.
+- [ ] 64. **bevy-viewer reaches feature parity with the web viewer,
+  then the web viewer is retired.** *Planned 2026-10-25 (decision:
+  supersedes "viewer2 stays default").* The bevy viewer (native + wasm)
+  gains the web viewer's behaviours — keyboard transform modal (G/R/S),
+  annotations + photo-cam frusta, boundaries/fences + envelope,
+  georef modal + terrain drape, dimension guides, visibility/solo,
+  scan UI flow — and keeps the web-matched visual language (see
+  docs/bevy-viewer.md Style). Acceptance: a user moving from the web
+  viewer to bevy-viewer finds the same controls and the same look;
+  cutover checklist (PWA, settings migration, redirects) executed;
+  web viewer kept recoverable in git history.

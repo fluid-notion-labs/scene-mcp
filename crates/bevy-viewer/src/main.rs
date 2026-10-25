@@ -9,7 +9,7 @@
 //! The GLB is the only contract: this binary talks to no server yet; it
 //! loads whatever GLB it is pointed at (the same files scene-api serves).
 //!
-//! Controls (nav module; matches viewer2's three.js feel):
+//! Controls (nav module; matches the web viewer's three.js feel):
 //!   orbit mode (1): left-drag orbit, right-drag pan, wheel zoom
 //!   fly (2) / walk (3): click grabs cursor (pointer lock), mouse looks,
 //!     WASD + QE move (Shift/Ctrl = 10x boost, Ctrl+scroll = set speed),
@@ -473,7 +473,7 @@ fn pick_entity(
     headless: Res<headless::Headless>,
     mut egui: bevy_egui::EguiContexts,
     mut app: ResMut<state::App>,
-    // Click-vs-drag disambiguation: left-drag orbits (like viewer2), so
+    // Click-vs-drag disambiguation: left-drag orbits (like the web viewer), so
     // only a press+release that barely moved selects. Also don't pick when
     // the press started over egui UI.
     mut press: Local<Option<(Vec2, bool)>>,

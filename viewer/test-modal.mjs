@@ -1,4 +1,4 @@
-// End-to-end test: modal transform editing in viewer2.
+// End-to-end test: modal transform editing in the viewer.
 // Loads /work/transform-test.glb, selects the house by clicking it,
 // runs a modal R (rotate, Y-constrained) drag, confirms, and checks
 // that scene-api wrote the file back to disk.
@@ -20,7 +20,7 @@ const errors = [];
 page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
-await page.goto(BASE + '/viewer2/');
+await page.goto(BASE + '/viewer/');
 await page.waitForFunction(() =>
   document.querySelector('aside.panel')?.textContent.includes('Projects'));
 
@@ -106,7 +106,7 @@ const json = JSON.parse(buf.slice(20, 20 + jsonLen).toString());
 const houseNode = json.nodes.find((n) => n.name === 'house');
 console.log('house rotation in file: ' + JSON.stringify(houseNode?.rotation));
 
-await page.screenshot({ path: '../tmp/viewer2-screenshots/modal-rotate-result.png' });
+await page.screenshot({ path: '../tmp/screenshots/modal-rotate-result.png' });
 
 // cleanup: reset the landscape rotation so the test is idempotent
 await fetch('http://127.0.0.1:8789/api/transform', {

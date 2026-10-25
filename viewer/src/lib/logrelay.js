@@ -1,4 +1,4 @@
-// Remote log relay for viewer2: console output and window errors are
+// Remote log relay for the viewer: console output and window errors are
 // batched and POSTed to scene-api (/api/log) every 500 ms. scene-mcp
 // polls them, so the agent reads the viewer's console through
 // get_viewer_logs — same contract as the old web viewer's relay

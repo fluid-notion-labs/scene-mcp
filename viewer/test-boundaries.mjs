@@ -3,7 +3,7 @@ const API = 'http://127.0.0.1:8789';
 const browser = await chromium.launch({ executablePath: '/usr/bin/chromium-browser', args: ['--no-sandbox','--disable-gpu','--enable-unsafe-swiftshader'] });
 const page = await browser.newPage();
 page.on('pageerror', e => console.log('PAGEERROR:', e.message));
-await page.goto(API + '/viewer2/');
+await page.goto(API + '/viewer/');
 await page.waitForFunction(() => window.__viewer?.camera);
 await page.waitForTimeout(2500);
 

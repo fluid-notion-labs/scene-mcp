@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!(
         addr = %listener.local_addr()?,
-        "scene-api listening{} — viewer at /viewer2/, /bevy-viewer/",
+        "scene-api listening{} — viewer at /viewer/, /bevy-viewer/",
         if derived { " (port derived from checkout path)" } else { "" }
     );
     axum::serve(listener, scene_api::router(state)).await?;

@@ -1,4 +1,4 @@
-// Modal transform editing (Blender-style) for viewer2's 3D canvas.
+// Modal transform editing (Blender-style) for viewer's 3D canvas.
 //
 // Flow: select a part, press P (position) / R (rotate) / S (scale), then
 // optionally X / Y / Z to constrain to a world axis (project coords:
