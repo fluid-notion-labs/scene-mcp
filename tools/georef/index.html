@@ -79,8 +79,8 @@
 
     <div class="section">
       <h2>Pending point</h2>
-      <div class="imgRow"><input type="text" id="coordInput" placeholder="e.g. -33.866993, 114.978990 · 33°51'50.1&quot;S 114°58'31.4&quot;E" disabled><button id="coordApply" disabled>apply</button></div>
-      <div id="parseInfo" class="hint">click the image first, then paste coordinates</div>
+      <div class="imgRow"><input type="text" id="coordInput" placeholder="e.g. -33.866993, 114.978990 · 33°51'50.1&quot;S 114°58'31.4&quot;E"><button id="coordApply">apply</button></div>
+      <div id="parseInfo" class="hint">click the image first, then paste coordinates — or just start typing, the keystrokes land here</div>
     </div>
 
     <div class="section" id="anchorSection" style="display:none">
@@ -213,6 +213,8 @@ stage.addEventListener('drop', e => {
 });
 
 // ---- clicking ----------------------------------------------------------
+// clicking the image must not blur / steal the caret from the coordinate input
+stageInner.addEventListener('mousedown', e => e.preventDefault());
 stageInner.addEventListener('click', e => {
   if (current < 0) return;
   const r = stageInner.querySelector('img').getBoundingClientRect();
@@ -221,9 +223,8 @@ stageInner.addEventListener('click', e => {
   if (x < 0 || y < 0 || x >= images[current].w || y >= images[current].h) return;
   pending = { x, y, idx: images[current].anchors.length };
   images[current].anchors.push({ x, y, lat: null, lon: null });
-  $('coordInput').disabled = false; $('coordApply').disabled = false;
-  $('coordInput').focus();
   render();
+  requestAnimationFrame(() => $('coordInput').focus());
 });
 
 // ---- coordinate parsing ------------------------------------------------
@@ -263,20 +264,36 @@ function parseCoords(text) {
 }
 
 function applyCoords() {
-  if (!pending || current < 0) return;
-  const c = parseCoords($('coordInput').value);
   const info = $('parseInfo');
+  if (current < 0) { info.textContent = 'load an image first'; info.className = 'hint bad'; return; }
+  if (!pending) { info.textContent = 'click a point on the image first, then paste its coordinates'; info.className = 'hint bad'; return; }
+  const c = parseCoords($('coordInput').value);
   if (!c) { info.textContent = 'could not parse coordinates'; info.className = 'hint bad'; return; }
   const a = images[current].anchors[pending.idx];
   a.lat = c.lat; a.lon = c.lon;
-  info.textContent = `parsed: lat ${c.lat}, lon ${c.lon}`;
+  info.textContent = `point saved: lat ${c.lat}, lon ${c.lon} — click the next point`;
   info.className = 'hint ok';
   pending = null;
-  $('coordInput').value = ''; $('coordInput').disabled = true; $('coordApply').disabled = true;
+  $('coordInput').value = '';
   render();
+  requestAnimationFrame(() => $('coordInput').focus());
 }
 $('coordApply').onclick = applyCoords;
 $('coordInput').addEventListener('keydown', e => { if (e.key === 'Enter') applyCoords(); });
+
+// focus-proofing: if the user starts typing a coordinate anywhere while no input
+// has the caret (focus quirks, window switching, touch), route it into the box
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = e.target && e.target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+  if (current < 0) return;
+  if (/^[\d\-+.°'"NS EWns ew]$/.test(e.key) && e.key.length === 1) {
+    e.preventDefault();
+    $('coordInput').focus();
+    $('coordInput').value += e.key;
+  }
+});
 
 // ---- solve -------------------------------------------------------------
 function solve(im) {
