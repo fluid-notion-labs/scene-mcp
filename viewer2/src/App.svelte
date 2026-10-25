@@ -79,7 +79,7 @@
   function liveAnnotationGroups() {
     const counts = new Map();
     for (const a of app.annotations) {
-      const m = /^(vox|fit|sheet|wall|open|plane|hit|seed)-/.exec(a.id || '');
+      const m = /^(vox|fit|sheet|wall|open|plane|hit|seed|gw|gr|gx)-/.exec(a.id || '');
       if (!m) continue;
       counts.set(m[1], (counts.get(m[1]) || 0) + 1);
     }

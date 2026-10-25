@@ -448,10 +448,13 @@ export const ANNOTATION_GROUPS = {
   plane: 'wall planes',
   hit: 'probe hits',
   seed: 'seeds',
+  gw: 'guided walls',
+  gr: 'guided roofs',
+  gx: 'exclusions',
 };
 
 export function annotationPrefix(id) {
-  const m = /^(vox|fit|sheet|wall|open|plane|hit|seed)-/.exec(id || '');
+  const m = /^(vox|fit|sheet|wall|open|plane|hit|seed|gw|gr|gx)-/.exec(id || '');
   return m ? m[1] : 'other';
 }
 

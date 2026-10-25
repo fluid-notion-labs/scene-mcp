@@ -781,13 +781,50 @@ impl PickBuffer {
 }
 
 /// Guided segmentation session: walls the user has picked and that were
-/// inferred from their picks. Accumulates across clicks — several clicks
-/// refine or add facades. Consumed later by the wall-grid fit.
+/// inferred from their picks, plus exclusion regions (junk the user
+/// marked) and roof planes. Accumulates across clicks. Exclusion boxes
+/// are applied automatically to every subsequent wall/roof inference.
 #[derive(Default)]
 struct GuidedSession {
     /// Model the session applies to (url as the viewer sent it).
     url: Option<String>,
     walls: Vec<GuidedWall>,
+    excludes: Vec<GuidedExclude>,
+    roofs: Vec<GuidedRoof>,
+}
+
+impl GuidedSession {
+    /// Exclusion boxes in scene-core's ExBox form.
+    fn ex_boxes(&self) -> Vec<scene_core::wallinfer::ExBox> {
+        self.excludes
+            .iter()
+            .map(|e| [e.min, e.max])
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct GuidedExclude {
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct GuidedRoof {
+    normal: [f64; 3],
+    axis_u: [f64; 3],
+    p1: [f64; 3],
+    p2: [f64; 3],
+    offset: f64,
+    t: f64,
+    has_thickness: bool,
+    k: u32,
+    step: f64,
+    agreement: f64,
+    samples: usize,
+    quality: f64,
+    extent_u: [f64; 2],
+    extent_v: [f64; 2],
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1976,6 +2013,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/picks", get(get_picks).post(post_pick).delete(clear_picks))
         .route("/api/guided", get(get_guided).delete(clear_guided))
         .route("/api/guided/wall", post(guided_wall))
+        .route("/api/guided/roof", post(guided_roof))
+        .route("/api/guided/exclude", post(guided_exclude))
         .route(
             "/api/annotations",
             get(list_annotations).post(put_annotations).delete(clear_annotations),
@@ -2665,11 +2704,14 @@ async fn guided_wall(State(state): State<AppState>, req: Request) -> Response {
         Err(e) => return bad_request(&format!("triangles: {e}")),
     };
     let params = scene_core::wallinfer::InferParams::default();
-    let inferred = match scene_core::wallinfer::infer_wall(&tris, req.point, req.normal, &params)
-    {
-        Ok(w) => w,
-        Err(e) => return bad_request(&e),
-    };
+    // Session exclusion boxes (junk the user marked) apply automatically.
+    let excludes = state.guided.lock().expect("guided lock").ex_boxes();
+    let inferred =
+        match scene_core::wallinfer::infer_wall(&tris, req.point, req.normal, &params, &excludes)
+        {
+            Ok(w) => w,
+            Err(e) => return bad_request(&e),
+        };
     let report = serde_json::json!({
         "normal": inferred.normal,
         "point": inferred.point,
@@ -2731,8 +2773,180 @@ async fn get_guided(State(state): State<AppState>) -> Response {
     let body = serde_json::json!({
         "url": session.url,
         "walls": session.walls,
+        "excludes": session.excludes,
+        "roofs": session.roofs,
     });
     ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+#[derive(Deserialize)]
+struct GuidedRoofRequest {
+    url: String,
+    /// Two picks on the same roof plane.
+    p1: [f64; 3],
+    n1: [f64; 3],
+    p2: [f64; 3],
+    n2: [f64; 3],
+}
+
+/// Infer a roof plane from two picks: points give the ridge/eave
+/// direction, the two face normals average to the slab normal. Result
+/// stored in the guided session, samples visualized as violet boxes
+/// (prefix "gr-").
+async fn guided_roof(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let req: GuidedRoofRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(e),
+    };
+    let path = req.url.trim_start_matches('/');
+    let scene = match scene_gltf::import_glb(std::path::Path::new(path)) {
+        Ok(s) => s,
+        Err(e) => return not_found(&format!("loading {}: {e}", path)),
+    };
+    let tris = match scene_core::sweep::triangles(&scene) {
+        Ok(t) => t,
+        Err(e) => return bad_request(&format!("triangles: {e}")),
+    };
+    let params = scene_core::wallinfer::InferParams::default();
+    let excludes = state.guided.lock().expect("guided lock").ex_boxes();
+    let inferred = match scene_core::wallinfer::infer_roof(
+        &tris, req.p1, req.n1, req.p2, req.n2, &params, &excludes,
+    ) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&e),
+    };
+    let n_roofs = state.guided.lock().expect("guided lock").roofs.len();
+    let anns: Vec<Annotation> = inferred
+        .sample_points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Annotation {
+            id: format!("gr-{}-{}", n_roofs, i),
+            center: [p[0] as f32, p[1] as f32, p[2] as f32],
+            size: [0.08; 3],
+            color: Some("#b57bee".into()),
+            label: None,
+        })
+        .collect();
+    {
+        let mut all = state.annotations.lock().expect("annotation lock");
+        let seeds = seed_annotations(&state);
+        all.retain(|a| !a.id.starts_with("gr-"));
+        all.retain(|a| !a.id.starts_with("seed-"));
+        all.extend(anns);
+        all.extend(seeds);
+    }
+    bump_annotation_rev(&state);
+    {
+        let mut session = state.guided.lock().expect("guided lock");
+        session.url = Some(req.url.clone());
+        session.roofs.push(GuidedRoof {
+            normal: inferred.normal,
+            axis_u: inferred.axis_u,
+            p1: inferred.p1,
+            p2: inferred.p2,
+            offset: inferred.offset,
+            t: inferred.t,
+            has_thickness: inferred.has_thickness,
+            k: inferred.k,
+            step: inferred.step,
+            agreement: inferred.agreement,
+            samples: inferred.samples,
+            quality: inferred.quality,
+            extent_u: inferred.extent_u,
+            extent_v: inferred.extent_v,
+        });
+    }
+    let report = serde_json::json!({
+        "normal": inferred.normal,
+        "axis_u": inferred.axis_u,
+        "offset": inferred.offset,
+        "t": inferred.t,
+        "has_thickness": inferred.has_thickness,
+        "k": inferred.k,
+        "step": inferred.step,
+        "agreement": inferred.agreement,
+        "samples": inferred.samples,
+        "quality": inferred.quality,
+        "extent_u": inferred.extent_u,
+        "extent_v": inferred.extent_v,
+    });
+    ([(header::CONTENT_TYPE, "application/json")], report.to_string()).into_response()
+}
+
+#[derive(Deserialize)]
+struct GuidedExcludeRequest {
+    url: String,
+    /// Two clicks: opposite corners of the junk region (e.g. fence ends).
+    a: [f64; 3],
+    b: [f64; 3],
+}
+
+/// Add an exclusion region: the axis-aligned box spanned by the two
+/// clicked corners, padded to a 0.5 m minimum per axis. Junk inside is
+/// ignored by all subsequent guided inferences and visualized as a red
+/// translucent box (prefix "gx-").
+async fn guided_exclude(State(state): State<AppState>, req: Request) -> Response {
+    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(body) => body,
+        Err(e) => return bad_request(e),
+    };
+    let req: GuidedExcludeRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(e),
+    };
+    const MIN_SIZE: f64 = 0.5;
+    let (mut mn, mut mx) = (req.a, req.b);
+    for i in 0..3 {
+        if mn[i] > mx[i] {
+            std::mem::swap(&mut mn[i], &mut mx[i]);
+        }
+        // Pad thin spans to a minimum size, centered.
+        let size = mx[i] - mn[i];
+        if size < MIN_SIZE {
+            let c = (mn[i] + mx[i]) / 2.0;
+            mn[i] = c - MIN_SIZE / 2.0;
+            mx[i] = c + MIN_SIZE / 2.0;
+        }
+    }
+    let ex = GuidedExclude { min: mn, max: mx };
+    let n = state.guided.lock().expect("guided lock").excludes.len();
+    // Visualize: one translucent red box over the region (kept on top of
+    // walls' gw- dots by being a separate group).
+    let ann = Annotation {
+        id: format!("gx-{}", n),
+        center: [
+            ((mn[0] + mx[0]) / 2.0) as f32,
+            ((mn[1] + mx[1]) / 2.0) as f32,
+            ((mn[2] + mx[2]) / 2.0) as f32,
+        ],
+        size: [
+            (mx[0] - mn[0]) as f32,
+            (mx[1] - mn[1]) as f32,
+            (mx[2] - mn[2]) as f32,
+        ],
+        color: Some("#ff5555".into()),
+        label: None,
+    };
+    {
+        let mut all = state.annotations.lock().expect("annotation lock");
+        let seeds = seed_annotations(&state);
+        all.retain(|a| !a.id.starts_with("gx-"));
+        all.retain(|a| !a.id.starts_with("seed-"));
+        all.push(ann);
+        all.extend(seeds);
+    }
+    bump_annotation_rev(&state);
+    {
+        let mut session = state.guided.lock().expect("guided lock");
+        session.url = Some(req.url.clone());
+        session.excludes.push(ex.clone());
+    }
+    ([(header::CONTENT_TYPE, "application/json")], serde_json::json!({ "min": mn, "max": mx }).to_string()).into_response()
 }
 
 async fn clear_guided(State(state): State<AppState>) -> Response {

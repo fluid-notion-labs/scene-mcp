@@ -81,6 +81,40 @@ impl Default for InferParams {
     }
 }
 
+/// Axis-aligned exclusion box: `[min, max]`. The user marks junk (fence,
+/// bikes, aircon) with two clicks; triangles inside are ignored by every
+/// guided inference and sampling pass.
+pub type ExBox = [[f64; 3]; 2];
+
+fn centroid3(tri: &[[f32; 3]; 3]) -> [f64; 3] {
+    [
+        (tri[0][0] + tri[1][0] + tri[2][0]) as f64 / 3.0,
+        (tri[0][1] + tri[1][1] + tri[2][1]) as f64 / 3.0,
+        (tri[0][2] + tri[1][2] + tri[2][2]) as f64 / 3.0,
+    ]
+}
+
+/// Drop triangles whose centroid lies inside any exclusion box.
+pub fn filter_excluded(tris: &[[[f32; 3]; 3]], excludes: &[ExBox]) -> Vec<[[f32; 3]; 3]> {
+    if excludes.is_empty() {
+        return tris.to_vec();
+    }
+    tris.iter()
+        .filter(|tri| {
+            let c = centroid3(tri);
+            !excludes.iter().any(|[mn, mx]| {
+                c[0] >= mn[0]
+                    && c[0] <= mx[0]
+                    && c[1] >= mn[1]
+                    && c[1] <= mx[1]
+                    && c[2] >= mn[2]
+                    && c[2] <= mx[2]
+            })
+        })
+        .copied()
+        .collect()
+}
+
 fn norm3(v: [f64; 3]) -> [f64; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if l < 1e-9 {
@@ -162,7 +196,9 @@ pub fn infer_wall(
     point: [f64; 3],
     normal_hint: [f64; 3],
     p: &InferParams,
+    excludes: &[ExBox],
 ) -> Result<WallInference, String> {
+    let tris = &filter_excluded(tris, excludes);
     let hint = norm3(normal_hint);
     if hint == [0.0; 3] {
         return Err("zero normal hint".to_string());
@@ -413,6 +449,236 @@ fn first_gap(sorted: &[f64], min_gap: f32) -> Option<f64> {
     Some(second - first)
 }
 
+/// One inferred roof plane: the user clicks two spots on the same roof
+/// surface — the two points give the ridge/eave direction `u`, and the
+/// two face normals average to the slab normal `n`. Thickness comes from
+/// rays along `-n` over a band around the click line, clustered like the
+/// wall path; single-surface roofs fall back to coverage.
+#[derive(Debug, Clone)]
+pub struct RoofInference {
+    /// Slab normal (averaged from both picks, pointing up-ish).
+    pub normal: [f64; 3],
+    /// Ridge/eave direction, p1 -> p2 (projected into the plane).
+    pub axis_u: [f64; 3],
+    /// In-plane axis perpendicular to u.
+    pub axis_v: [f64; 3],
+    pub p1: [f64; 3],
+    pub p2: [f64; 3],
+    /// Plane offset: `normal·x = offset`.
+    pub offset: f64,
+    /// Dominant slab thickness (0.0 when single-surfaced).
+    pub t: f64,
+    /// False when the roof is a single surface — thickness unknown.
+    pub has_thickness: bool,
+    pub k: u32,
+    pub step: f64,
+    /// Agreement of the two picked normals (1.0 = perfectly coplanar).
+    pub agreement: f64,
+    pub samples: usize,
+    pub quality: f64,
+    /// Accepted range along u relative to p1 (metres).
+    pub extent_u: [f64; 2],
+    /// Accepted range along v relative to the p1-p2 line (metres).
+    pub extent_v: [f64; 2],
+    pub sample_points: Vec<[f64; 3]>,
+}
+
+/// Infer a roof plane from two picks on the same roof surface.
+pub fn infer_roof(
+    tris: &[[[f32; 3]; 3]],
+    p1: [f64; 3],
+    n1_hint: [f64; 3],
+    p2: [f64; 3],
+    n2_hint: [f64; 3],
+    params: &InferParams,
+    excludes: &[ExBox],
+) -> Result<RoofInference, String> {
+    let tris = &filter_excluded(tris, excludes);
+    let n1 = norm3(n1_hint);
+    let n2 = norm3(n2_hint);
+    let seg = sub3(p2, p1);
+    let seg_len = (seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2]).sqrt();
+    if seg_len < 0.2 {
+        return Err("picks too close together — click two spots well apart on the roof".to_string());
+    }
+    let agreement = dot3(n1, n2);
+    if agreement < 0.7 {
+        return Err(format!(
+            "pick normals disagree (agreement {agreement:.2}) — click two spots on the SAME roof plane"
+        ));
+    }
+    let n_avg = norm3([n1[0] + n2[0], n1[1] + n2[1], n1[2] + n2[2]]);
+    // Roof normal points up-ish; flip if the surface faces down.
+    let n = if n_avg[1] < 0.0 {
+        [-n_avg[0], -n_avg[1], -n_avg[2]]
+    } else {
+        n_avg
+    };
+    // u: the click direction, projected into the plane.
+    let u_raw = norm3(seg);
+    let u = norm3([
+        u_raw[0] - n[0] * dot3(u_raw, n),
+        u_raw[1] - n[1] * dot3(u_raw, n),
+        u_raw[2] - n[2] * dot3(u_raw, n),
+    ]);
+    let v = cross3(n, u);
+    let mid = [
+        (p1[0] + p2[0]) / 2.0,
+        (p1[1] + p2[1]) / 2.0,
+        (p1[2] + p2[2]) / 2.0,
+    ];
+    let offset = dot3(mid, n);
+
+    // Consensus centroids near both picks (for coverage fallback).
+    let mut consensus_centroids: Vec<[f64; 3]> = Vec::new();
+    for tri in tris {
+        let c = centroid3(tri);
+        let near = (p1[0] - c[0]).powi(2)
+            + (p1[1] - c[1]).powi(2)
+            + (p1[2] - c[2]).powi(2)
+            < params.radius * params.radius
+            || (p2[0] - c[0]).powi(2)
+                + (p2[1] - c[1]).powi(2)
+                + (p2[2] - c[2]).powi(2)
+                < params.radius * params.radius;
+        if !near {
+            continue;
+        }
+        let e1 = sub3(
+            [tri[1][0] as f64, tri[1][1] as f64, tri[1][2] as f64],
+            [tri[0][0] as f64, tri[0][1] as f64, tri[0][2] as f64],
+        );
+        let e2 = sub3(
+            [tri[2][0] as f64, tri[2][1] as f64, tri[2][2] as f64],
+            [tri[0][0] as f64, tri[0][1] as f64, tri[0][2] as f64],
+        );
+        let tn = norm3(cross3(e1, e2));
+        if tn == [0.0; 3] || dot3(tn, n) < 0.8 {
+            continue;
+        }
+        consensus_centroids.push(c);
+    }
+
+    // Sample band around the p1-p2 line: u extended 20% beyond the
+    // clicks on both ends, v spanning ±patch. Coarser spacing than the
+    // wall path — roof planes are large and 285k-triangle raycasts add up.
+    let spacing = params.spacing.max(0.25);
+    let half_v = params.patch;
+    let u_lo = -0.2 * seg_len;
+    let u_hi = 1.2 * seg_len;
+    let nu = (((u_hi - u_lo) / spacing).round() as i64).clamp(2, 41);
+    let nv = (((2.0 * half_v) / spacing).round() as i64).clamp(2, 15);
+    let at = |du: f64, dv: f64| {
+        [
+            p1[0] + u[0] * du + v[0] * dv,
+            p1[1] + u[1] * du + v[1] * dv,
+            p1[2] + u[2] * du + v[2] * dv,
+        ]
+    };
+    let mut attempted = 0usize;
+    let mut raw: Vec<(f64, f64, [f64; 3], f64)> = Vec::new();
+    let mut coverage: Vec<(f64, f64, [f64; 3])> = Vec::new();
+    for iu in 0..=nu {
+        for iv in 0..=nv {
+            let du = u_lo + (u_hi - u_lo) * iu as f64 / nu as f64;
+            let dv = -half_v + 2.0 * half_v * iv as f64 / nv as f64;
+            let q = at(du, dv);
+            attempted += 1;
+            let dir = [-n[0], -n[1], -n[2]];
+            let mut hits = ray_hits(tris, q, dir, params.max_ray);
+            if hits.is_empty() {
+                continue;
+            }
+            hits.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if hits.len() >= 2 {
+                if let Some(t) = first_gap(&hits, params.min_gap as f32) {
+                    if (params.thickness_range.0..=params.thickness_range.1).contains(&t) {
+                        raw.push((du, dv, q, t));
+                        continue;
+                    }
+                }
+            }
+            // Coverage candidate: the surface itself sits at/near the plane.
+            if hits[0] <= 0.25 {
+                coverage.push((du, dv, q));
+            }
+        }
+    }
+
+    let mut extent_u = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut extent_v = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut sample_points: Vec<[f64; 3]> = Vec::new();
+    let (t, k, step, has_thickness, samples) = if raw.len() >= 3 {
+        // Dominant thickness cluster, as on the wall path.
+        let mut sorted = raw.clone();
+        sorted.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap());
+        let mut clusters: Vec<Vec<usize>> = Vec::new();
+        let mut current: Vec<usize> = vec![0];
+        for i in 1..sorted.len() {
+            if sorted[i].3 - sorted[current[0]].3 <= params.cluster_tol {
+                current.push(i);
+            } else {
+                clusters.push(std::mem::take(&mut current));
+                current = vec![i];
+            }
+        }
+        clusters.push(current);
+        let best = clusters.iter().max_by_key(|c| c.len()).unwrap();
+        let mut gaps: Vec<f64> = best.iter().map(|&i| sorted[i].3).collect();
+        let t_med = median(&mut gaps);
+        for i in raw
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| (r.3 - t_med).abs() <= params.cluster_tol)
+            .map(|(i, _)| i)
+        {
+            extent_u[0] = extent_u[0].min(raw[i].0);
+            extent_u[1] = extent_u[1].max(raw[i].0);
+            extent_v[0] = extent_v[0].min(raw[i].1);
+            extent_v[1] = extent_v[1].max(raw[i].1);
+            sample_points.push(raw[i].2);
+        }
+        let k = (t_med / params.target_step).round().clamp(2.0, 6.0) as u32;
+        (t_med, k, t_med / k as f64, true, sample_points.len())
+    } else {
+        // Single-surface (or too little thickness evidence): coverage.
+        for (du, dv, q) in &coverage {
+            extent_u[0] = extent_u[0].min(*du);
+            extent_u[1] = extent_u[1].max(*du);
+            extent_v[0] = extent_v[0].min(*dv);
+            extent_v[1] = extent_v[1].max(*dv);
+            sample_points.push(*q);
+        }
+        if sample_points.is_empty() {
+            return Err(
+                "no roof surface found around the click line — click two spots on the roof surface"
+                    .to_string(),
+            );
+        }
+        (0.0, 1, params.target_step, false, sample_points.len())
+    };
+    let quality = sample_points.len() as f64 / attempted.max(1) as f64;
+
+    Ok(RoofInference {
+        normal: n,
+        axis_u: u,
+        axis_v: v,
+        p1,
+        p2,
+        offset,
+        t,
+        has_thickness,
+        k,
+        step,
+        agreement,
+        samples,
+        quality,
+        extent_u,
+        extent_v,
+        sample_points,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,8 +705,9 @@ mod tests {
                 (n[1].abs() * s[1] + ua[1].abs() * s[1] + va[1].abs() * s[1]) * 0.5,
                 (n[2].abs() * s[2] + ua[2].abs() * s[2] + va[2].abs() * s[2]) * 0.5,
             ];
-            // Face plane offset along n; u/v spans of the face.
-            let hn = dot3(n, half);
+            // Face plane offset along n (positive distance from center);
+            // u/v spans of the face.
+            let hn = dot3(n, half).abs();
             let hu = dot3(ua, half).abs();
             let hv = dot3(va, half).abs();
             let pt = |du: f64, dv: f64| -> [f64; 3] {
@@ -490,7 +757,7 @@ mod tests {
         // Pick on the +x face (x = 2.0), outward normal +x.
         let point = [2.0, 1.0, 1.0];
         let hint = [1.0, 0.0, 0.0];
-        let w = infer_wall(&tris, point, hint, &InferParams::default()).expect("infer");
+        let w = infer_wall(&tris, point, hint, &InferParams::default(), &[]).expect("infer");
         assert!((w.t - 0.1).abs() < 0.01, "t = {}", w.t);
         // round(0.1/0.09) = 1 → clamped to k_min = 2
         assert_eq!(w.k, 2);
@@ -509,7 +776,7 @@ mod tests {
         // v-extent (which contains y) shrinks.
         let point = [2.0, 1.95, 1.0];
         let hint = [1.0, 0.0, 0.0];
-        let w = infer_wall(&tris, point, hint, &InferParams::default()).expect("infer");
+        let w = infer_wall(&tris, point, hint, &InferParams::default(), &[]).expect("infer");
         assert!((w.t - 0.1).abs() < 0.01);
         // v is the frame axis carrying y here, inverted: y = pick_y - dv
         // (u = n × up = z-ish for a +x normal). Wall top y=2.0 → dv=-0.05;
@@ -546,7 +813,7 @@ mod tests {
                 single.push([pt(u0, v0), pt(u1, v1), pt(u0, v1)]);
             }
         }
-        let w = infer_wall(&single, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], &InferParams::default())
+        let w = infer_wall(&single, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], &InferParams::default(), &[])
             .expect("infer");
         assert!(!w.has_thickness, "single surface must report no thickness");
         assert_eq!(w.t, 0.0);
@@ -560,7 +827,7 @@ mod tests {
         // Pick in open air next to the shell: no thickness evidence.
         let point = [3.0, 1.0, 1.0];
         let hint = [1.0, 0.0, 0.0];
-        let w = infer_wall(&tris, point, hint, &InferParams::default());
+        let w = infer_wall(&tris, point, hint, &InferParams::default(), &[]);
         assert!(w.is_err());
     }
 
@@ -611,7 +878,7 @@ mod tests {
             1.0,
             1.0 + 0.05 * yaw.cos(),
         ];
-        let w = infer_wall(&tris, point, hint, &InferParams::default()).expect("infer");
+        let w = infer_wall(&tris, point, hint, &InferParams::default(), &[]).expect("infer");
         assert!((w.t - 0.1).abs() < 0.02, "t = {}", w.t);
         assert!(
             (dot3(w.normal, hint) - 1.0).abs() < 0.05,
@@ -619,5 +886,108 @@ mod tests {
             w.normal,
             hint
         );
+    }
+
+    #[test]
+    fn debug_negx_normals() {
+        let tris = shell_tris();
+        let point = [0.0, 1.0, 1.0];
+        let mut count = 0;
+        for tri in &tris {
+            let c = centroid3(tri);
+            let d = ((c[0] - point[0]).powi(2) + (c[1] - point[1]).powi(2) + (c[2] - point[2]).powi(2)).sqrt();
+            if d < 1.0 {
+                let e1 = sub3([tri[1][0] as f64, tri[1][1] as f64, tri[1][2] as f64], [tri[0][0] as f64, tri[0][1] as f64, tri[0][2] as f64]);
+                let e2 = sub3([tri[2][0] as f64, tri[2][1] as f64, tri[2][2] as f64], [tri[0][0] as f64, tri[0][1] as f64, tri[0][2] as f64]);
+                let n = norm3(cross3(e1, e2));
+                if count < 6 {
+                    eprintln!("DBG near tri c={:?} n={:?}", c, n);
+                }
+                count += 1;
+            }
+        }
+        eprintln!("DBG near count = {}", count);
+    }
+
+    #[test]
+    fn exclusion_box_removes_triangles_from_inference() {
+        let tris = shell_tris();
+        // Exclude everything with x > 1.8: the +x wall is gone.
+        let excludes = [[[1.8, -10.0, -10.0], [10.0, 10.0, 10.0]]];
+        let point = [2.0, 1.0, 1.0];
+        let hint = [1.0, 0.0, 0.0];
+        let w = infer_wall(&tris, point, hint, &InferParams::default(), &excludes);
+        assert!(w.is_err(), "excluded wall must not infer");
+        // A wall outside the box still works.
+        let point = [0.0, 1.0, 1.0]; // -x face
+        let hint = [-1.0, 0.0, 0.0];
+        eprintln!("DEBUG neg-x consensus check");
+        let w = infer_wall(&tris, point, hint, &InferParams::default(), &excludes).expect("infer");
+        assert!((w.t - 0.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn roof_two_clicks_infer_pitched_slab() {
+        // A slab tilted 10° from horizontal, thickness 0.1, ridge along
+        // x. Two picks on the top surface.
+        let pitch = 10.0f64.to_radians();
+        let n = norm3([0.0, pitch.cos(), pitch.sin()]);
+        let u = [1.0, 0.0, 0.0];
+        let v = cross3(n, u);
+        let mut tris: Vec<[[f32; 3]; 3]> = Vec::new();
+        let pt = |du: f64, dv: f64, along_n: f64| -> [f64; 3] {
+            [
+                u[0] * du + v[0] * dv + n[0] * along_n,
+                u[1] * du + v[1] * dv + n[1] * along_n,
+                u[2] * du + v[2] * dv + n[2] * along_n,
+            ]
+        };
+        let to32 = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
+        for face in [0.0f64, -0.1] {
+            let steps = 8;
+            for i in 0..steps {
+                for j in 0..steps {
+                    let ua0 = -2.0 + 4.0 * i as f64 / steps as f64;
+                    let ua1 = -2.0 + 4.0 * (i + 1) as f64 / steps as f64;
+                    let vb0 = -1.5 + 3.0 * j as f64 / steps as f64;
+                    let vb1 = -1.5 + 3.0 * (j + 1) as f64 / steps as f64;
+                    let p00 = pt(ua0, vb0, face);
+                    let p10 = pt(ua1, vb0, face);
+                    let p11 = pt(ua1, vb1, face);
+                    let p01 = pt(ua0, vb1, face);
+                    if face == 0.0 {
+                        tris.push([to32(p00), to32(p10), to32(p11)]);
+                        tris.push([to32(p00), to32(p11), to32(p01)]);
+                    } else {
+                        tris.push([to32(p00), to32(p11), to32(p10)]);
+                        tris.push([to32(p00), to32(p01), to32(p11)]);
+                    }
+                }
+            }
+        }
+        // Two picks on the top surface, well apart along the ridge.
+        let p1 = pt(-1.5, 0.0, 0.0);
+        let p2 = pt(1.5, 0.0, 0.0);
+        let r = infer_roof(&tris, p1, n, p2, n, &InferParams::default(), &[]).expect("infer roof");
+        assert!((r.t - 0.1).abs() < 0.02, "t = {}", r.t);
+        assert!(r.has_thickness);
+        assert!(r.agreement > 0.99);
+        assert!((dot3(r.normal, n) - 1.0).abs() < 0.05, "normal {:?}", r.normal);
+        // Slab spans local u -2..2; p1 sits at -1.5, so accepted samples
+        // must cover the full click span and run to the slab edges.
+        assert!(r.extent_u[1] - r.extent_u[0] > 3.0, "u {:?}", r.extent_u);
+        assert!(r.extent_u[1] >= 2.9 && r.extent_u[0] <= -0.3, "u {:?}", r.extent_u);
+    }
+
+    #[test]
+    fn roof_rejects_mismatched_normals() {
+        let tris = shell_tris();
+        // One pick on a wall, one on the top: normals disagree.
+        let p1 = [2.0, 1.0, 1.0];
+        let n1 = [1.0, 0.0, 0.0];
+        let p2 = [1.0, 2.0, 1.0];
+        let n2 = [0.0, 1.0, 0.0];
+        let r = infer_roof(&tris, p1, n1, p2, n2, &InferParams::default(), &[]);
+        assert!(r.is_err(), "mismatched normals must be rejected");
     }
 }
