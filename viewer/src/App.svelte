@@ -5,6 +5,7 @@
   import InfoCard from './lib/InfoCard.svelte';
   import EntityTree from './lib/EntityTree.svelte';
   import PhotoStrip from './lib/PhotoStrip.svelte';
+  import GeorefModal from './lib/GeorefModal.svelte';
   import { app, loadModelUrl, reloadModel, connectEvents, fetchEntities, fetchPhotos, uploadPhoto, fileToDataUrl, updateBoundary, deleteBoundary, totalSelectedSegments, selectAllSegments, clearSegmentSelection, extrudeFence, envelopeSupported, saveEnvelope, modelPath, fetchAnnotations, fetchScanStatus, fetchScanHistory, startScan, stopScan, deleteScan, showScan, removeScanGroup, toggleScanGroup, toggleLiveGroup, ANNOTATION_GROUPS } from './lib/store.svelte.js';
 
   // --- scans -------------------------------------------------------------
@@ -134,6 +135,45 @@
     } finally {
       fenceBusy = false;
     }
+  }
+
+  // --- georef (user-guided image georeferencing, docs.overlay-user-guided)
+  // Paste Google Maps screenshots in the modal, click anchors, paste
+  // coordinates; solved JSON goes back to the agent for compositing. The
+  // drape preview maps the solved bounds onto the terrain: needs the
+  // terrain origin lat/lon (the point the terrain was fetched around).
+  let georefOpen = $state(false);
+  let geoOrigin = $state(''); // "lat, lon" of the terrain patch origin
+  let geoMsg = $state(null);
+  function onDrape(ov) {
+    const m = geoOrigin.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+    if (!m) {
+      geoMsg = { text: 'set the terrain origin lat, lon first', ok: false };
+      return;
+    }
+    const latO = +m[1], lonO = +m[2];
+    const MPD_LAT = 110574;
+    const MPD_LON = 111320 * Math.cos((latO * Math.PI) / 180);
+    const b = ov.result.bounds;
+    // Terrain axes: +x = west, +z = north.
+    const xOf = (lon) => (lonO - lon) * MPD_LON;
+    const zOf = (lat) => (lat - latO) * MPD_LAT;
+    const corners = [
+      [xOf(b.west), 0, zOf(b.north)],
+      [xOf(b.east), 0, zOf(b.north)],
+      [xOf(b.east), 0, zOf(b.south)],
+      [xOf(b.west), 0, zOf(b.south)],
+    ];
+    window.__viewer?.addGeoOverlay({ corners, imageDataUrl: ov.imageDataUrl });
+    georefOpen = false;
+    geoMsg = {
+      text: `overlay draped (${ov.w}×${ov.h}px, ${(b.east - b.west).toFixed(5)}° wide) — check alignment; "clear overlay" removes it`,
+      ok: true,
+    };
+  }
+  function onClearOverlay() {
+    window.__viewer?.clearGeoOverlay();
+    geoMsg = { text: 'overlay removed', ok: true };
   }
 
   // 📷 capture: a hidden file input with capture=environment. On Android
@@ -438,6 +478,24 @@
     </details>
 
     <details open>
+      <summary>Georef</summary>
+      <div class="section">
+        <button class="toggle" onclick={() => (georefOpen = true)}>🗺 georeference an image</button>
+        <p class="muted">paste Google Maps screenshots, click anchors, paste coordinates → solved JSON for the agent; or drape it over the terrain directly.</p>
+        <label class="row">
+          terrain origin
+          <input type="text" bind:value={geoOrigin} placeholder="lat, lon (ask the agent)" />
+        </label>
+        <div class="fence-row">
+          <button class="mini" onclick={onClearOverlay} title="remove the draped overlay">clear overlay</button>
+        </div>
+        {#if geoMsg}
+          <p class="muted" class:error={!geoMsg.ok}>{geoMsg.text}</p>
+        {/if}
+      </div>
+    </details>
+
+    <details open>
       <summary>Settings</summary>
       <div class="section">
         <label>
@@ -490,6 +548,8 @@
   <div class="viewport">
     <Scene3D />
     <InfoCard />
+    <!-- kept mounted so pasted images and anchors survive open/close -->
+    <GeorefModal open={georefOpen} onDrape={onDrape} onClose={() => (georefOpen = false)} />
   </div>
 </main>
 

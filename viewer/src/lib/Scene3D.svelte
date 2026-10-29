@@ -636,6 +636,75 @@
     scansGroup.name = 'scansGroup';
     scene.add(scansGroup);
 
+    // --- georeferenced image overlay (draped quad) ------------------------
+    // docs.overlay-user-guided: a solved georef image (Google Maps
+    // screenshot) draped over the terrain as a textured quad. Corners come
+    // from the georef bounds converted to world coords by the caller
+    // (terrain origin lat/lon → metres, +x = west, +z = north). The quad
+    // is subdivided and each vertex is dropped onto the terrain surface
+    // so the image hugs hills. Newest overlay replaces the previous.
+    const geoOverlayGroup = new THREE.Group();
+    geoOverlayGroup.name = 'geoOverlayGroup';
+    scene.add(geoOverlayGroup);
+
+    function addGeoOverlay(overlay) {
+      // Remove previous overlay.
+      for (const o of [...geoOverlayGroup.children]) {
+        geoOverlayGroup.remove(o);
+        o.geometry?.dispose();
+        if (o.material?.map) o.material.map.dispose();
+        o.material?.dispose();
+      }
+      const { corners, imageDataUrl } = overlay; // corners: 4 [x,y,z], order NW,NE,SE,SW
+      const tex = new THREE.TextureLoader().load(imageDataUrl);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      // Plane spanning the bounds, subdivided so it follows the terrain.
+      const xs = corners.map((c) => c[0]);
+      const zs = corners.map((c) => c[2]);
+      const x0 = Math.min(...xs), x1 = Math.max(...xs);
+      const z0 = Math.min(...zs), z1 = Math.max(...zs);
+      const w = x1 - x0, h = z1 - z0;
+      if (w <= 0 || h <= 0) return;
+      const seg = Math.min(48, Math.max(8, Math.round(Math.max(w, h) / 4)));
+      const geo = new THREE.PlaneGeometry(w, h, seg, seg);
+      geo.rotateX(-Math.PI / 2); // lie flat in XZ, +y up
+      // Terrain axes are +x = west, +z = north; plane local axes before
+      // rotation were +x right / +y up (image top). After rotateX(-π/2)
+      // local +y points to -z and local +x stays +x, so flip both UV axes:
+      // image top → +z (north), image left → +x (west).
+      const uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, 1 - uv.getX(i), 1 - uv.getY(i));
+      uv.needsUpdate = true;
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i) + (x0 + x1) / 2;
+        const z = pos.getZ(i) + (z0 + z1) / 2;
+        pos.setY(i, terrainYAt(x, z) + 0.25);
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = 'georef overlay';
+      mesh.renderOrder = 1;
+      mesh.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2);
+      geoOverlayGroup.add(mesh);
+    }
+
+    function clearGeoOverlay() {
+      for (const o of [...geoOverlayGroup.children]) {
+        geoOverlayGroup.remove(o);
+        o.geometry?.dispose();
+        if (o.material?.map) o.material.map.dispose();
+        o.material?.dispose();
+      }
+    }
+
     function renderScans(groups) {
       for (const o of [...scansGroup.children]) {
         scansGroup.remove(o);
@@ -1222,10 +1291,10 @@
       }
     });
 
-    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries, setEnvelopeSelect, renderEnvelope, renderScans };
+    sceneApi = { load, ambient, dir, grid, updateSelection, applyFeatureVisibility, gizmo, modal, startModal, setBoundaryDrawing, renderBoundaries, setEnvelopeSelect, renderEnvelope, renderScans, addGeoOverlay, clearGeoOverlay };
     // Debug/automation handle: lets tests and the console drive the camera.
     window.__THREE = THREE; // test hook
-    window.__viewer = { camera, controls, scene, modal, ground: terrainYAt, renderBoundaries }; // automation handle
+    window.__viewer = { camera, controls, scene, modal, ground: terrainYAt, renderBoundaries, addGeoOverlay, clearGeoOverlay }; // automation handle
 
     return () => {
       disposed = true;

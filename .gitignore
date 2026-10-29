@@ -6,6 +6,7 @@ target
 # them from the forks via git patches, pinned by Cargo.lock.
 vendor
 /tmp
+/viewer2/tmp/
 context.md
 .env
 .wrangler
